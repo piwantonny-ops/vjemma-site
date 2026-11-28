@@ -255,6 +255,153 @@ async function verifyAdminToken(
   }
 }
 
+function normalizePhoneKey(rawPhone: string): string {
+  const digits = (rawPhone || '').replace(/\D+/g, '');
+  if (!digits) return '';
+  return digits.length >= 9 ? digits.slice(-9) : digits;
+}
+
+function escapeHtml(raw: string): string {
+  return String(raw || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function htmlResponse(html: string, status = 200): Response {
+  return new Response(html, {
+    status,
+    headers: {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store, no-cache, must-revalidate',
+    },
+  });
+}
+
+function renderPaymentActionHtml(opts: {
+  title: string;
+  heading: string;
+  accentColor: string;
+  message: string;
+  details?: { label: string; value: string }[];
+}): Response {
+  const detailsHtml =
+    opts.details && opts.details.length > 0
+      ? `<div style="margin-top:16px;padding:12px;border-radius:10px;background:#08070d;border:1px solid rgba(212,175,55,0.28);text-align:left;font-size:13px;line-height:1.7;">
+          ${opts.details
+            .map(
+              (d) =>
+                `<div><span style="color:#f0cf65;font-weight:700;">${escapeHtml(d.label)}:</span> <span style="color:#ffffff;">${escapeHtml(d.value)}</span></div>`
+            )
+            .join('')}
+        </div>`
+      : '';
+
+  return htmlResponse(
+    `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>${escapeHtml(opts.title)} — VJ EMMA</title>
+</head>
+<body style="margin:0;min-height:100vh;background:#050507;color:#ffffff;font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;padding:20px;">
+  <div style="width:100%;max-width:440px;background:#111018;border:2px solid ${escapeHtml(opts.accentColor)};border-radius:16px;padding:24px;text-align:center;box-shadow:0 20px 50px rgba(0,0,0,0.6);">
+    <div style="font-size:12px;font-weight:800;letter-spacing:0.08em;color:#f0cf65;text-transform:uppercase;">VJ EMMA · TRUE LIGHT PRODUCTION</div>
+    <h1 style="margin:10px 0 8px;font-size:22px;font-weight:900;color:${escapeHtml(opts.accentColor)};">${escapeHtml(opts.heading)}</h1>
+    <p style="margin:0;font-size:14px;line-height:1.5;color:#e4e0ec;">${escapeHtml(opts.message)}</p>
+    ${detailsHtml}
+    <a href="/" style="display:inline-block;margin-top:20px;padding:12px 22px;border-radius:10px;background:linear-gradient(135deg,#d4af37,#f0cf65);color:#000000;font-weight:900;font-size:13px;text-decoration:none;">Open VJ EMMA</a>
+  </div>
+</body>
+</html>`,
+    200
+  );
+}
+
+async function signPaymentActionToken(
+  env: D1Env,
+  db: D1Database,
+  input: { id: string; action: 'approve' | 'reject'; days: number }
+): Promise<string> {
+  const secretBytes = await getSessionSecretBytes(env, db);
+  const key = await crypto.subtle.importKey(
+    'raw',
+    secretBytes,
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const payloadObj = {
+    pid: String(input.id),
+    act: input.action,
+    days: Math.max(1, Number(input.days || 1)),
+    exp: Date.now() + 14 * 24 * 60 * 60 * 1000,
+  };
+  const payloadB64 = toBase64Url(new TextEncoder().encode(JSON.stringify(payloadObj)));
+  const sigBuf = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(payloadB64));
+  const sigB64 = toBase64Url(new Uint8Array(sigBuf));
+  return `${payloadB64}.${sigB64}`;
+}
+
+async function verifyPaymentActionToken(
+  env: D1Env,
+  db: D1Database,
+  token: string
+): Promise<{ ok: boolean; pid?: string; action?: 'approve' | 'reject'; days?: number }> {
+  const clean = (token || '').trim();
+  const dotIdx = clean.indexOf('.');
+  if (dotIdx <= 0) return { ok: false };
+
+  const payloadB64 = clean.slice(0, dotIdx);
+  const sigB64 = clean.slice(dotIdx + 1);
+  const sigBytes = fromBase64Url(sigB64);
+  const payloadBytes = fromBase64Url(payloadB64);
+  if (!sigBytes || !payloadBytes) return { ok: false };
+
+  try {
+    const secretBytes = await getSessionSecretBytes(env, db);
+    const key = await crypto.subtle.importKey(
+      'raw',
+      secretBytes,
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['verify']
+    );
+    const valid = await crypto.subtle.verify(
+      'HMAC',
+      key,
+      sigBytes,
+      new TextEncoder().encode(payloadB64)
+    );
+    if (!valid) return { ok: false };
+    const parsed = JSON.parse(new TextDecoder().decode(payloadBytes)) as {
+      pid?: string;
+      act?: string;
+      days?: number;
+      exp?: number;
+    };
+    if (
+      !parsed.pid ||
+      (parsed.act !== 'approve' && parsed.act !== 'reject') ||
+      !parsed.exp ||
+      Date.now() > parsed.exp
+    ) {
+      return { ok: false };
+    }
+    return {
+      ok: true,
+      pid: String(parsed.pid),
+      action: parsed.act,
+      days: Math.max(1, Number(parsed.days || 1)),
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
 async function ensureD1Tables(db: D1Database): Promise<void> {
   await db
     .prepare(
@@ -852,9 +999,12 @@ export async function handleD1ApiRequest(request: Request, env: D1Env): Promise<
 
       let rows = rawRows.map((r) => normalizePaymentRow(r));
       if (!auth.ok) {
+        const qPhoneKey = normalizePhoneKey(qPhone);
         rows = rows.filter(
           (r) =>
-            (qPhone && r.client_phone === qPhone) ||
+            (qPhone &&
+              (r.client_phone === qPhone ||
+                (qPhoneKey && normalizePhoneKey(r.client_phone) === qPhoneKey))) ||
             (qEmail && r.email.toLowerCase() === qEmail)
         );
       }
@@ -926,7 +1076,19 @@ export async function handleD1ApiRequest(request: Request, env: D1Env): Promise<
         expiry: finalExpiry,
       });
 
-      return jsonResponse(request, { ok: true, row }, 201);
+      const origin = (
+        url.origin && url.origin !== 'null' ? url.origin : env.APP_URL || ''
+      )
+        .trim()
+        .replace(/\/+$/, '');
+      const [approveToken, rejectToken] = await Promise.all([
+        signPaymentActionToken(env, db, { id: String(row.id), action: 'approve', days: row.days }),
+        signPaymentActionToken(env, db, { id: String(row.id), action: 'reject', days: row.days }),
+      ]);
+      const approveUrl = `${origin}/api/payment-requests/action?token=${encodeURIComponent(approveToken)}`;
+      const rejectUrl = `${origin}/api/payment-requests/action?token=${encodeURIComponent(rejectToken)}`;
+
+      return jsonResponse(request, { ok: true, row, approveUrl, rejectUrl }, 201);
     } catch (err) {
       return jsonResponse(
         request,
@@ -934,6 +1096,130 @@ export async function handleD1ApiRequest(request: Request, env: D1Env): Promise<
         500
       );
     }
+  }
+
+  // ONE-TAP WHATSAPP APPROVE / REJECT LINK (NO ADMIN LOGIN REQUIRED)
+  if (path === '/api/payment-requests/action' && request.method === 'GET') {
+    const ua = (request.headers.get('User-Agent') || '').toLowerCase();
+    const purpose = (
+      request.headers.get('Purpose') ||
+      request.headers.get('Sec-Purpose') ||
+      ''
+    ).toLowerCase();
+    const isPreviewBot =
+      /whatsapp|facebookexternalhit|twitterbot|slackbot|telegrambot|discordbot|googlebot|bingbot|crawler|spider|preview/i.test(
+        ua
+      ) || purpose.includes('prefetch');
+
+    if (isPreviewBot) {
+      return renderPaymentActionHtml({
+        title: 'Payment Approval Link',
+        heading: 'VJ EMMA Payment Verification',
+        accentColor: '#d4af37',
+        message: 'Tap the link in WhatsApp to approve or reject this MTN MoMo subscription.',
+      });
+    }
+
+    const token = String(url.searchParams.get('token') || '').trim();
+    const verified = await verifyPaymentActionToken(env, db, token);
+    if (!verified.ok || !verified.pid || !verified.action) {
+      return renderPaymentActionHtml({
+        title: 'Invalid Link',
+        heading: 'Invalid or Expired Link',
+        accentColor: '#f43f5e',
+        message: 'This approval link is invalid or expired. Use the Admin Panel as backup.',
+      });
+    }
+
+    const pMeta = await inspectPaymentTable(db);
+    const idParam: string | number =
+      pMeta.idIsIntegerPk && /^\d+$/.test(verified.pid) ? Number(verified.pid) : verified.pid;
+    const existingRaw = await db
+      .prepare('SELECT * FROM payment_requests WHERE id = ?')
+      .bind(idParam)
+      .first();
+
+    if (!existingRaw) {
+      return renderPaymentActionHtml({
+        title: 'Not Found',
+        heading: 'Payment Request Not Found',
+        accentColor: '#f43f5e',
+        message: 'This payment request could not be found in Cloudflare D1.',
+      });
+    }
+
+    const existing = normalizePaymentRow(existingRaw);
+    const days = Math.max(
+      1,
+      Number(existing.days || verified.days || inferDaysFromPlan(existing.plan) || 1)
+    );
+
+    if (verified.action === 'approve') {
+      const nextExpiry =
+        existing.status === 'approved' && existing.expiry > Date.now()
+          ? existing.expiry
+          : Date.now() + days * 86400000;
+      const setClauses: string[] = [];
+      const setVals: unknown[] = [];
+      if (pMeta.columns.has('status')) {
+        setClauses.push('status = ?');
+        setVals.push('approved');
+      }
+      if (pMeta.columns.has('expiry')) {
+        setClauses.push('expiry = ?');
+        setVals.push(nextExpiry);
+      }
+      if (pMeta.columns.has('days')) {
+        setClauses.push('days = ?');
+        setVals.push(days);
+      }
+      if (setClauses.length > 0) {
+        await db
+          .prepare(`UPDATE payment_requests SET ${setClauses.join(', ')} WHERE id = ?`)
+          .bind(...setVals, idParam)
+          .run();
+      }
+      return renderPaymentActionHtml({
+        title: 'Payment Approved',
+        heading: 'PAYMENT APPROVED',
+        accentColor: '#10b981',
+        message: 'Customer now has full access to vjemma.site immediately.',
+        details: [
+          { label: 'Phone', value: existing.client_phone },
+          { label: 'Plan', value: `${existing.plan} (${days} ${days === 1 ? 'Day' : 'Days'})` },
+          { label: 'Amount', value: `UGX ${Number(existing.amount || 0).toLocaleString()}` },
+          { label: 'Expires', value: new Date(nextExpiry).toLocaleString() },
+        ],
+      });
+    }
+
+    const rejClauses: string[] = [];
+    const rejVals: unknown[] = [];
+    if (pMeta.columns.has('status')) {
+      rejClauses.push('status = ?');
+      rejVals.push('blocked');
+    }
+    if (pMeta.columns.has('expiry')) {
+      rejClauses.push('expiry = ?');
+      rejVals.push(0);
+    }
+    if (rejClauses.length > 0) {
+      await db
+        .prepare(`UPDATE payment_requests SET ${rejClauses.join(', ')} WHERE id = ?`)
+        .bind(...rejVals, idParam)
+        .run();
+    }
+    return renderPaymentActionHtml({
+      title: 'Payment Rejected',
+      heading: 'PAYMENT REJECTED',
+      accentColor: '#f43f5e',
+      message: 'Payment request was rejected and access remains blocked.',
+      details: [
+        { label: 'Phone', value: existing.client_phone },
+        { label: 'Plan', value: existing.plan },
+        { label: 'Amount', value: `UGX ${Number(existing.amount || 0).toLocaleString()}` },
+      ],
+    });
   }
 
   if (path.startsWith('/api/payment-requests/') && (request.method === 'PATCH' || request.method === 'DELETE')) {

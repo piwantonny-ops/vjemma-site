@@ -38,6 +38,12 @@ import {
 } from './d1Client';
 import type { AppState, AppView, InfoModalType, LiveTvChannel, PendingPlan, PlayerMedia, Season } from './types';
 
+function normalizePhoneMatchKey(phone?: string): string {
+  const digits = (phone || '').replace(/\D+/g, '');
+  if (!digits) return '';
+  return digits.length >= 9 ? digits.slice(-9) : digits;
+}
+
 export default function App() {
   const [state, setState] = useState<AppState>(() => loadState());
   const [currentView, setCurrentView] = useState<AppView>('home');
@@ -122,14 +128,18 @@ export default function App() {
 
     setState((prev) => {
       let nextCurrentUser = prev.currentUser;
+      let justApproved = false;
       if (prev.currentUser && prev.currentUser.role !== 'admin') {
         const curEmail = prev.currentUser.email.toLowerCase();
         const curPhone = prev.currentUser.phone;
+        const curPhoneKey = normalizePhoneMatchKey(curPhone);
         const matches = res.users.filter(
           (u) =>
             (prev.currentUser?.id && u.id === prev.currentUser.id) ||
             (curEmail && u.email.toLowerCase() === curEmail) ||
-            (curPhone && u.phone === curPhone)
+            (curPhone &&
+              (u.phone === curPhone ||
+                (curPhoneKey && normalizePhoneMatchKey(u.phone) === curPhoneKey)))
         );
         if (matches.length > 0) {
           const blockedMatch = matches.find((u) => u.status === 'blocked');
@@ -138,6 +148,9 @@ export default function App() {
           );
           const pendingMatch = matches.find((u) => u.status === 'pending');
           const bestMatch = blockedMatch || activeMatch || pendingMatch || matches[0];
+          if (prev.currentUser.status === 'pending' && activeMatch) {
+            justApproved = true;
+          }
           nextCurrentUser = {
             ...prev.currentUser,
             id: bestMatch.id,
@@ -166,6 +179,11 @@ export default function App() {
       };
       latestStateRef.current = next;
       saveState(next);
+      if (justApproved) {
+        window.setTimeout(() => {
+          setToastMessage('Payment approved! Full site access is now active.');
+        }, 0);
+      }
       return next;
     });
     return true;
@@ -345,6 +363,7 @@ export default function App() {
         ];
 
   const nowTs = Date.now();
+  const curUserPhoneKey = normalizePhoneMatchKey(state.currentUser?.phone);
   const matchingCustomerRows =
     state.currentUser && state.currentUser.role !== 'admin'
       ? state.users.filter(
@@ -352,7 +371,9 @@ export default function App() {
             (state.currentUser?.id && u.id === state.currentUser.id) ||
             (state.currentUser?.email &&
               u.email.toLowerCase() === state.currentUser.email.toLowerCase()) ||
-            (state.currentUser?.phone && u.phone === state.currentUser.phone)
+            (state.currentUser?.phone &&
+              (u.phone === state.currentUser.phone ||
+                (curUserPhoneKey && normalizePhoneMatchKey(u.phone) === curUserPhoneKey)))
         )
       : [];
 
@@ -389,6 +410,14 @@ export default function App() {
             state.currentUser.subscribed &&
             state.currentUser.expiry > nowTs)))
   );
+
+  useEffect(() => {
+    if (!isPendingApproval) return;
+    const fastPoll = window.setInterval(() => {
+      refreshPaymentRequests();
+    }, 4000);
+    return () => window.clearInterval(fastPoll);
+  }, [isPendingApproval, refreshPaymentRequests]);
 
   const handleHeaderAction = () => {
     if (state.isAdminLoggedIn) {
@@ -532,13 +561,13 @@ export default function App() {
   const recordWhatsappOrder = async (
     planObj: PendingPlan,
     phone: string,
-    email: string,
-    _method: string,
+    email = '',
+    method = 'momo_pay',
     name?: string
-  ): Promise<{ ok: boolean; error?: string }> => {
+  ): Promise<{ ok: boolean; approveUrl?: string; rejectUrl?: string; error?: string }> => {
     const cleanPhone = phone.trim();
     const cleanEmail = email.trim();
-    const cleanName = name?.trim() || (cleanEmail ? cleanEmail.split('@')[0] : cleanPhone);
+    const cleanPhoneKey = normalizePhoneMatchKey(cleanPhone);
     if (!cleanPhone) {
       const msg = 'Enter your phone number first.';
       showToast(msg);
@@ -548,6 +577,7 @@ export default function App() {
     const existingBlocked = state.users.find(
       (u) =>
         (u.phone === cleanPhone ||
+          (cleanPhoneKey && normalizePhoneMatchKey(u.phone) === cleanPhoneKey) ||
           (cleanEmail && u.email.toLowerCase() === cleanEmail.toLowerCase())) &&
         u.status === 'blocked'
     );
@@ -558,13 +588,13 @@ export default function App() {
     }
 
     const insertRes = await insertPaymentRequestToD1({
-      client_name: cleanName,
+      client_name: name?.trim() || undefined,
       client_phone: cleanPhone,
       email: cleanEmail,
       plan: planObj.planName,
       amount: Number(planObj.amount),
       days: Math.max(1, Number(planObj.days || 1)),
-      method: 'whatsapp',
+      method: method || 'momo_pay',
       status: 'pending',
       expiry: 0,
     });
@@ -587,24 +617,26 @@ export default function App() {
         email: savedRow.email,
         plan: savedRow.pendingPlan || planObj.planName,
         amount: Number(savedRow.pendingAmount || planObj.amount),
-        method: savedRow.paymentMethod || 'whatsapp',
+        method: savedRow.paymentMethod || 'momo_pay',
         status: 'pending' as const,
         createdAt: savedRow.createdAt || Date.now(),
       };
+      const hasActive = Boolean(
+        prev.currentUser &&
+          prev.currentUser.role !== 'admin' &&
+          prev.currentUser.subscribed &&
+          (prev.currentUser.expiry || 0) > Date.now()
+      );
       const nextCurrent =
         prev.currentUser && prev.currentUser.role !== 'admin'
           ? {
               ...prev.currentUser,
-              name: savedRow.name || prev.currentUser.name,
-              subscribed: Boolean(
-                prev.currentUser.subscribed && (prev.currentUser.expiry || 0) > Date.now()
-              ),
-              status:
-                prev.currentUser.subscribed && (prev.currentUser.expiry || 0) > Date.now()
-                  ? ('approved' as const)
-                  : ('pending' as const),
+              id: savedRow.id,
+              phone: savedRow.phone,
+              subscribed: hasActive,
+              status: hasActive ? ('approved' as const) : ('pending' as const),
             }
-          : prev.currentUser || {
+          : {
               id: savedRow.id,
               name: savedRow.name,
               phone: savedRow.phone,
@@ -627,17 +659,21 @@ export default function App() {
       return next;
     });
 
-    refreshPaymentRequests();
-    showToast('Saved to D1! Opening WhatsApp for Admin approval.');
-    return { ok: true };
+    refreshPaymentRequests({ phone: cleanPhone, email: cleanEmail });
+    showToast('Opening WhatsApp for Admin approval...');
+    return {
+      ok: true,
+      approveUrl: insertRes.approveUrl,
+      rejectUrl: insertRes.rejectUrl,
+    };
   };
 
   const handleManualWhatsappPayment = async (
     phone: string,
-    email: string,
-    method: string,
+    email = '',
+    method = 'momo_pay',
     name?: string
-  ): Promise<{ ok: boolean; error?: string }> => {
+  ): Promise<{ ok: boolean; approveUrl?: string; rejectUrl?: string; error?: string }> => {
     if (!pendingPlan) {
       return { ok: false, error: 'No subscription plan selected.' };
     }
@@ -750,24 +786,13 @@ export default function App() {
     isVipPoster = false,
     itemTitle?: string
   ): boolean => {
-    if (!state.currentUser) {
-      setPendingPlansAfterAuth(true);
-      setPendingVipTitle(isVipPoster ? itemTitle || 'VIP Movie' : undefined);
-      setAuthModalOpen(true);
-      showToast(
-        isVipPoster
-          ? 'VIP locked. Please sign in first, then pay to watch or download.'
-          : `Please sign in first to choose a plan and watch ${label}.`
-      );
-      return false;
-    }
     if (isBlocked) {
       showToast('Your account is blocked by Admin.');
       switchView('profile');
       return false;
     }
     if (isPendingApproval) {
-      showToast('Your WhatsApp payment is pending Admin approval.');
+      showToast('Your MTN MoMo payment is pending Admin approval.');
       switchView('profile');
       return false;
     }
@@ -775,11 +800,10 @@ export default function App() {
       if (isVipPoster) {
         setVipPopupTitle(itemTitle);
         setVipPopupOpen(true);
-        showToast('This is VIP Movie. You need to pay to Watch / Download.');
       } else {
         setPlansModalOpen(true);
-        showToast(`Please subscribe to watch & download ${label}.`);
       }
+      showToast(`Choose a plan to unlock ${label} & the whole site.`);
       return false;
     }
     return true;
@@ -1269,25 +1293,10 @@ export default function App() {
         open={vipPopupOpen}
         itemTitle={vipPopupTitle}
         plans={paymentPlans}
-        currentUser={state.currentUser}
         onClose={() => setVipPopupOpen(false)}
-        onPayWithWhatsapp={async (plan) => {
-          if (state.currentUser?.phone) {
-            const res = await recordWhatsappOrder(
-              plan,
-              state.currentUser.phone,
-              state.currentUser.email || '',
-              'whatsapp',
-              state.currentUser.name || state.currentUser.email?.split('@')[0] || state.currentUser.phone
-            );
-            if (res.ok) {
-              setVipPopupOpen(false);
-            }
-            return res;
-          }
+        onSelectPlanForMomo={(plan) => {
           setVipPopupOpen(false);
           setPendingPlan(plan);
-          return { ok: false, needsForm: true };
         }}
       />
 

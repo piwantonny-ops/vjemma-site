@@ -563,8 +563,19 @@ export async function insertPaymentRequestToD1(input: {
   method: string;
   status?: AccountStatus;
   expiry?: number;
-}): Promise<{ ok: boolean; status?: number; user?: UserAccount; error?: string }> {
-  const res = await fetchD1PaymentApi<{ row?: PaymentRequestRecord }>(
+}): Promise<{
+  ok: boolean;
+  status?: number;
+  user?: UserAccount;
+  approveUrl?: string;
+  rejectUrl?: string;
+  error?: string;
+}> {
+  const res = await fetchD1PaymentApi<{
+    row?: PaymentRequestRecord;
+    approveUrl?: string;
+    rejectUrl?: string;
+  }>(
     '/api/payment-requests',
     {
       method: 'POST',
@@ -576,7 +587,7 @@ export async function insertPaymentRequestToD1(input: {
         plan: input.plan.trim(),
         amount: Number(input.amount || 0),
         days: Math.max(1, Number(input.days || 1)),
-        method: input.method.trim() || 'whatsapp',
+        method: input.method.trim() || 'momo_pay',
         status: input.status || 'pending',
         expiry: Number(input.expiry || 0),
       }),
@@ -591,7 +602,13 @@ export async function insertPaymentRequestToD1(input: {
       error: res.error || 'Failed to insert into D1 payment_requests.',
     };
   }
-  return { ok: true, status: res.status, user: mapPaymentRequestRowToUser(res.data.row) };
+  return {
+    ok: true,
+    status: res.status,
+    user: mapPaymentRequestRowToUser(res.data.row),
+    approveUrl: res.data.approveUrl,
+    rejectUrl: res.data.rejectUrl,
+  };
 }
 
 export async function updatePaymentRequestInD1(

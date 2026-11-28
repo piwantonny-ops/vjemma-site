@@ -20,6 +20,9 @@ import {
   Film,
   Heart,
   Share2,
+  Phone,
+  Copy,
+  Check,
 } from 'lucide-react';
 import { checkAdminServerStatus } from '../d1Client';
 import {
@@ -290,7 +293,9 @@ export const PlansModal: React.FC<PlansModalProps> = ({
       maxWidthClass="max-w-[760px]"
     >
       <p className="mb-4 text-sm text-white/85">
-        Subscribe to watch &amp; download Luo movies, series, and Live TV. Pay via Manual WhatsApp ({WHATSAPP_DISPLAY_PHONE}).
+        One subscription unlocks the <span className="font-bold text-[#f0cf65]">WHOLE site</span> (all movies, series &amp; Live TV). Pay in seconds with{' '}
+        <span className="font-bold text-[#ffcc00]">MTN MoMo Pay</span> (Merchant Code{' '}
+        <span className="font-bold text-white">68724749</span> · VJ EMMA).
       </p>
       <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
         {plans.map((planItem, idx) => {
@@ -314,7 +319,7 @@ export const PlansModal: React.FC<PlansModalProps> = ({
                 UGX {Number(planItem.price).toLocaleString()}
               </div>
               <p className="text-xs leading-relaxed text-white/80">
-                {planItem.days} {planItem.days === 1 ? 'Day' : 'Days'} unlimited streaming &amp; downloads.
+                {planItem.days} {planItem.days === 1 ? 'Day' : 'Days'} full access to whole site.
               </p>
               <button
                 type="button"
@@ -327,7 +332,7 @@ export const PlansModal: React.FC<PlansModalProps> = ({
                 }
                 className="mt-auto min-h-[44px] w-full rounded-lg bg-gradient-to-r from-[#d4af37] to-[#f0cf65] px-3 py-2 text-xs font-black uppercase tracking-wide text-black transition-transform active:scale-[0.98]"
               >
-                PAY / BOOK NOW
+                Choose Plan
               </button>
             </div>
           );
@@ -337,6 +342,10 @@ export const PlansModal: React.FC<PlansModalProps> = ({
   );
 };
 
+const MOMO_MERCHANT_CODE = '68724749';
+const MOMO_BUSINESS_NAME = 'VJ EMMA';
+const MOMO_USSD_HREF = 'tel:*165*3%23';
+
 interface WhatsappCheckoutModalProps {
   open: boolean;
   onClose: () => void;
@@ -344,10 +353,10 @@ interface WhatsappCheckoutModalProps {
   currentUser: SessionUser | null;
   onManualWhatsappPayment: (
     phone: string,
-    email: string,
-    method: string,
+    email?: string,
+    method?: string,
     name?: string
-  ) => Promise<{ ok: boolean; error?: string }>;
+  ) => Promise<{ ok: boolean; approveUrl?: string; rejectUrl?: string; error?: string }>;
   onNotify: (msg: string) => void;
 }
 
@@ -359,36 +368,44 @@ export const WhatsappCheckoutModal: React.FC<WhatsappCheckoutModalProps> = ({
   onManualWhatsappPayment,
   onNotify,
 }) => {
-  const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
-  const [email, setEmail] = useState('');
+  const [copiedCode, setCopiedCode] = useState(false);
   const [manualSubmitted, setManualSubmitted] = useState(false);
   const [manualSubmitting, setManualSubmitting] = useState(false);
+  const [whatsappHref, setWhatsappHref] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (open) {
-      setName(currentUser?.name || (currentUser?.email ? currentUser.email.split('@')[0] : ''));
       setPhone(currentUser?.phone || '');
-      setEmail(currentUser?.email || '');
+      setCopiedCode(false);
       setManualSubmitted(false);
       setManualSubmitting(false);
+      setWhatsappHref('');
       setErrorMsg(null);
     }
   }, [open, currentUser]);
 
-  const whatsappMessage = plan
-    ? `Hello VJ EMMA - TRUE LIGHT PRODUCTION, I am paying via WhatsApp for the ${plan.planName} Plan (UGX ${Number(plan.amount).toLocaleString()} / ${plan.days} days). Name: ${name.trim()}, Phone: ${phone.trim()}, Email: ${email.trim()}. Please approve my account.`
-    : '';
-  const whatsappHref = `https://wa.me/${WHATSAPP_ADMIN_PHONE}?text=${encodeURIComponent(whatsappMessage)}`;
+  const handleCopyCode = () => {
+    if (navigator.clipboard) {
+      navigator.clipboard
+        .writeText(MOMO_MERCHANT_CODE)
+        .then(() => {
+          setCopiedCode(true);
+          onNotify('Merchant Code 68724749 copied!');
+          window.setTimeout(() => setCopiedCode(false), 2000);
+        })
+        .catch(() => undefined);
+    }
+  };
 
-  const handleManualSubmit = async (e: React.FormEvent) => {
+  const handlePaidSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanName = name.trim();
+    if (!plan) return;
     const cleanPhone = phone.trim();
-    const cleanEmail = email.trim();
-    if (!cleanName || !cleanPhone) {
-      const msg = 'Enter your full name and phone number first.';
+    const digitsCount = cleanPhone.replace(/\D+/g, '').length;
+    if (!cleanPhone || digitsCount < 9) {
+      const msg = 'Enter your valid phone number (e.g. 0776XXXXXX).';
       setErrorMsg(msg);
       onNotify(msg);
       return;
@@ -398,10 +415,22 @@ export const WhatsappCheckoutModal: React.FC<WhatsappCheckoutModalProps> = ({
     setErrorMsg(null);
     setManualSubmitted(false);
     try {
-      const res = await onManualWhatsappPayment(cleanPhone, cleanEmail, 'whatsapp', cleanName);
+      const res = await onManualWhatsappPayment(cleanPhone, currentUser?.email || '', 'momo_pay');
       if (res.ok) {
+        const approveLink = res.approveUrl || `${window.location.origin}/admin`;
+        const rejectLink = res.rejectUrl || `${window.location.origin}/admin`;
+        const msgLines = [
+          'NEW PAYMENT - VJ EMMA',
+          `Plan: ${plan.planName}`,
+          `Amount: UGX ${Number(plan.amount).toLocaleString()}`,
+          `Phone: ${cleanPhone}`,
+          `Approve link: ${approveLink}`,
+          `Reject link: ${rejectLink}`,
+        ].join('\n');
+        const waUrl = `https://wa.me/${WHATSAPP_ADMIN_PHONE}?text=${encodeURIComponent(msgLines)}`;
+        setWhatsappHref(waUrl);
         setManualSubmitted(true);
-        openWhatsappTab(whatsappHref);
+        openWhatsappTab(waUrl);
       } else {
         setManualSubmitted(false);
         setErrorMsg(res.error || 'Could not save payment request to Cloudflare D1.');
@@ -412,16 +441,53 @@ export const WhatsappCheckoutModal: React.FC<WhatsappCheckoutModalProps> = ({
   };
 
   return (
-    <ModalShell open={open} onClose={onClose} title="Pay via WhatsApp">
+    <ModalShell open={open} onClose={onClose} title="Pay with MTN MoMo Pay">
       {plan && (
-        <div className="mb-4 rounded-xl border border-[#6a0dad]/45 bg-[#08070d] p-3.5">
-          <div className="text-sm font-extrabold text-[#d4af37]">{plan.planName} Plan</div>
-          <div className="mt-1 text-xl font-black text-white tabular-nums">
-            UGX {Number(plan.amount).toLocaleString()}
+        <div className="mb-3.5 rounded-xl border-2 border-[#ffcc00]/70 bg-gradient-to-br from-[#1d1404] via-[#140e21] to-[#0b0912] p-4">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-extrabold uppercase tracking-wider text-[#ffcc00]">
+              MTN MoMo Pay · Full Site Access
+            </span>
+            <span className="rounded bg-[#6a0dad]/70 px-2 py-0.5 text-[11px] font-bold text-[#f0cf65]">
+              {plan.planName} ({plan.days} {plan.days === 1 ? 'Day' : 'Days'})
+            </span>
           </div>
-          <div className="mt-1 text-xs text-[#b0aab8]">
-            Validity: {plan.days} {plan.days === 1 ? 'Day' : 'Days'} · Send payment to {WHATSAPP_DISPLAY_PHONE}
+
+          <div className="mt-3 space-y-1.5 text-sm">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-white/75">Merchant Code:</span>
+              <span className="flex items-center gap-2 font-black text-lg tracking-wider text-[#ffcc00] tabular-nums">
+                {MOMO_MERCHANT_CODE}
+                <button
+                  type="button"
+                  onClick={handleCopyCode}
+                  aria-label="Copy Merchant Code"
+                  className="inline-flex items-center gap-1 rounded border border-[#ffcc00]/50 bg-black/40 px-2 py-0.5 text-[11px] font-bold text-[#ffcc00] hover:bg-black/70"
+                >
+                  {copiedCode ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                  <span>{copiedCode ? 'Copied' : 'Copy'}</span>
+                </button>
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-white/75">Business Name:</span>
+              <span className="font-extrabold text-white">{MOMO_BUSINESS_NAME}</span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-white/75">Amount:</span>
+              <span className="font-black text-lg text-[#f0cf65] tabular-nums">
+                UGX {Number(plan.amount).toLocaleString()}
+              </span>
+            </div>
           </div>
+
+          <a
+            href={MOMO_USSD_HREF}
+            className="mt-3.5 flex min-h-[46px] w-full items-center justify-center gap-2 rounded-lg bg-[#ffcc00] px-4 py-2.5 text-sm font-black uppercase tracking-wide text-black shadow-lg transition-transform active:scale-[0.98]"
+          >
+            <Phone className="h-4 w-4" />
+            <span>Pay Now (*165*3#)</span>
+          </a>
         </div>
       )}
 
@@ -431,22 +497,10 @@ export const WhatsappCheckoutModal: React.FC<WhatsappCheckoutModalProps> = ({
         </div>
       )}
 
-      <form onSubmit={handleManualSubmit} className="space-y-3.5">
+      <form onSubmit={handlePaidSubmit} className="space-y-3">
         <div>
           <label className="mb-1.5 block text-xs font-bold text-[#f0cf65]">
-            Client Full Name
-          </label>
-          <input
-            type="text"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="Your full name"
-            className="w-full min-h-[44px] rounded-lg border border-[#6a0dad]/60 bg-[#08070c] px-3 py-2.5 text-sm text-white placeholder-white/40 focus:border-[#d4af37] focus:outline-none"
-          />
-        </div>
-        <div>
-          <label className="mb-1.5 block text-xs font-bold text-[#f0cf65]">
-            Client Phone Number (for WhatsApp confirmation)
+            Your Phone Number
           </label>
           <input
             type="tel"
@@ -455,23 +509,9 @@ export const WhatsappCheckoutModal: React.FC<WhatsappCheckoutModalProps> = ({
               setPhone(e.target.value);
               setManualSubmitted(false);
             }}
-            placeholder="+2567XXXXXXXX"
-            className="w-full min-h-[44px] rounded-lg border border-[#6a0dad]/60 bg-[#08070c] px-3 py-2.5 text-sm text-white placeholder-white/40 focus:border-[#d4af37] focus:outline-none"
-          />
-        </div>
-        <div>
-          <label className="mb-1.5 block text-xs font-bold text-[#f0cf65]">
-            Client Email <span className="font-normal text-white/60">(Optional)</span>
-          </label>
-          <input
-            type="email"
-            value={email}
-            onChange={(e) => {
-              setEmail(e.target.value);
-              setManualSubmitted(false);
-            }}
-            placeholder="client@example.com"
-            className="w-full min-h-[44px] rounded-lg border border-[#6a0dad]/60 bg-[#08070c] px-3 py-2.5 text-sm text-white placeholder-white/40 focus:border-[#d4af37] focus:outline-none"
+            placeholder="0776XXXXXX"
+            required
+            className="w-full min-h-[46px] rounded-lg border border-[#6a0dad]/60 bg-[#08070c] px-3 py-2.5 text-base font-semibold text-white placeholder-white/40 focus:border-[#ffcc00] focus:outline-none"
           />
         </div>
 
@@ -479,34 +519,36 @@ export const WhatsappCheckoutModal: React.FC<WhatsappCheckoutModalProps> = ({
           <button
             type="submit"
             disabled={manualSubmitting}
-            className="mt-2 flex min-h-[46px] w-full items-center justify-center gap-2 rounded-lg border border-emerald-400/70 bg-emerald-700 px-4 py-2.5 text-sm font-black uppercase tracking-wide text-white transition-transform active:scale-[0.98] disabled:opacity-65"
+            className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-lg border border-emerald-400/70 bg-emerald-600 px-4 py-2.5 text-sm font-black uppercase tracking-wide text-white shadow transition-transform active:scale-[0.98] disabled:opacity-65"
           >
             {manualSubmitting ? (
               <>
                 <Loader2 className="h-4 w-4 animate-spin" />
-                <span>Saving request to D1...</span>
+                <span>Sending...</span>
               </>
             ) : (
               <>
-                <MessageCircle className="h-4 w-4" />
-                <span>Pay Manually with WhatsApp</span>
+                <CheckCircle2 className="h-4 w-4" />
+                <span>I Have Paid</span>
               </>
             )}
           </button>
         ) : (
           <div className="space-y-2.5 pt-1">
-            <div className="rounded-lg border border-emerald-500/40 bg-emerald-950/50 p-2.5 text-xs font-semibold text-emerald-200">
-              Saved as Pending Approval in Cloudflare D1! WhatsApp opened — send your confirmation message so Admin can approve your access.
+            <div className="rounded-lg border border-emerald-500/40 bg-emerald-950/50 p-3 text-xs font-semibold leading-relaxed text-emerald-200">
+              WhatsApp opened! Tap <span className="font-extrabold text-white">Send</span> to notify Admin (+{WHATSAPP_ADMIN_PHONE}). Your access across the whole site unlocks immediately once Admin taps Approve.
             </div>
-            <a
-              href={whatsappHref}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-extrabold text-white"
-            >
-              <MessageCircle className="h-4 w-4" />
-              <span>Open WhatsApp ({WHATSAPP_DISPLAY_PHONE})</span>
-            </a>
+            {whatsappHref && (
+              <a
+                href={whatsappHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-extrabold text-white"
+              >
+                <MessageCircle className="h-4 w-4" />
+                <span>Open WhatsApp ({WHATSAPP_DISPLAY_PHONE})</span>
+              </a>
+            )}
           </div>
         )}
       </form>
@@ -518,30 +560,23 @@ interface VipPaymentPopupModalProps {
   open: boolean;
   itemTitle?: string;
   plans: PaymentPlan[];
-  currentUser: SessionUser | null;
   onClose: () => void;
-  onPayWithWhatsapp: (plan: PendingPlan) => Promise<{ ok: boolean; needsForm?: boolean; error?: string }>;
+  onSelectPlanForMomo: (plan: PendingPlan) => void;
 }
 
 export const VipPaymentPopupModal: React.FC<VipPaymentPopupModalProps> = ({
   open,
-  itemTitle,
   plans,
-  currentUser,
   onClose,
-  onPayWithWhatsapp,
+  onSelectPlanForMomo,
 }) => {
   const [selectedPlanId, setSelectedPlanId] = useState<string>('');
-  const [waSubmitting, setWaSubmitting] = useState(false);
-  const [waError, setWaError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open || plans.length === 0) return;
     const vipPlan =
       plans.find((p) => p.name.toLowerCase().includes('vip')) || plans[plans.length - 1] || plans[0];
     setSelectedPlanId(vipPlan.id);
-    setWaSubmitting(false);
-    setWaError(null);
   }, [open, plans]);
 
   const activePlan =
@@ -557,30 +592,8 @@ export const VipPaymentPopupModal: React.FC<VipPaymentPopupModalProps> = ({
       }
     : null;
 
-  const whatsappText = pendingSelected
-    ? `Hello VJ EMMA - TRUE LIGHT PRODUCTION, I want to pay for ${pendingSelected.planName} Plan (UGX ${Number(pendingSelected.amount).toLocaleString()} / ${pendingSelected.days} days) to Watch / Download${itemTitle ? ` "${itemTitle}"` : ' VIP Movie'}. Name: ${currentUser?.name || currentUser?.email || 'Customer'}, Phone: ${currentUser?.phone || ''}, Email: ${currentUser?.email || ''}.`
-    : 'Hello VJ EMMA, I want to pay for VIP access.';
-
-  const whatsappHref = `https://wa.me/${WHATSAPP_ADMIN_PHONE}?text=${encodeURIComponent(whatsappText)}`;
-
-  const handleVipWhatsappClick = async () => {
-    if (!pendingSelected) return;
-    setWaSubmitting(true);
-    setWaError(null);
-    try {
-      const res = await onPayWithWhatsapp(pendingSelected);
-      if (res.ok && !res.needsForm) {
-        openWhatsappTab(whatsappHref);
-      } else if (!res.ok && !res.needsForm) {
-        setWaError(res.error || 'Could not save payment request to D1.');
-      }
-    } finally {
-      setWaSubmitting(false);
-    }
-  };
-
   return (
-    <ModalShell open={open} onClose={onClose} title="VIP Access Required" maxWidthClass="max-w-[540px]">
+    <ModalShell open={open} onClose={onClose} title="Subscription Required" maxWidthClass="max-w-[540px]">
       <div className="space-y-4">
         <div className="flex items-start gap-3 rounded-xl border-2 border-[#d4af37] bg-gradient-to-br from-[#2a0c4a] via-[#170b28] to-[#0b0812] p-4">
           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#d4af37] to-[#f0cf65] text-black shadow">
@@ -588,19 +601,17 @@ export const VipPaymentPopupModal: React.FC<VipPaymentPopupModalProps> = ({
           </div>
           <div>
             <div className="font-display text-sm font-black text-[#f0cf65] sm:text-base">
-              This is VIP Movie. You need to pay to Watch / Download
+              Subscribe to unlock the WHOLE site
             </div>
-            {itemTitle && (
-              <p className="mt-1 text-xs font-semibold text-white/85">
-                Selected Title: <span className="text-[#d4af37]">{itemTitle}</span>
-              </p>
-            )}
+            <p className="mt-1 text-xs font-medium text-white/85">
+              One plan gives you unlimited access to all movies, series &amp; Live TV. Pay fast with MTN MoMo Pay (68724749).
+            </p>
           </div>
         </div>
 
         <div>
           <div className="mb-2 text-xs font-extrabold uppercase tracking-wider text-[#f0cf65]">
-            Choose Price Plan
+            Choose Plan
           </div>
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
             {plans.map((planItem) => {
@@ -628,7 +639,7 @@ export const VipPaymentPopupModal: React.FC<VipPaymentPopupModalProps> = ({
                     UGX {Number(planItem.price).toLocaleString()}
                   </div>
                   <div className="mt-0.5 text-[11px] font-medium text-white/75">
-                    {planItem.days} {planItem.days === 1 ? 'Day' : 'Days'} Access
+                    {planItem.days} {planItem.days === 1 ? 'Day' : 'Days'} Full Site Access
                   </div>
                 </button>
               );
@@ -636,40 +647,19 @@ export const VipPaymentPopupModal: React.FC<VipPaymentPopupModalProps> = ({
           </div>
         </div>
 
-        {pendingSelected && (
-          <div className="rounded-lg border border-[#6a0dad]/50 bg-[#08070d] px-3 py-2 text-xs text-white/85">
-            Selected Plan:{' '}
-            <span className="font-bold text-[#f0cf65]">
-              {pendingSelected.planName} — UGX {Number(pendingSelected.amount).toLocaleString()} ({pendingSelected.days}{' '}
-              {pendingSelected.days === 1 ? 'Day' : 'Days'})
-            </span>
-          </div>
-        )}
-
-        {waError && (
-          <div className="rounded-lg border border-rose-500/60 bg-rose-950/60 px-3 py-2 text-xs font-semibold text-rose-200">
-            {waError}
-          </div>
-        )}
-
         <div>
           <button
             type="button"
-            disabled={!pendingSelected || waSubmitting}
-            onClick={handleVipWhatsappClick}
-            className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-lg border border-emerald-400/70 bg-emerald-700 px-4 py-2.5 text-xs font-black uppercase tracking-wide text-white shadow transition-transform active:scale-[0.98] disabled:opacity-65"
+            disabled={!pendingSelected}
+            onClick={() => {
+              if (!pendingSelected) return;
+              onClose();
+              onSelectPlanForMomo(pendingSelected);
+            }}
+            className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-[#d4af37] to-[#f0cf65] px-4 py-2.5 text-sm font-black uppercase tracking-wide text-black shadow transition-transform active:scale-[0.98] disabled:opacity-65"
           >
-            {waSubmitting ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin" />
-                <span>Saving to D1...</span>
-              </>
-            ) : (
-              <>
-                <MessageCircle className="h-4 w-4" />
-                <span>Pay Manually with WhatsApp</span>
-              </>
-            )}
+            <Phone className="h-4 w-4" />
+            <span>Pay with MTN MoMo Pay</span>
           </button>
         </div>
       </div>
