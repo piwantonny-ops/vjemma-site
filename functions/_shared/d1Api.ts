@@ -457,9 +457,20 @@ async function ensureD1Tables(db: D1Database): Promise<void> {
     )
     .run();
 
-  await db.prepare('CREATE INDEX IF NOT EXISTS idx_users_role ON users (role)').run();
-  await db.prepare('CREATE INDEX IF NOT EXISTS idx_users_email ON users (email)').run();
-  await db.prepare('CREATE INDEX IF NOT EXISTS idx_users_phone ON users (phone)').run();
+  // Migrate any pre-existing `users` table columns BEFORE creating indexes on them
+  await inspectUsersTable(db);
+
+  for (const idxSql of [
+    'CREATE INDEX IF NOT EXISTS idx_users_role ON users (role)',
+    'CREATE INDEX IF NOT EXISTS idx_users_email ON users (email)',
+    'CREATE INDEX IF NOT EXISTS idx_users_phone ON users (phone)',
+  ]) {
+    try {
+      await db.prepare(idxSql).run();
+    } catch {
+      // Non-fatal if pre-existing table schema differs
+    }
+  }
 
   await db
     .prepare(
@@ -478,6 +489,16 @@ async function ensureD1Tables(db: D1Database): Promise<void> {
       )`
     )
     .run();
+
+  try {
+    await db
+      .prepare(
+        'CREATE INDEX IF NOT EXISTS idx_payment_requests_created_at ON payment_requests (created_at DESC)'
+      )
+      .run();
+  } catch {
+    // Non-fatal if pre-existing table schema differs
+  }
 
   await db
     .prepare(
@@ -859,13 +880,26 @@ async function upsertMovieInD1(
   };
 
   if (meta.hasDataJsonCol) {
+    const cols = ['id', 'data'];
+    const vals: unknown[] = [id, JSON.stringify(normalizedDoc)];
+    const updateParts = ['data = excluded.data'];
+    if (meta.columns.has('created_at')) {
+      cols.push('created_at');
+      vals.push(nowIso);
+    }
+    if (meta.columns.has('updated_at')) {
+      cols.push('updated_at');
+      vals.push(nowIso);
+      updateParts.push('updated_at = excluded.updated_at');
+    }
+    const placeholders = cols.map(() => '?').join(', ');
     await db
       .prepare(
-        `INSERT INTO movies (id, data, created_at, updated_at)
-         VALUES (?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at`
+        `INSERT INTO movies (${cols.join(', ')})
+         VALUES (${placeholders})
+         ON CONFLICT(id) DO UPDATE SET ${updateParts.join(', ')}`
       )
-      .bind(id, JSON.stringify(normalizedDoc), nowIso, nowIso)
+      .bind(...vals)
       .run();
     return;
   }
@@ -910,9 +944,14 @@ async function upsertMovieInD1(
 }
 
 async function readR2JsonDocOptional<T>(r2WorkerBase: string, key: string): Promise<T | null> {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 2500) : null;
   try {
     const url = `${r2WorkerBase}/file/${encodeURIComponent(key)}?t=${Date.now()}`;
-    const res = await fetch(url, { method: 'GET' });
+    const res = await fetch(url, {
+      method: 'GET',
+      signal: controller ? controller.signal : undefined,
+    });
     if (!res.ok) return null;
     const raw = await res.text();
     if (!raw || raw.trim().startsWith('<')) return null;
@@ -920,7 +959,182 @@ async function readR2JsonDocOptional<T>(r2WorkerBase: string, key: string): Prom
     return parsed && typeof parsed === 'object' ? parsed : null;
   } catch {
     return null;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
+}
+
+async function seedCatalogIntoD1(
+  db: D1Database,
+  env: D1Env,
+  options: { forceMissing?: boolean } = {}
+): Promise<{
+  movies: Record<string, unknown>[];
+  seasons: unknown[];
+  episodes: unknown[];
+  settings: Record<string, unknown> | null;
+  banners: unknown[];
+  liveTvChannels: unknown[];
+  likes: Record<string, unknown>;
+  comments: Record<string, unknown>;
+  didSeed: boolean;
+}> {
+  const [moviesRes, seriesDoc, settingsDoc, mediaDoc, socialDoc, seedMarker] = await Promise.all([
+    db.prepare('SELECT * FROM movies').all(),
+    readSiteSettingJson<{ seasons?: unknown[]; episodes?: unknown[] }>(db, 'series_v1'),
+    readSiteSettingJson<Record<string, unknown>>(db, 'settings_v1'),
+    readSiteSettingJson<{ banners?: unknown[]; liveTvChannels?: unknown[] }>(db, 'media_v1'),
+    readSiteSettingJson<{ likes?: Record<string, unknown>; comments?: Record<string, unknown> }>(
+      db,
+      'social_v1'
+    ),
+    readSiteSettingJson<{ seeded?: boolean }>(db, 'catalog_seed_v1'),
+  ]);
+
+  let movieRows = Array.isArray(moviesRes.results) ? moviesRes.results : [];
+  let movies = movieRows
+    .map((r) => normalizeMovieRowFromD1(r))
+    .filter((x): x is Record<string, unknown> => Boolean(x));
+
+  let seasons = Array.isArray(seriesDoc?.seasons) ? seriesDoc!.seasons : [];
+  let episodes = Array.isArray(seriesDoc?.episodes) ? seriesDoc!.episodes : [];
+  let settings = settingsDoc && typeof settingsDoc === 'object' ? settingsDoc : null;
+  let banners = Array.isArray(mediaDoc?.banners) ? mediaDoc!.banners : [];
+  let liveTvChannels = Array.isArray(mediaDoc?.liveTvChannels) ? mediaDoc!.liveTvChannels : [];
+  let likes = socialDoc?.likes && typeof socialDoc.likes === 'object' ? socialDoc.likes : {};
+  let comments =
+    socialDoc?.comments && typeof socialDoc.comments === 'object' ? socialDoc.comments : {};
+
+  let didSeed = false;
+  const shouldSeedMovies =
+    (movies.length === 0 && !seedMarker?.seeded) || Boolean(options.forceMissing);
+
+  if (shouldSeedMovies) {
+    const r2Base = (env.VITE_R2_UPLOAD_WORKER_URL || DEFAULT_R2_WORKER_URL)
+      .trim()
+      .replace(/\/upload\/?$/i, '')
+      .replace(/\/+$/, '');
+    const [r2Movies, r2Series, r2Settings, r2Media, r2Social] = await Promise.all([
+      readR2JsonDocOptional<{ items?: Record<string, unknown>[] }>(r2Base, 'vjemma_db_movies_v1.json'),
+      readR2JsonDocOptional<{ seasons?: unknown[]; episodes?: unknown[] }>(
+        r2Base,
+        'vjemma_db_series_v1.json'
+      ),
+      readR2JsonDocOptional<{ settings?: Record<string, unknown> }>(
+        r2Base,
+        'vjemma_db_settings_v1.json'
+      ),
+      readR2JsonDocOptional<{ banners?: unknown[]; liveTvChannels?: unknown[] }>(
+        r2Base,
+        'vjemma_db_media_v1.json'
+      ),
+      readR2JsonDocOptional<{
+        likes?: Record<string, unknown>;
+        comments?: Record<string, unknown>;
+      }>(r2Base, 'vjemma_db_social_v1.json'),
+    ]);
+
+    const mMeta = await inspectMoviesTable(db);
+    const existingMovieIds = new Set(movies.map((m) => String(m.id || '').trim()));
+    const seedById = new Map<string, Record<string, unknown>>(
+      SEED_MOVIES.map((m) => [m.id, { ...m }])
+    );
+    const rawSourceMovies =
+      Array.isArray(r2Movies?.items) && r2Movies!.items.length > 0
+        ? r2Movies!.items
+        : SEED_MOVIES.map((m) => ({ ...m }));
+
+    for (const rawItem of rawSourceMovies) {
+      const itemId = String(rawItem.id || '').trim();
+      if (!itemId || existingMovieIds.has(itemId)) continue;
+      const staticSeed = seedById.get(itemId);
+      const itemToSave: Record<string, unknown> = { ...rawItem };
+      if (staticSeed) {
+        const curPoster = String(itemToSave.poster || '').trim();
+        if (
+          !curPoster ||
+          curPoster === '/assets/poster-1-2uyeHf5b.jpg' ||
+          curPoster.startsWith('data:')
+        ) {
+          itemToSave.poster = staticSeed.poster;
+          itemToSave.posterUrl = staticSeed.poster;
+        }
+      }
+      await upsertMovieInD1(db, mMeta, itemToSave);
+      existingMovieIds.add(itemId);
+      didSeed = true;
+    }
+
+    for (const staticMovie of SEED_MOVIES) {
+      if (!existingMovieIds.has(staticMovie.id)) {
+        await upsertMovieInD1(db, mMeta, { ...staticMovie });
+        existingMovieIds.add(staticMovie.id);
+        didSeed = true;
+      }
+    }
+
+    const seededRes = await db.prepare('SELECT * FROM movies').all();
+    movieRows = Array.isArray(seededRes.results) ? seededRes.results : [];
+    movies = movieRows
+      .map((r) => normalizeMovieRowFromD1(r))
+      .filter((x): x is Record<string, unknown> => Boolean(x));
+
+    if (seasons.length === 0 && episodes.length === 0) {
+      const r2Seasons = Array.isArray(r2Series?.seasons) ? r2Series!.seasons : [];
+      const r2Episodes = Array.isArray(r2Series?.episodes) ? r2Series!.episodes : [];
+      seasons = r2Seasons.length > 0 ? r2Seasons : SEED_SERIES.seasons.map((s) => ({ ...s }));
+      episodes = r2Episodes.length > 0 ? r2Episodes : SEED_SERIES.episodes.map((e) => ({ ...e }));
+      await writeSiteSettingJson(db, 'series_v1', { seasons, episodes });
+      didSeed = true;
+    }
+
+    if (!settings || Object.keys(settings).length === 0) {
+      settings =
+        r2Settings?.settings && typeof r2Settings.settings === 'object'
+          ? r2Settings.settings
+          : { ...SEED_SETTINGS };
+      await writeSiteSettingJson(db, 'settings_v1', settings);
+      didSeed = true;
+    }
+
+    if (banners.length === 0 && liveTvChannels.length === 0) {
+      const r2Banners = Array.isArray(r2Media?.banners) ? r2Media!.banners : [];
+      const r2Channels = Array.isArray(r2Media?.liveTvChannels) ? r2Media!.liveTvChannels : [];
+      banners = r2Banners.length > 0 ? r2Banners : SEED_MEDIA.banners.map((b) => ({ ...b }));
+      liveTvChannels = r2Channels;
+      await writeSiteSettingJson(db, 'media_v1', { banners, liveTvChannels });
+      didSeed = true;
+    }
+
+    if (Object.keys(likes).length === 0 && Object.keys(comments).length === 0) {
+      likes = r2Social?.likes || { ...SEED_SOCIAL.likes };
+      comments = r2Social?.comments || { ...SEED_SOCIAL.comments };
+      await writeSiteSettingJson(db, 'social_v1', { likes, comments });
+      didSeed = true;
+    }
+
+    if (movies.length > 0) {
+      await writeSiteSettingJson(db, 'catalog_seed_v1', {
+        seeded: true,
+        version: 1,
+        seededAt: new Date().toISOString(),
+      });
+    }
+  }
+
+  movies.sort((a, b) => Number(a.createdAt || 0) - Number(b.createdAt || 0));
+
+  return {
+    movies,
+    seasons,
+    episodes,
+    settings,
+    banners,
+    liveTvChannels,
+    likes,
+    comments,
+    didSeed,
+  };
 }
 
 async function insertPaymentRowInD1(
@@ -1041,41 +1255,45 @@ export async function handleD1ApiRequest(request: Request, env: D1Env): Promise<
     return new Response(null, { status: 204, headers: getCorsHeaders(request) });
   }
 
-  const url = new URL(request.url);
-  const path = url.pathname.replace(/\/+$/, '') || '/';
-  const { db, bindingName } = resolveD1(env);
+  try {
+    const url = new URL(request.url);
+    const path = url.pathname.replace(/\/+$/, '') || '/';
+    const { db, bindingName } = resolveD1(env);
 
-  if (path === '/api/health') {
-    let d1Ready = false;
-    if (db) {
-      try {
-        await ensureD1Tables(db);
-        d1Ready = true;
-      } catch {
-        d1Ready = false;
+    if (path === '/api/health') {
+      let d1Ready = false;
+      let d1Error: string | null = null;
+      if (db) {
+        try {
+          await ensureD1Tables(db);
+          d1Ready = true;
+        } catch (err) {
+          d1Ready = false;
+          d1Error = err instanceof Error ? err.message : 'D1 initialization failed';
+        }
       }
+      return jsonResponse(request, {
+        ok: true,
+        database: 'cloudflare-d1',
+        binding: bindingName || null,
+        d1Ready,
+        ...(d1Error ? { d1Error } : {}),
+      });
     }
-    return jsonResponse(request, {
-      ok: true,
-      database: 'cloudflare-d1',
-      binding: bindingName || null,
-      d1Ready,
-    });
-  }
 
-  // All /api/* endpoints require Cloudflare D1 (`vjemmadb`)
-  if (!db) {
-    return jsonResponse(
-      request,
-      {
-        error:
-          'Cloudflare D1 binding "DB" (vjemmadb) is not connected. Bind D1 "DB" -> "vjemmadb" in wrangler.toml and Worker/Pages Settings.',
-      },
-      503
-    );
-  }
+    // All /api/* endpoints require Cloudflare D1 (`vjemmadb`)
+    if (!db) {
+      return jsonResponse(
+        request,
+        {
+          error:
+            'Cloudflare D1 binding "DB" (vjemmadb) is not connected. Bind D1 "DB" -> "vjemmadb" in wrangler.toml and Worker/Pages Settings.',
+        },
+        503
+      );
+    }
 
-  await ensureD1Tables(db);
+    await ensureD1Tables(db);
 
   // ADMIN AUTH ROUTES (backed by D1 users table + ADMIN_PASSWORD override)
   if (path === '/api/admin/status' && request.method === 'GET') {
@@ -1784,151 +2002,50 @@ export async function handleD1ApiRequest(request: Request, env: D1Env): Promise<
     }
   }
 
+  // ONE-CLICK IDEMPOTENT SEED ENDPOINT (fills missing built-in catalog items without deleting existing data)
+  if (path === '/api/seed' && (request.method === 'GET' || request.method === 'POST')) {
+    const seedSecret = (env.SEED_SECRET || '').trim();
+    if (seedSecret) {
+      const providedKey = String(url.searchParams.get('key') || '').trim();
+      const adminAuth = await verifyAdminToken(request, env, db);
+      if (!adminAuth.ok && !timingSafeEqualStrings(providedKey, seedSecret)) {
+        return jsonResponse(request, { ok: false, error: 'Unauthorized seed key.' }, 401);
+      }
+    }
+    try {
+      const seeded = await seedCatalogIntoD1(db, env, { forceMissing: true });
+      return jsonResponse(request, {
+        ok: true,
+        didSeed: seeded.didSeed,
+        moviesCount: seeded.movies.length,
+        seasonsCount: seeded.seasons.length,
+        episodesCount: seeded.episodes.length,
+        bannersCount: seeded.banners.length,
+        movies: seeded.movies.map((m) => ({ id: m.id, title: m.title, poster: m.poster })),
+      });
+    } catch (err) {
+      return jsonResponse(
+        request,
+        { ok: false, error: err instanceof Error ? err.message : 'Failed to seed D1 catalog.' },
+        500
+      );
+    }
+  }
+
   // PUBLIC CATALOG READ (movies, series, settings, banners, liveTvChannels, likes, comments)
   if (path === '/api/catalog' && request.method === 'GET') {
     try {
-      const [moviesRes, seriesDoc, settingsDoc, mediaDoc, socialDoc, seedMarker] = await Promise.all([
-        db.prepare('SELECT * FROM movies').all(),
-        readSiteSettingJson<{ seasons?: unknown[]; episodes?: unknown[] }>(db, 'series_v1'),
-        readSiteSettingJson<Record<string, unknown>>(db, 'settings_v1'),
-        readSiteSettingJson<{ banners?: unknown[]; liveTvChannels?: unknown[] }>(db, 'media_v1'),
-        readSiteSettingJson<{ likes?: Record<string, unknown>; comments?: Record<string, unknown> }>(
-          db,
-          'social_v1'
-        ),
-        readSiteSettingJson<{ seeded?: boolean }>(db, 'catalog_seed_v1'),
-      ]);
-
-      let movieRows = Array.isArray(moviesRes.results) ? moviesRes.results : [];
-      let movies = movieRows
-        .map((r) => normalizeMovieRowFromD1(r))
-        .filter((x): x is Record<string, unknown> => Boolean(x));
-
-      let seasons = Array.isArray(seriesDoc?.seasons) ? seriesDoc!.seasons : [];
-      let episodes = Array.isArray(seriesDoc?.episodes) ? seriesDoc!.episodes : [];
-      let settings = settingsDoc && typeof settingsDoc === 'object' ? settingsDoc : null;
-      let banners = Array.isArray(mediaDoc?.banners) ? mediaDoc!.banners : [];
-      let liveTvChannels = Array.isArray(mediaDoc?.liveTvChannels) ? mediaDoc!.liveTvChannels : [];
-      let likes = socialDoc?.likes && typeof socialDoc.likes === 'object' ? socialDoc.likes : {};
-      let comments =
-        socialDoc?.comments && typeof socialDoc.comments === 'object' ? socialDoc.comments : {};
-
-      // One-time automatic seed into D1 if movies table is empty and catalog_seed_v1 has not run
-      const needsInitialSeed = movies.length === 0 && !seedMarker?.seeded;
-      if (needsInitialSeed) {
-        const r2Base = (env.VITE_R2_UPLOAD_WORKER_URL || DEFAULT_R2_WORKER_URL)
-          .trim()
-          .replace(/\/upload\/?$/i, '')
-          .replace(/\/+$/, '');
-        const [r2Movies, r2Series, r2Settings, r2Media, r2Social] = await Promise.all([
-          readR2JsonDocOptional<{ items?: Record<string, unknown>[] }>(r2Base, 'vjemma_db_movies_v1.json'),
-          readR2JsonDocOptional<{ seasons?: unknown[]; episodes?: unknown[] }>(
-            r2Base,
-            'vjemma_db_series_v1.json'
-          ),
-          readR2JsonDocOptional<{ settings?: Record<string, unknown> }>(
-            r2Base,
-            'vjemma_db_settings_v1.json'
-          ),
-          readR2JsonDocOptional<{ banners?: unknown[]; liveTvChannels?: unknown[] }>(
-            r2Base,
-            'vjemma_db_media_v1.json'
-          ),
-          readR2JsonDocOptional<{
-            likes?: Record<string, unknown>;
-            comments?: Record<string, unknown>;
-          }>(r2Base, 'vjemma_db_social_v1.json'),
-        ]);
-
-        const mMeta = await inspectMoviesTable(db);
-        const seedById = new Map<string, Record<string, unknown>>(
-          SEED_MOVIES.map((m) => [m.id, { ...m }])
-        );
-        const rawSourceMovies =
-          Array.isArray(r2Movies?.items) && r2Movies!.items.length > 0
-            ? r2Movies!.items
-            : SEED_MOVIES.map((m) => ({ ...m }));
-
-        for (const rawItem of rawSourceMovies) {
-          const itemId = String(rawItem.id || '').trim();
-          const staticSeed = seedById.get(itemId);
-          const itemToSave: Record<string, unknown> = { ...rawItem };
-          if (staticSeed) {
-            const curPoster = String(itemToSave.poster || '').trim();
-            if (
-              !curPoster ||
-              curPoster === '/assets/poster-1-2uyeHf5b.jpg' ||
-              curPoster.startsWith('data:')
-            ) {
-              itemToSave.poster = staticSeed.poster;
-              itemToSave.posterUrl = staticSeed.poster;
-            }
-          }
-          await upsertMovieInD1(db, mMeta, itemToSave);
-        }
-        // Ensure every built-in seed movie exists if R2 had a partial list
-        for (const staticMovie of SEED_MOVIES) {
-          const exists = rawSourceMovies.some((x) => String(x.id || '').trim() === staticMovie.id);
-          if (!exists) {
-            await upsertMovieInD1(db, mMeta, { ...staticMovie });
-          }
-        }
-
-        const seededRes = await db.prepare('SELECT * FROM movies').all();
-        movieRows = Array.isArray(seededRes.results) ? seededRes.results : [];
-        movies = movieRows
-          .map((r) => normalizeMovieRowFromD1(r))
-          .filter((x): x is Record<string, unknown> => Boolean(x));
-
-        if (seasons.length === 0 && episodes.length === 0) {
-          const r2Seasons = Array.isArray(r2Series?.seasons) ? r2Series!.seasons : [];
-          const r2Episodes = Array.isArray(r2Series?.episodes) ? r2Series!.episodes : [];
-          seasons = r2Seasons.length > 0 ? r2Seasons : SEED_SERIES.seasons.map((s) => ({ ...s }));
-          episodes = r2Episodes.length > 0 ? r2Episodes : SEED_SERIES.episodes.map((e) => ({ ...e }));
-          await writeSiteSettingJson(db, 'series_v1', { seasons, episodes });
-        }
-
-        if (!settings || Object.keys(settings).length === 0) {
-          settings =
-            r2Settings?.settings && typeof r2Settings.settings === 'object'
-              ? r2Settings.settings
-              : { ...SEED_SETTINGS };
-          await writeSiteSettingJson(db, 'settings_v1', settings);
-        }
-
-        if (banners.length === 0 && liveTvChannels.length === 0) {
-          const r2Banners = Array.isArray(r2Media?.banners) ? r2Media!.banners : [];
-          const r2Channels = Array.isArray(r2Media?.liveTvChannels) ? r2Media!.liveTvChannels : [];
-          banners = r2Banners.length > 0 ? r2Banners : SEED_MEDIA.banners.map((b) => ({ ...b }));
-          liveTvChannels = r2Channels;
-          await writeSiteSettingJson(db, 'media_v1', { banners, liveTvChannels });
-        }
-
-        if (Object.keys(likes).length === 0 && Object.keys(comments).length === 0) {
-          likes = r2Social?.likes || { ...SEED_SOCIAL.likes };
-          comments = r2Social?.comments || { ...SEED_SOCIAL.comments };
-          await writeSiteSettingJson(db, 'social_v1', { likes, comments });
-        }
-
-        await writeSiteSettingJson(db, 'catalog_seed_v1', {
-          seeded: true,
-          version: 1,
-          seededAt: new Date().toISOString(),
-        });
-      }
-
-      movies.sort((a, b) => Number(a.createdAt || 0) - Number(b.createdAt || 0));
-
+      const catalog = await seedCatalogIntoD1(db, env, { forceMissing: false });
       return jsonResponse(request, {
         ok: true,
-        movies,
-        seasons,
-        episodes,
-        settings: settings || {},
-        banners,
-        liveTvChannels,
-        likes,
-        comments,
+        movies: catalog.movies,
+        seasons: catalog.seasons,
+        episodes: catalog.episodes,
+        settings: catalog.settings || {},
+        banners: catalog.banners,
+        liveTvChannels: catalog.liveTvChannels,
+        likes: catalog.likes,
+        comments: catalog.comments,
       });
     } catch (err) {
       return jsonResponse(
@@ -2048,5 +2165,12 @@ export async function handleD1ApiRequest(request: Request, env: D1Env): Promise<
     }
   }
 
-  return jsonResponse(request, { error: `Unknown API route: ${path}` }, 404);
+    return jsonResponse(request, { error: `Unknown API route: ${path}` }, 404);
+  } catch (err) {
+    return jsonResponse(
+      request,
+      { ok: false, error: err instanceof Error ? err.message : 'Unexpected server error.' },
+      500
+    );
+  }
 }

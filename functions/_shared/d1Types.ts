@@ -34,6 +34,7 @@ export interface D1Env {
   ADMIN_PASSWORD?: string;
   ADMIN_PHONE?: string;
   ADMIN_SESSION_SECRET?: string;
+  SEED_SECRET?: string;
   VITE_R2_UPLOAD_WORKER_URL?: string;
 }
 
