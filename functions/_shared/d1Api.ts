@@ -1,4 +1,11 @@
 import type { D1Database, D1Env } from './d1Types';
+import {
+  SEED_MEDIA,
+  SEED_MOVIES,
+  SEED_SERIES,
+  SEED_SETTINGS,
+  SEED_SOCIAL,
+} from './seedCatalog';
 
 const DEFAULT_R2_WORKER_URL = 'https://vjemma-upload.piwantonny.workers.dev';
 const LOCKED_ADMIN_EMAIL = 'piwantonny@gmail.com';
@@ -806,7 +813,13 @@ function normalizeMovieRowFromD1(row: Record<string, unknown>): Record<string, u
     actors: typeof d.actors === 'string' ? d.actors : '',
     label: typeof d.label === 'string' ? d.label : typeof d.badge === 'string' ? d.badge : '',
     description: typeof d.description === 'string' ? d.description : '',
-    poster: sanitizeAssetUrlServer(d.poster || d.posterUrl),
+    poster: (() => {
+      const p = sanitizeAssetUrlServer(d.poster || d.posterUrl);
+      if (p === '/assets/poster-1-2uyeHf5b.jpg' || (id === 'grace-abounding' && !p)) {
+        return '/posters/grace-abounding.jpg';
+      }
+      return p;
+    })(),
     video: sanitizeAssetUrlServer(d.video || d.videoUrl || d.downloadUrl),
     createdAt: createdMs,
   };
@@ -1774,7 +1787,7 @@ export async function handleD1ApiRequest(request: Request, env: D1Env): Promise<
   // PUBLIC CATALOG READ (movies, series, settings, banners, liveTvChannels, likes, comments)
   if (path === '/api/catalog' && request.method === 'GET') {
     try {
-      const [moviesRes, seriesDoc, settingsDoc, mediaDoc, socialDoc] = await Promise.all([
+      const [moviesRes, seriesDoc, settingsDoc, mediaDoc, socialDoc, seedMarker] = await Promise.all([
         db.prepare('SELECT * FROM movies').all(),
         readSiteSettingJson<{ seasons?: unknown[]; episodes?: unknown[] }>(db, 'series_v1'),
         readSiteSettingJson<Record<string, unknown>>(db, 'settings_v1'),
@@ -1783,6 +1796,7 @@ export async function handleD1ApiRequest(request: Request, env: D1Env): Promise<
           db,
           'social_v1'
         ),
+        readSiteSettingJson<{ seeded?: boolean }>(db, 'catalog_seed_v1'),
       ]);
 
       let movieRows = Array.isArray(moviesRes.results) ? moviesRes.results : [];
@@ -1799,10 +1813,9 @@ export async function handleD1ApiRequest(request: Request, env: D1Env): Promise<
       let comments =
         socialDoc?.comments && typeof socialDoc.comments === 'object' ? socialDoc.comments : {};
 
-      // One-time automatic R2 cloud catalog bootstrap if D1 catalog tables are brand new & empty
-      const isFreshD1Catalog =
-        movies.length === 0 && seasons.length === 0 && !settings && banners.length === 0;
-      if (isFreshD1Catalog) {
+      // One-time automatic seed into D1 if movies table is empty and catalog_seed_v1 has not run
+      const needsInitialSeed = movies.length === 0 && !seedMarker?.seeded;
+      if (needsInitialSeed) {
         const r2Base = (env.VITE_R2_UPLOAD_WORKER_URL || DEFAULT_R2_WORKER_URL)
           .trim()
           .replace(/\/upload\/?$/i, '')
@@ -1828,35 +1841,80 @@ export async function handleD1ApiRequest(request: Request, env: D1Env): Promise<
         ]);
 
         const mMeta = await inspectMoviesTable(db);
-        if (Array.isArray(r2Movies?.items) && r2Movies!.items.length > 0) {
-          for (const item of r2Movies!.items) {
-            await upsertMovieInD1(db, mMeta, item);
+        const seedById = new Map<string, Record<string, unknown>>(
+          SEED_MOVIES.map((m) => [m.id, { ...m }])
+        );
+        const rawSourceMovies =
+          Array.isArray(r2Movies?.items) && r2Movies!.items.length > 0
+            ? r2Movies!.items
+            : SEED_MOVIES.map((m) => ({ ...m }));
+
+        for (const rawItem of rawSourceMovies) {
+          const itemId = String(rawItem.id || '').trim();
+          const staticSeed = seedById.get(itemId);
+          const itemToSave: Record<string, unknown> = { ...rawItem };
+          if (staticSeed) {
+            const curPoster = String(itemToSave.poster || '').trim();
+            if (
+              !curPoster ||
+              curPoster === '/assets/poster-1-2uyeHf5b.jpg' ||
+              curPoster.startsWith('data:')
+            ) {
+              itemToSave.poster = staticSeed.poster;
+              itemToSave.posterUrl = staticSeed.poster;
+            }
           }
-          const seededRes = await db.prepare('SELECT * FROM movies').all();
-          movieRows = Array.isArray(seededRes.results) ? seededRes.results : [];
-          movies = movieRows
-            .map((r) => normalizeMovieRowFromD1(r))
-            .filter((x): x is Record<string, unknown> => Boolean(x));
+          await upsertMovieInD1(db, mMeta, itemToSave);
         }
-        if (r2Series && (Array.isArray(r2Series.seasons) || Array.isArray(r2Series.episodes))) {
-          seasons = Array.isArray(r2Series.seasons) ? r2Series.seasons : [];
-          episodes = Array.isArray(r2Series.episodes) ? r2Series.episodes : [];
+        // Ensure every built-in seed movie exists if R2 had a partial list
+        for (const staticMovie of SEED_MOVIES) {
+          const exists = rawSourceMovies.some((x) => String(x.id || '').trim() === staticMovie.id);
+          if (!exists) {
+            await upsertMovieInD1(db, mMeta, { ...staticMovie });
+          }
+        }
+
+        const seededRes = await db.prepare('SELECT * FROM movies').all();
+        movieRows = Array.isArray(seededRes.results) ? seededRes.results : [];
+        movies = movieRows
+          .map((r) => normalizeMovieRowFromD1(r))
+          .filter((x): x is Record<string, unknown> => Boolean(x));
+
+        if (seasons.length === 0 && episodes.length === 0) {
+          const r2Seasons = Array.isArray(r2Series?.seasons) ? r2Series!.seasons : [];
+          const r2Episodes = Array.isArray(r2Series?.episodes) ? r2Series!.episodes : [];
+          seasons = r2Seasons.length > 0 ? r2Seasons : SEED_SERIES.seasons.map((s) => ({ ...s }));
+          episodes = r2Episodes.length > 0 ? r2Episodes : SEED_SERIES.episodes.map((e) => ({ ...e }));
           await writeSiteSettingJson(db, 'series_v1', { seasons, episodes });
         }
-        if (r2Settings?.settings && typeof r2Settings.settings === 'object') {
-          settings = r2Settings.settings;
+
+        if (!settings || Object.keys(settings).length === 0) {
+          settings =
+            r2Settings?.settings && typeof r2Settings.settings === 'object'
+              ? r2Settings.settings
+              : { ...SEED_SETTINGS };
           await writeSiteSettingJson(db, 'settings_v1', settings);
         }
-        if (r2Media && (Array.isArray(r2Media.banners) || Array.isArray(r2Media.liveTvChannels))) {
-          banners = Array.isArray(r2Media.banners) ? r2Media.banners : [];
-          liveTvChannels = Array.isArray(r2Media.liveTvChannels) ? r2Media.liveTvChannels : [];
+
+        if (banners.length === 0 && liveTvChannels.length === 0) {
+          const r2Banners = Array.isArray(r2Media?.banners) ? r2Media!.banners : [];
+          const r2Channels = Array.isArray(r2Media?.liveTvChannels) ? r2Media!.liveTvChannels : [];
+          banners = r2Banners.length > 0 ? r2Banners : SEED_MEDIA.banners.map((b) => ({ ...b }));
+          liveTvChannels = r2Channels;
           await writeSiteSettingJson(db, 'media_v1', { banners, liveTvChannels });
         }
-        if (r2Social && (r2Social.likes || r2Social.comments)) {
-          likes = r2Social.likes || {};
-          comments = r2Social.comments || {};
+
+        if (Object.keys(likes).length === 0 && Object.keys(comments).length === 0) {
+          likes = r2Social?.likes || { ...SEED_SOCIAL.likes };
+          comments = r2Social?.comments || { ...SEED_SOCIAL.comments };
           await writeSiteSettingJson(db, 'social_v1', { likes, comments });
         }
+
+        await writeSiteSettingJson(db, 'catalog_seed_v1', {
+          seeded: true,
+          version: 1,
+          seededAt: new Date().toISOString(),
+        });
       }
 
       movies.sort((a, b) => Number(a.createdAt || 0) - Number(b.createdAt || 0));
