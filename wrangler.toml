@@ -11,4 +11,5 @@ run_worker_first = ["/api/*"]
 [[d1_databases]]
 binding = "DB"
 database_name = "vjemmadb"
-database_id = "e2aebc6f-df00-44e3-9ba0-4d18a6f0c7a3"
+database_id = "84039ed6-76fa-44ee-8c5d-76479acc20d2"
+migrations_dir = "migrations"

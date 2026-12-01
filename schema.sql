@@ -1,5 +1,26 @@
 -- Cloudflare D1 Schema for VJ EMMA - TRUE LIGHT PRODUCTION (vjemmadb)
 
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY,
+  role TEXT NOT NULL DEFAULT 'customer',
+  name TEXT DEFAULT '',
+  email TEXT NOT NULL DEFAULT '',
+  phone TEXT NOT NULL DEFAULT '',
+  password_hash TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'approved',
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_users_role
+  ON users (role);
+
+CREATE INDEX IF NOT EXISTS idx_users_email
+  ON users (email);
+
+CREATE INDEX IF NOT EXISTS idx_users_phone
+  ON users (phone);
+
 CREATE TABLE IF NOT EXISTS payment_requests (
   id TEXT PRIMARY KEY,
   client_name TEXT,

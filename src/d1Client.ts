@@ -26,15 +26,24 @@ import type {
   WalletTransaction,
 } from './types';
 
-// In-memory Admin Bearer token (never persisted in localStorage/sessionStorage)
+// In-memory Admin & Customer Bearer tokens (never persisted in localStorage/sessionStorage)
 let adminBearerToken: string | null = null;
+let customerBearerToken: string | null = null;
 
 export function setAdminBearerToken(token: string | null): void {
   adminBearerToken = token ? token.trim() : null;
 }
 
+export function setCustomerBearerToken(token: string | null): void {
+  customerBearerToken = token ? token.trim() : null;
+}
+
 export function hasAdminBearerToken(): boolean {
   return Boolean(adminBearerToken);
+}
+
+export function hasCustomerBearerToken(): boolean {
+  return Boolean(customerBearerToken);
 }
 
 function authHeaders(extra: Record<string, string> = {}): Record<string, string> {
@@ -77,30 +86,95 @@ export async function checkAdminServerStatus(): Promise<{
 
 export async function loginAdminToD1(
   identifier: string,
-  password: string
-): Promise<{ ok: boolean; email?: string; error?: string }> {
+  password: string,
+  phone?: string
+): Promise<{ ok: boolean; email?: string; phone?: string; error?: string }> {
   try {
     const res = await fetch('/api/admin/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       cache: 'no-store',
-      body: JSON.stringify({ identifier, password }),
+      body: JSON.stringify({
+        identifier,
+        email: identifier.includes('@') ? identifier : undefined,
+        phone: phone?.trim() || undefined,
+        password,
+      }),
     });
     const data = (await res.json().catch(() => ({}))) as {
       ok?: boolean;
       token?: string;
       email?: string;
+      phone?: string;
       error?: string;
     };
     if (!res.ok || !data.ok || !data.token) {
       return { ok: false, error: data.error || `Admin login failed (HTTP ${res.status}).` };
     }
     setAdminBearerToken(data.token);
-    return { ok: true, email: data.email };
+    return { ok: true, email: data.email, phone: data.phone };
   } catch (err) {
     return {
       ok: false,
       error: err instanceof Error ? err.message : 'Unable to reach Admin login endpoint.',
+    };
+  }
+}
+
+export async function loginCustomerToD1(
+  phone: string,
+  email: string,
+  password: string,
+  name?: string
+): Promise<{
+  ok: boolean;
+  user?: {
+    id: string;
+    name?: string;
+    email: string;
+    phone: string;
+    role: 'customer';
+    subscribed: boolean;
+    plan: string | null;
+    status: AccountStatus;
+    expiry: number;
+  };
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/customer/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      cache: 'no-store',
+      body: JSON.stringify({ phone, email, password, name }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      token?: string;
+      user?: {
+        id: string;
+        name?: string;
+        email: string;
+        phone: string;
+        role: 'customer';
+        subscribed: boolean;
+        plan: string | null;
+        status: AccountStatus;
+        expiry: number;
+      };
+      error?: string;
+    };
+    if (!res.ok || !data.ok || !data.user) {
+      return { ok: false, error: data.error || `Customer login failed (HTTP ${res.status}).` };
+    }
+    if (data.token) {
+      setCustomerBearerToken(data.token);
+    }
+    return { ok: true, user: data.user };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to reach Customer login endpoint.',
     };
   }
 }

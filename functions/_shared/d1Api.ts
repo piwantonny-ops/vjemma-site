@@ -2,6 +2,7 @@ import type { D1Database, D1Env } from './d1Types';
 
 const DEFAULT_R2_WORKER_URL = 'https://vjemma-upload.piwantonny.workers.dev';
 const LOCKED_ADMIN_EMAIL = 'piwantonny@gmail.com';
+const DEFAULT_ADMIN_PHONE = '+256776043203';
 
 const ALLOWED_ORIGINS = new Set([
   'https://vjemma.site',
@@ -208,6 +209,32 @@ async function signAdminToken(
   return `${payloadB64}.${sigB64}`;
 }
 
+async function signCustomerToken(
+  env: D1Env,
+  db: D1Database,
+  input: { id: string; email: string; phone: string }
+): Promise<string> {
+  const secretBytes = await getSessionSecretBytes(env, db);
+  const key = await crypto.subtle.importKey(
+    'raw',
+    secretBytes,
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const payloadObj = {
+    sub: input.id,
+    email: input.email,
+    phone: input.phone,
+    role: 'customer',
+    exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
+  };
+  const payloadB64 = toBase64Url(new TextEncoder().encode(JSON.stringify(payloadObj)));
+  const sigBuf = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(payloadB64));
+  const sigB64 = toBase64Url(new Uint8Array(sigBuf));
+  return `${payloadB64}.${sigB64}`;
+}
+
 async function verifyAdminToken(
   request: Request,
   env: D1Env,
@@ -402,7 +429,31 @@ async function verifyPaymentActionToken(
   }
 }
 
+interface UsersTableMeta {
+  columns: Set<string>;
+}
+
 async function ensureD1Tables(db: D1Database): Promise<void> {
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS users (
+        id TEXT PRIMARY KEY,
+        role TEXT NOT NULL DEFAULT 'customer',
+        name TEXT DEFAULT '',
+        email TEXT NOT NULL DEFAULT '',
+        phone TEXT NOT NULL DEFAULT '',
+        password_hash TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'approved',
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      )`
+    )
+    .run();
+
+  await db.prepare('CREATE INDEX IF NOT EXISTS idx_users_role ON users (role)').run();
+  await db.prepare('CREATE INDEX IF NOT EXISTS idx_users_email ON users (email)').run();
+  await db.prepare('CREATE INDEX IF NOT EXISTS idx_users_phone ON users (phone)').run();
+
   await db
     .prepare(
       `CREATE TABLE IF NOT EXISTS payment_requests (
@@ -440,6 +491,135 @@ async function ensureD1Tables(db: D1Database): Promise<void> {
         updated_at TEXT NOT NULL DEFAULT (datetime('now'))
       )`
     )
+    .run();
+}
+
+async function inspectUsersTable(db: D1Database): Promise<UsersTableMeta> {
+  const res = await db.prepare('PRAGMA table_info(users)').all();
+  const rows = Array.isArray(res.results) ? res.results : [];
+  const columns = new Set<string>();
+  for (const r of rows) {
+    const colName = String(r.name || '').trim();
+    if (colName) columns.add(colName);
+  }
+  const requiredCols: Array<[string, string]> = [
+    ['role', "TEXT NOT NULL DEFAULT 'customer'"],
+    ['name', "TEXT DEFAULT ''"],
+    ['email', "TEXT NOT NULL DEFAULT ''"],
+    ['phone', "TEXT NOT NULL DEFAULT ''"],
+    ['password_hash', "TEXT NOT NULL DEFAULT ''"],
+    ['status', "TEXT NOT NULL DEFAULT 'approved'"],
+    ['updated_at', "TEXT NOT NULL DEFAULT ''"],
+  ];
+  for (const [col, def] of requiredCols) {
+    if (!columns.has(col)) {
+      try {
+        await db.prepare(`ALTER TABLE users ADD COLUMN ${col} ${def}`).run();
+        columns.add(col);
+      } catch {
+        // Ignore if concurrent or unsupported
+      }
+    }
+  }
+  return { columns };
+}
+
+interface StoredUserRow {
+  id: string;
+  role: 'admin' | 'customer';
+  name: string;
+  email: string;
+  phone: string;
+  passwordHash: string;
+  legacyPlainPassword: string;
+  status: string;
+}
+
+function mapUserRow(raw: Record<string, unknown>): StoredUserRow {
+  const roleVal = String(raw.role || 'customer').trim().toLowerCase() === 'admin' ? 'admin' : 'customer';
+  return {
+    id: String(raw.id || ''),
+    role: roleVal,
+    name: String(raw.name || '').trim(),
+    email: String(raw.email || '').trim(),
+    phone: String(raw.phone ?? raw.client_phone ?? '').trim(),
+    passwordHash: String(raw.password_hash || '').trim(),
+    legacyPlainPassword: String(raw.password || '').trim(),
+    status: String(raw.status || 'approved').trim().toLowerCase() || 'approved',
+  };
+}
+
+async function listUsersByRole(db: D1Database, role?: 'admin' | 'customer'): Promise<StoredUserRow[]> {
+  await inspectUsersTable(db);
+  const res = role
+    ? await db.prepare('SELECT * FROM users WHERE LOWER(role) = ?').bind(role).all()
+    : await db.prepare('SELECT * FROM users').all();
+  const rows = Array.isArray(res.results) ? res.results : [];
+  return rows.map((r) => mapUserRow(r));
+}
+
+async function upsertUserRow(
+  db: D1Database,
+  input: {
+    id: string;
+    role: 'admin' | 'customer';
+    name?: string;
+    email: string;
+    phone: string;
+    passwordHash: string;
+    status?: string;
+  }
+): Promise<void> {
+  const meta = await inspectUsersTable(db);
+  const nowIso = new Date().toISOString();
+  const cols: string[] = ['id'];
+  const vals: unknown[] = [input.id];
+
+  if (meta.columns.has('role')) {
+    cols.push('role');
+    vals.push(input.role);
+  }
+  if (meta.columns.has('name')) {
+    cols.push('name');
+    vals.push(input.name ?? '');
+  }
+  if (meta.columns.has('email')) {
+    cols.push('email');
+    vals.push(input.email);
+  }
+  if (meta.columns.has('phone')) {
+    cols.push('phone');
+    vals.push(input.phone);
+  }
+  if (meta.columns.has('password_hash')) {
+    cols.push('password_hash');
+    vals.push(input.passwordHash);
+  }
+  if (meta.columns.has('status')) {
+    cols.push('status');
+    vals.push(input.status || 'approved');
+  }
+  if (meta.columns.has('created_at')) {
+    cols.push('created_at');
+    vals.push(nowIso);
+  }
+  if (meta.columns.has('updated_at')) {
+    cols.push('updated_at');
+    vals.push(nowIso);
+  }
+
+  const placeholders = cols.map(() => '?').join(', ');
+  const updates = cols
+    .filter((c) => c !== 'id' && c !== 'created_at')
+    .map((c) => `${c} = excluded.${c}`)
+    .join(', ');
+
+  await db
+    .prepare(
+      `INSERT INTO users (${cols.join(', ')}) VALUES (${placeholders})
+       ON CONFLICT(id) DO UPDATE SET ${updates}`
+    )
+    .bind(...vals)
     .run();
 }
 
@@ -884,17 +1064,20 @@ export async function handleD1ApiRequest(request: Request, env: D1Env): Promise<
 
   await ensureD1Tables(db);
 
-  // ADMIN AUTH ROUTES
+  // ADMIN AUTH ROUTES (backed by D1 users table + ADMIN_PASSWORD override)
   if (path === '/api/admin/status' && request.method === 'GET') {
     const envPwd = (env.ADMIN_PASSWORD || '').trim();
+    const adminRows = await listUsersByRole(db, 'admin');
+    const adminRow = adminRows[0] || null;
     const storedAuth = await readSiteSettingJson<{ hash?: string }>(db, 'admin_auth');
     const authCheck = await verifyAdminToken(request, env, db);
     return jsonResponse(request, {
       ok: true,
-      configured: Boolean(envPwd || storedAuth?.hash),
+      configured: Boolean(envPwd || adminRow?.passwordHash || storedAuth?.hash),
       envLocked: Boolean(envPwd),
       authenticated: authCheck.ok,
       email: authCheck.email || null,
+      phoneConfigured: Boolean(adminRow?.phone),
     });
   }
 
@@ -902,45 +1085,130 @@ export async function handleD1ApiRequest(request: Request, env: D1Env): Promise<
     const body = (await request.json().catch(() => ({}))) as {
       identifier?: string;
       email?: string;
+      phone?: string;
       password?: string;
     };
-    const identifier = String(body.identifier || body.email || '').trim().toLowerCase();
+    const rawIdentifier = String(body.identifier || body.email || body.phone || '').trim();
+    const identifierLower = rawIdentifier.toLowerCase();
+    const providedEmail = String(body.email || '').trim().toLowerCase();
+    const providedPhone = String(body.phone || '').trim();
     const password = String(body.password || '');
 
-    if (!identifier || !password) {
-      return jsonResponse(request, { error: 'Enter Admin Username / Email and Password.' }, 400);
+    if (!rawIdentifier || !password) {
+      return jsonResponse(request, { error: 'Enter Admin Email or Phone Number and Password.' }, 400);
     }
-    if (identifier !== 'admin' && identifier !== LOCKED_ADMIN_EMAIL.toLowerCase()) {
+
+    const adminRows = await listUsersByRole(db, 'admin');
+    const adminRow = adminRows[0] || null;
+    const allowedAdminEmail = (adminRow?.email || LOCKED_ADMIN_EMAIL).toLowerCase();
+    const allowedAdminPhone = adminRow?.phone || (env.ADMIN_PHONE || DEFAULT_ADMIN_PHONE).trim();
+    const allowedPhoneKey = normalizePhoneKey(allowedAdminPhone);
+    const idPhoneKey = normalizePhoneKey(rawIdentifier);
+    const bodyPhoneKey = normalizePhoneKey(providedPhone);
+
+    const idMatchesAdmin =
+      identifierLower === 'admin' ||
+      identifierLower === LOCKED_ADMIN_EMAIL.toLowerCase() ||
+      identifierLower === allowedAdminEmail ||
+      (Boolean(idPhoneKey) &&
+        (idPhoneKey === allowedPhoneKey || idPhoneKey === normalizePhoneKey(DEFAULT_ADMIN_PHONE)));
+
+    if (!idMatchesAdmin) {
       return jsonResponse(request, { error: 'Access denied: Invalid Admin credentials.' }, 401);
+    }
+    if (providedEmail && providedEmail !== LOCKED_ADMIN_EMAIL.toLowerCase() && providedEmail !== allowedAdminEmail) {
+      return jsonResponse(request, { error: 'Access denied: Admin email mismatch.' }, 401);
+    }
+    if (
+      adminRow?.phone &&
+      bodyPhoneKey &&
+      bodyPhoneKey !== normalizePhoneKey(adminRow.phone) &&
+      bodyPhoneKey !== normalizePhoneKey(DEFAULT_ADMIN_PHONE)
+    ) {
+      return jsonResponse(request, { error: 'Access denied: Admin phone mismatch.' }, 401);
     }
 
     const envPwd = (env.ADMIN_PASSWORD || '').trim();
     const storedAuth = await readSiteSettingJson<{ hash?: string }>(db, 'admin_auth');
+    const effectivePhone =
+      providedPhone || adminRow?.phone || (idPhoneKey ? rawIdentifier : DEFAULT_ADMIN_PHONE);
+    const effectiveEmail =
+      adminRow?.email ||
+      (providedEmail && providedEmail.includes('@') ? providedEmail : LOCKED_ADMIN_EMAIL);
 
     if (envPwd) {
       if (!timingSafeEqualStrings(password, envPwd)) {
         return jsonResponse(request, { error: 'Incorrect Admin Password.' }, 401);
+      }
+      if (!adminRow || !adminRow.passwordHash) {
+        const hash = await hashPasswordPbkdf2(envPwd);
+        await upsertUserRow(db, {
+          id: adminRow?.id || 'admin_primary',
+          role: 'admin',
+          name: 'Admin',
+          email: effectiveEmail,
+          phone: effectivePhone,
+          passwordHash: hash,
+          status: 'approved',
+        });
+      }
+    } else if (adminRow?.passwordHash) {
+      const ok = await verifyPasswordPbkdf2(password, adminRow.passwordHash);
+      if (!ok) {
+        return jsonResponse(request, { error: 'Incorrect Admin Password.' }, 401);
+      }
+      if (providedPhone && !adminRow.phone) {
+        await upsertUserRow(db, {
+          id: adminRow.id,
+          role: 'admin',
+          name: adminRow.name || 'Admin',
+          email: effectiveEmail,
+          phone: providedPhone,
+          passwordHash: adminRow.passwordHash,
+          status: 'approved',
+        });
       }
     } else if (storedAuth?.hash) {
       const ok = await verifyPasswordPbkdf2(password, storedAuth.hash);
       if (!ok) {
         return jsonResponse(request, { error: 'Incorrect Admin Password.' }, 401);
       }
+      await upsertUserRow(db, {
+        id: adminRow?.id || 'admin_primary',
+        role: 'admin',
+        name: 'Admin',
+        email: effectiveEmail,
+        phone: effectivePhone,
+        passwordHash: storedAuth.hash,
+        status: 'approved',
+      });
     } else {
-      // First-time claim: hash & persist chosen admin password securely in D1
+      // First-time claim: hash & persist chosen admin password securely in D1 users table
+      if (password.length < 4) {
+        return jsonResponse(request, { error: 'Admin password must be at least 4 characters.' }, 400);
+      }
       const hash = await hashPasswordPbkdf2(password);
+      await upsertUserRow(db, {
+        id: 'admin_primary',
+        role: 'admin',
+        name: 'Admin',
+        email: effectiveEmail,
+        phone: effectivePhone,
+        passwordHash: hash,
+        status: 'approved',
+      });
       await writeSiteSettingJson(db, 'admin_auth', {
         hash,
         claimedAt: new Date().toISOString(),
       });
     }
 
-    const emailOut = identifier === 'admin' ? LOCKED_ADMIN_EMAIL : identifier;
-    const token = await signAdminToken(env, db, emailOut);
+    const token = await signAdminToken(env, db, effectiveEmail);
     return jsonResponse(request, {
       ok: true,
       token,
-      email: emailOut,
+      email: effectiveEmail,
+      phone: effectivePhone,
     });
   }
 
@@ -964,11 +1232,202 @@ export async function handleD1ApiRequest(request: Request, env: D1Env): Promise<
       return jsonResponse(request, { error: 'Admin password must be at least 6 characters.' }, 400);
     }
     const hash = await hashPasswordPbkdf2(nextPwd);
+    const adminRows = await listUsersByRole(db, 'admin');
+    const adminRow = adminRows[0];
+    await upsertUserRow(db, {
+      id: adminRow?.id || 'admin_primary',
+      role: 'admin',
+      name: adminRow?.name || 'Admin',
+      email: adminRow?.email || LOCKED_ADMIN_EMAIL,
+      phone: adminRow?.phone || DEFAULT_ADMIN_PHONE,
+      passwordHash: hash,
+      status: 'approved',
+    });
     await writeSiteSettingJson(db, 'admin_auth', {
       hash,
       updatedAt: new Date().toISOString(),
     });
     return jsonResponse(request, { ok: true });
+  }
+
+  // CUSTOMER AUTH ROUTE (D1 vjemmadb.users + subscription check in payment_requests)
+  if ((path === '/api/customer/login' || path === '/api/auth/login') && request.method === 'POST') {
+    try {
+      const body = (await request.json().catch(() => ({}))) as {
+        phone?: string;
+        email?: string;
+        password?: string;
+        name?: string;
+      };
+      const cleanPhone = String(body.phone || '').trim();
+      const cleanEmail = String(body.email || '').trim().toLowerCase();
+      const password = String(body.password || '');
+      const cleanName = String(body.name || '').trim();
+      const phoneKey = normalizePhoneKey(cleanPhone);
+
+      if (!cleanPhone || phoneKey.length < 7) {
+        return jsonResponse(request, { ok: false, error: 'Enter a valid Phone Number.' }, 400);
+      }
+      if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        return jsonResponse(request, { ok: false, error: 'Enter a valid Email Address.' }, 400);
+      }
+      if (!password || password.length < 4) {
+        return jsonResponse(
+          request,
+          { ok: false, error: 'Password must be at least 4 characters.' },
+          400
+        );
+      }
+
+      const customerRows = await listUsersByRole(db, 'customer');
+      const emailMatches = customerRows.filter((u) => u.email.toLowerCase() === cleanEmail);
+      const phoneMatches = customerRows.filter(
+        (u) => u.phone === cleanPhone || (phoneKey && normalizePhoneKey(u.phone) === phoneKey)
+      );
+
+      // Deduplicate matched rows preserving order
+      const matchedMap = new Map<string, StoredUserRow>();
+      for (const row of [...emailMatches, ...phoneMatches]) {
+        if (row.id) matchedMap.set(row.id, row);
+      }
+      const matchedUsers = Array.from(matchedMap.values());
+
+      if (matchedUsers.some((u) => u.status === 'blocked')) {
+        return jsonResponse(
+          request,
+          { ok: false, error: 'Your account has been blocked by Admin.' },
+          403
+        );
+      }
+
+      let activeUser: StoredUserRow | null = null;
+      if (matchedUsers.length > 0) {
+        for (const candidate of matchedUsers) {
+          let passwordMatches = false;
+          if (candidate.passwordHash) {
+            passwordMatches = await verifyPasswordPbkdf2(password, candidate.passwordHash);
+          } else if (candidate.legacyPlainPassword) {
+            passwordMatches = timingSafeEqualStrings(password, candidate.legacyPlainPassword);
+          }
+          if (passwordMatches) {
+            activeUser = candidate;
+            break;
+          }
+        }
+        if (!activeUser) {
+          return jsonResponse(
+            request,
+            {
+              ok: false,
+              error: 'Incorrect password for this Email or Phone Number.',
+            },
+            401
+          );
+        }
+
+        const nextHash = activeUser.passwordHash || (await hashPasswordPbkdf2(password));
+        const nextEmail = activeUser.email || cleanEmail;
+        const nextPhone = activeUser.phone || cleanPhone;
+        const nextName = activeUser.name || cleanName || cleanEmail.split('@')[0];
+        if (!activeUser.passwordHash || !activeUser.email || !activeUser.phone) {
+          await upsertUserRow(db, {
+            id: activeUser.id,
+            role: 'customer',
+            name: nextName,
+            email: nextEmail,
+            phone: nextPhone,
+            passwordHash: nextHash,
+            status: activeUser.status || 'approved',
+          });
+          activeUser = {
+            ...activeUser,
+            name: nextName,
+            email: nextEmail,
+            phone: nextPhone,
+            passwordHash: nextHash,
+          };
+        }
+      } else {
+        const passwordHash = await hashPasswordPbkdf2(password);
+        const newId = `cust_${crypto.randomUUID()}`;
+        const newName = cleanName || cleanEmail.split('@')[0];
+        await upsertUserRow(db, {
+          id: newId,
+          role: 'customer',
+          name: newName,
+          email: cleanEmail,
+          phone: cleanPhone,
+          passwordHash,
+          status: 'approved',
+        });
+        activeUser = {
+          id: newId,
+          role: 'customer',
+          name: newName,
+          email: cleanEmail,
+          phone: cleanPhone,
+          passwordHash,
+          legacyPlainPassword: '',
+          status: 'approved',
+        };
+      }
+
+      // Check payment_requests for live subscription status matching email or phone
+      const prRes = await db.prepare('SELECT * FROM payment_requests').all();
+      const rawPrRows = Array.isArray(prRes.results) ? prRes.results : [];
+      const prRows = rawPrRows
+        .map((r) => normalizePaymentRow(r))
+        .filter(
+          (r) =>
+            (r.email && r.email.toLowerCase() === activeUser!.email.toLowerCase()) ||
+            (r.client_phone &&
+              (r.client_phone === activeUser!.phone ||
+                (phoneKey && normalizePhoneKey(r.client_phone) === phoneKey)))
+        );
+
+      const now = Date.now();
+      const blockedPr = prRows.find((r) => r.status === 'blocked');
+      if (blockedPr) {
+        return jsonResponse(
+          request,
+          { ok: false, error: 'Your account has been blocked by Admin.' },
+          403
+        );
+      }
+      const activePr = prRows.find((r) => r.status === 'approved' && r.expiry > now);
+      const pendingPr = prRows.find((r) => r.status === 'pending');
+
+      const token = await signCustomerToken(env, db, {
+        id: activeUser.id,
+        email: activeUser.email,
+        phone: activeUser.phone,
+      });
+
+      return jsonResponse(request, {
+        ok: true,
+        token,
+        user: {
+          id: activeUser.id,
+          name: activeUser.name,
+          email: activeUser.email,
+          phone: activeUser.phone,
+          role: 'customer',
+          subscribed: Boolean(activePr),
+          plan: activePr ? activePr.plan : null,
+          status: activePr ? 'approved' : pendingPr ? 'pending' : 'approved',
+          expiry: activePr ? activePr.expiry : 0,
+        },
+      });
+    } catch (err) {
+      return jsonResponse(
+        request,
+        {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Customer sign-in failed.',
+        },
+        500
+      );
+    }
   }
 
   // PAYMENT REQUESTS (D1 vjemmadb.payment_requests)

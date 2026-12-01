@@ -97,34 +97,43 @@ const ModalShell: React.FC<ModalShellProps> = ({
 interface AuthModalProps {
   open: boolean;
   onClose: () => void;
-  onSubmit: (phone: string, email: string, password: string) => void;
+  onSubmit: (phone: string, email: string, password: string) => Promise<void> | void;
 }
 
 export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSubmit }) => {
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     if (open) {
       setPassword('');
+      setSubmitting(false);
     }
   }, [open]);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    onSubmit(phone.trim(), email.trim(), password);
+    if (submitting) return;
+    setSubmitting(true);
+    try {
+      await onSubmit(phone.trim(), email.trim(), password);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
-    <ModalShell open={open} onClose={onClose} title="Sign In">
+    <ModalShell open={open} onClose={onClose} title="Customer Sign In">
       <form onSubmit={handleSubmit} className="space-y-3.5">
         <div>
           <label className="mb-1.5 block text-xs font-bold text-[#f0cf65]">
-            Phone Number <span className="font-normal text-white/60">(Required for customers)</span>
+            Phone Number
           </label>
           <input
             type="tel"
+            required
             value={phone}
             onChange={(e) => setPhone(e.target.value)}
             placeholder="+256700000000"
@@ -135,6 +144,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSubmit })
           <label className="mb-1.5 block text-xs font-bold text-[#f0cf65]">Email Address</label>
           <input
             type="email"
+            required
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             placeholder="you@example.com"
@@ -145,17 +155,20 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSubmit })
           <label className="mb-1.5 block text-xs font-bold text-[#f0cf65]">Password</label>
           <input
             type="password"
+            required
+            minLength={4}
             value={password}
             onChange={(e) => setPassword(e.target.value)}
-            placeholder="Enter password"
+            placeholder="Enter password (min 4 characters)"
             className="w-full min-h-[44px] rounded-lg border border-[#6a0dad]/60 bg-[#08070c] px-3 py-2.5 text-sm text-white placeholder-white/40 focus:border-[#d4af37] focus:outline-none"
           />
         </div>
         <button
           type="submit"
-          className="mt-2 flex min-h-[46px] w-full items-center justify-center rounded-lg bg-gradient-to-br from-[#d4af37] to-[#b58d1e] px-4 py-2.5 text-sm font-extrabold text-black transition-transform active:scale-[0.98]"
+          disabled={submitting}
+          className="mt-2 flex min-h-[46px] w-full items-center justify-center rounded-lg bg-gradient-to-br from-[#d4af37] to-[#b58d1e] px-4 py-2.5 text-sm font-extrabold text-black transition-transform active:scale-[0.98] disabled:opacity-65"
         >
-          Sign In
+          {submitting ? 'Signing In...' : 'Sign In / Create Account'}
         </button>
       </form>
     </ModalShell>
@@ -173,12 +186,13 @@ function openWhatsappTab(whatsappHref: string): void {
 }
 
 interface AdminLoginPageProps {
-  onSubmit: (email: string, password: string) => Promise<void> | void;
+  onSubmit: (email: string, password: string, phone?: string) => Promise<void> | void;
   onReturnSite: () => void;
 }
 
 export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({ onSubmit, onReturnSite }) => {
   const [email, setEmail] = useState('');
+  const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [needsFirstSetup, setNeedsFirstSetup] = useState(false);
@@ -197,7 +211,7 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({ onSubmit, onRetu
     e.preventDefault();
     setSubmitting(true);
     try {
-      await onSubmit(email.trim(), password);
+      await onSubmit(email.trim(), password, phone.trim() || undefined);
     } finally {
       setSubmitting(false);
     }
@@ -213,32 +227,47 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({ onSubmit, onRetu
               Admin Sign In
             </h1>
             <p className="text-xs text-white/70">
-              Restricted to authorized Admin only.
+              Sign in with your Admin Email or Phone Number.
             </p>
           </div>
         </div>
 
         {needsFirstSetup && (
           <div className="mb-3 rounded-lg border border-[#d4af37]/50 bg-[#1d1330] px-3 py-2 text-xs text-[#f0cf65]">
-            First-time setup: your Admin password will be saved securely in Cloudflare D1.
+            First-time setup: your Admin email, phone, and password will be saved securely in Cloudflare D1.
           </div>
         )}
 
         <form onSubmit={handleSubmit} className="space-y-3.5">
           <div>
             <label className="mb-1.5 block text-xs font-bold text-[#f0cf65]">
-              Admin Username or Email
+              Admin Email or Phone Number
             </label>
             <input
               type="text"
               autoComplete="username"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="admin or piwantonny@gmail.com"
+              placeholder="piwantonny@gmail.com or +256776043203"
               required
               className="w-full min-h-[44px] rounded-lg border border-[#6a0dad]/60 bg-[#08070c] px-3 py-2.5 text-sm text-white placeholder-white/40 focus:border-[#d4af37] focus:outline-none"
             />
           </div>
+          {needsFirstSetup && (
+            <div>
+              <label className="mb-1.5 block text-xs font-bold text-[#f0cf65]">
+                Admin Phone Number
+              </label>
+              <input
+                type="tel"
+                autoComplete="tel"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                placeholder="+256776043203"
+                className="w-full min-h-[44px] rounded-lg border border-[#6a0dad]/60 bg-[#08070c] px-3 py-2.5 text-sm text-white placeholder-white/40 focus:border-[#d4af37] focus:outline-none"
+              />
+            </div>
+          )}
           <div>
             <label className="mb-1.5 block text-xs font-bold text-[#f0cf65]">
               Admin Password

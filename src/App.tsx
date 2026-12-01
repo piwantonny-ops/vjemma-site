@@ -32,7 +32,9 @@ import {
   fetchPaymentRequestsFromD1,
   insertPaymentRequestToD1,
   loginAdminToD1,
+  loginCustomerToD1,
   setAdminBearerToken,
+  setCustomerBearerToken,
   syncStateChangesToD1,
   updatePaymentRequestInD1,
 } from './d1Client';
@@ -432,21 +434,21 @@ export default function App() {
     setAuthModalOpen(true);
   };
 
-  const handleAdminLoginSubmit = async (email: string, password: string) => {
+  const handleAdminLoginSubmit = async (email: string, password: string, phone?: string) => {
     const cleanEmail = email.trim().toLowerCase();
     if (!cleanEmail || !password) {
-      showToast('Enter Admin Username / Email and Password.');
+      showToast('Enter Admin Email or Phone Number and Password.');
       return;
     }
 
-    const res = await loginAdminToD1(cleanEmail, password);
+    const res = await loginAdminToD1(cleanEmail, password, phone);
     if (!res.ok) {
       showToast(res.error || 'Invalid Admin credentials.');
       return;
     }
 
     const adminUser = {
-      phone: 'Admin',
+      phone: res.phone || 'Admin',
       email: res.email || LOCKED_ADMIN_EMAIL,
       role: 'admin' as const,
       subscribed: true,
@@ -469,55 +471,39 @@ export default function App() {
     showToast('Welcome Admin');
   };
 
-  const handleAuthSubmit = (phone: string, email: string, password: string) => {
-    if (!phone || !email || !password) {
+  const handleAuthSubmit = async (phone: string, email: string, password: string) => {
+    const cleanPhone = phone.trim();
+    const cleanEmail = email.trim();
+    if (!cleanPhone || !cleanEmail || !password) {
       showToast('Enter Phone, Email, and Password.');
       return;
     }
 
-    const cleanPhone = phone.trim();
-    const cleanEmail = email.trim();
-    const matches = state.users.filter(
-      (u) => u.email.toLowerCase() === cleanEmail.toLowerCase() || u.phone === cleanPhone
-    );
-    const blockedMatch = matches.find((u) => u.status === 'blocked');
-
-    if (blockedMatch) {
-      setPendingPlansAfterAuth(false);
-      showToast('Your account has been blocked by Admin.');
+    const authRes = await loginCustomerToD1(cleanPhone, cleanEmail, password);
+    if (!authRes.ok || !authRes.user) {
+      showToast(authRes.error || 'Customer sign-in failed.');
       return;
     }
 
-    const now = Date.now();
-    const activeMatch = matches.find(
-      (u) => u.status === 'approved' && u.subscribed && u.expiry > now
-    );
-    const pendingMatch = matches.find((u) => u.status === 'pending');
-    const bestMatch = activeMatch || pendingMatch || matches[0] || null;
-
-    if (bestMatch && bestMatch.password && bestMatch.password !== password) {
-      showToast('Incorrect password.');
-      return;
-    }
-
-    const signedInRecordSubscribed = Boolean(activeMatch);
+    const signedInUser = authRes.user;
+    const signedInRecordSubscribed = Boolean(signedInUser.subscribed);
     const signedInRecordPending = Boolean(
-      pendingMatch && Boolean(pendingMatch.pendingPlan) && !signedInRecordSubscribed
+      signedInUser.status === 'pending' && !signedInRecordSubscribed
     );
 
     updateState((prev) => ({
       ...prev,
       isAdminLoggedIn: false,
       currentUser: {
-        id: bestMatch?.id || 'cust_' + now,
-        name: bestMatch?.name,
-        phone: cleanPhone,
-        email: cleanEmail,
+        id: signedInUser.id,
+        name: signedInUser.name,
+        phone: signedInUser.phone,
+        email: signedInUser.email,
         role: 'customer',
         subscribed: signedInRecordSubscribed,
-        plan: activeMatch ? activeMatch.plan : null,
-        status: pendingMatch && !signedInRecordSubscribed ? 'pending' : 'approved',
-        expiry: activeMatch ? activeMatch.expiry : 0,
+        plan: signedInUser.plan,
+        status: signedInUser.status,
+        expiry: signedInUser.expiry,
       },
     }));
 
@@ -526,12 +512,12 @@ export default function App() {
     setPendingPlansAfterAuth(false);
     setPendingVipTitle(undefined);
     setAuthModalOpen(false);
-    refreshPaymentRequests({ phone: cleanPhone, email: cleanEmail });
+    refreshPaymentRequests({ phone: signedInUser.phone, email: signedInUser.email });
     showToast('Signed in successfully.');
 
     if (openPlansNow && !signedInRecordSubscribed) {
       if (signedInRecordPending) {
-        showToast('Your WhatsApp payment is pending Admin approval.');
+        showToast('Your MTN MoMo payment is pending Admin approval.');
         switchView('profile');
       } else if (queuedVipTitle) {
         setVipPopupTitle(queuedVipTitle);
@@ -544,6 +530,7 @@ export default function App() {
 
   const handleLogout = () => {
     setAdminBearerToken(null);
+    setCustomerBearerToken(null);
     updateState((prev) => ({
       ...prev,
       currentUser: null,
