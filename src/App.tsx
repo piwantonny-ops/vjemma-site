@@ -16,9 +16,7 @@ import {
 import { OfflineIndicator } from './components/PWAInstallButton';
 import {
   BRAND_LOGO_URL,
-  DB_KEY,
   isVipLabel,
-  LIVE_SYNC_CHANNEL,
   loadState,
   LOCKED_ADMIN_EMAIL,
   openMediaDB,
@@ -29,6 +27,7 @@ import { clearOldCachesAndCheckUpdates } from './cacheSync';
 import {
   deletePaymentRequestInD1,
   fetchD1PublicState,
+  fetchMoreMoviesFromD1,
   fetchPaymentRequestsFromD1,
   insertPaymentRequestToD1,
   loginAdminToD1,
@@ -68,36 +67,95 @@ export default function App() {
   const [infoModalType, setInfoModalType] = useState<InfoModalType | null>(null);
   const [adminEditMovieId, setAdminEditMovieId] = useState<string | null>(null);
   const [adminEditChannelId, setAdminEditChannelId] = useState<string | null>(null);
-  const [isCatalogLoading, setIsCatalogLoading] = useState(true);
+  const [isCatalogLoading, setIsCatalogLoading] = useState(() =>
+    typeof window !== 'undefined' && window.location.pathname.toLowerCase().startsWith('/admin')
+      ? false
+      : true
+  );
+  const [hasMoreMovies, setHasMoreMovies] = useState(false);
+  const [nextMoviesOffset, setNextMoviesOffset] = useState(0);
+  const [isLoadingMoreMovies, setIsLoadingMoreMovies] = useState(false);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
   const [paymentRequestsError, setPaymentRequestsError] = useState<string | null>(null);
   const latestStateRef = useRef<AppState>(state);
   latestStateRef.current = state;
+  const initialMountFetchedRef = useRef(false);
+  const isFetchingCatalogRef = useRef(false);
+  const isLoadingMoreRef = useRef(false);
 
   useEffect(() => {
     openMediaDB();
   }, []);
 
-  const refreshFromD1 = useCallback(async () => {
-    const patch = await fetchD1PublicState(latestStateRef.current);
-    if (!patch) return false;
-    setState((prev) => {
-      const next: AppState = {
-        ...prev,
-        ...patch,
-        isAdminLoggedIn: prev.isAdminLoggedIn,
-        currentUser: prev.currentUser,
-        users: prev.users,
-        wallet: prev.wallet,
-        walletTransactions: prev.walletTransactions,
-        adminEmail: prev.adminEmail,
-        adminPassword: prev.adminPassword,
-      };
-      latestStateRef.current = next;
-      saveState(next);
-      return next;
-    });
-    return true;
+  const refreshFromD1 = useCallback(async (options?: { bypassCache?: boolean; limit?: number }) => {
+    if (isFetchingCatalogRef.current && !options?.bypassCache) return false;
+    isFetchingCatalogRef.current = true;
+    try {
+      const res = await fetchD1PublicState(latestStateRef.current, {
+        bypassCache: Boolean(options?.bypassCache),
+        limit: options?.limit ?? 8,
+        offset: 0,
+      });
+      if (!res.ok || !res.patch) {
+        setCatalogError(
+          res.overloaded
+            ? 'Database is busy right now. Please tap Retry.'
+            : res.error || null
+        );
+        return false;
+      }
+      setCatalogError(null);
+      setHasMoreMovies(res.pagination.hasMore);
+      setNextMoviesOffset(res.pagination.nextOffset);
+      setState((prev) => {
+        const next: AppState = {
+          ...prev,
+          ...res.patch,
+          isAdminLoggedIn: prev.isAdminLoggedIn,
+          currentUser: prev.currentUser,
+          users: prev.users,
+          wallet: prev.wallet,
+          walletTransactions: prev.walletTransactions,
+          adminEmail: prev.adminEmail,
+          adminPassword: prev.adminPassword,
+        };
+        latestStateRef.current = next;
+        saveState(next);
+        return next;
+      });
+      return true;
+    } finally {
+      isFetchingCatalogRef.current = false;
+    }
   }, []);
+
+  const handleLoadMoreMovies = useCallback(async () => {
+    if (isLoadingMoreRef.current || !hasMoreMovies) return;
+    isLoadingMoreRef.current = true;
+    setIsLoadingMoreMovies(true);
+    try {
+      const res = await fetchMoreMoviesFromD1(
+        latestStateRef.current.movies,
+        nextMoviesOffset,
+        8
+      );
+      if (res.ok) {
+        setHasMoreMovies(res.pagination.hasMore);
+        setNextMoviesOffset(res.pagination.nextOffset);
+        setState((prev) => {
+          const next: AppState = {
+            ...prev,
+            movies: res.movies,
+          };
+          latestStateRef.current = next;
+          return next;
+        });
+      }
+    } finally {
+      isLoadingMoreRef.current = false;
+      setIsLoadingMoreMovies(false);
+    }
+  }, [hasMoreMovies, nextMoviesOffset]);
 
   const refreshPaymentRequests = useCallback(
     async (overrideLookup?: { phone?: string; email?: string; forceAdmin?: boolean }) => {
@@ -191,79 +249,23 @@ export default function App() {
     return true;
   }, []);
 
+  // FETCH MOVIES ONLY ONCE WHEN HOMEPAGE OPENS (NEVER ON UN-AUTHED /admin LOGIN OR IN A LOOP)
   useEffect(() => {
-    clearOldCachesAndCheckUpdates().finally(() => {
-      Promise.all([refreshFromD1(), refreshPaymentRequests()]).finally(() =>
-        setIsCatalogLoading(false)
-      );
-    });
-
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        clearOldCachesAndCheckUpdates();
-        refreshFromD1();
-        refreshPaymentRequests();
-      }
-    };
-    const onFocusOrShow = () => {
-      clearOldCachesAndCheckUpdates();
-      refreshFromD1();
-      refreshPaymentRequests();
-    };
-    const onOnline = () => {
-      refreshFromD1();
-      refreshPaymentRequests();
-    };
-
-    document.addEventListener('visibilitychange', onVisibility);
-    window.addEventListener('focus', onFocusOrShow);
-    window.addEventListener('pageshow', onFocusOrShow);
-    window.addEventListener('online', onOnline);
-
-    const pollId = window.setInterval(() => {
-      refreshFromD1();
-      refreshPaymentRequests();
-    }, 15000);
-
-    return () => {
-      document.removeEventListener('visibilitychange', onVisibility);
-      window.removeEventListener('focus', onFocusOrShow);
-      window.removeEventListener('pageshow', onFocusOrShow);
-      window.removeEventListener('online', onOnline);
-      window.clearInterval(pollId);
-    };
-  }, [refreshFromD1, refreshPaymentRequests]);
-
-  useEffect(() => {
-    const syncFromStorage = () => {
-      const fresh = loadState();
-      setState((prev) => ({
-        ...prev,
-        isAdminLoggedIn: prev.isAdminLoggedIn,
-        currentUser: prev.isAdminLoggedIn ? prev.currentUser : fresh.currentUser,
-      }));
-      refreshFromD1();
-      refreshPaymentRequests();
-    };
-
-    const onStorage = (e: StorageEvent) => {
-      if (!e.key || e.key === DB_KEY || e.key === 'vj_emma_session_v1') {
-        syncFromStorage();
-      }
-    };
-    window.addEventListener('storage', onStorage);
-
-    let bc: BroadcastChannel | null = null;
-    if ('BroadcastChannel' in window) {
-      bc = new BroadcastChannel(LIVE_SYNC_CHANNEL);
-      bc.onmessage = () => syncFromStorage();
+    if (isAdminRoute && !latestStateRef.current.isAdminLoggedIn) {
+      setIsCatalogLoading(false);
+      return;
     }
+    if (initialMountFetchedRef.current) return;
+    initialMountFetchedRef.current = true;
 
-    return () => {
-      window.removeEventListener('storage', onStorage);
-      bc?.close();
-    };
-  }, [refreshFromD1, refreshPaymentRequests]);
+    setIsCatalogLoading(true);
+    const initialTasks: Promise<unknown>[] = [refreshFromD1({ limit: 8 })];
+    const curUser = latestStateRef.current.currentUser;
+    if (curUser && curUser.role !== 'admin') {
+      initialTasks.push(refreshPaymentRequests());
+    }
+    Promise.all(initialTasks).finally(() => setIsCatalogLoading(false));
+  }, [isAdminRoute, refreshFromD1, refreshPaymentRequests]);
 
   useEffect(() => {
     const onPopState = () => {
@@ -283,8 +285,17 @@ export default function App() {
 
   const handleManualRefresh = useCallback(async () => {
     await clearOldCachesAndCheckUpdates();
-    const [updated] = await Promise.all([refreshFromD1(), refreshPaymentRequests()]);
-    showToast(updated ? 'Updated with latest movies & series!' : 'Catalog is up to date.');
+    setIsCatalogLoading(true);
+    try {
+      const tasks: Promise<unknown>[] = [refreshFromD1({ bypassCache: true, limit: 8 })];
+      if (latestStateRef.current.isAdminLoggedIn || latestStateRef.current.currentUser) {
+        tasks.push(refreshPaymentRequests());
+      }
+      const [updated] = await Promise.all(tasks);
+      showToast(updated ? 'Updated with latest movies & series!' : 'Catalog is up to date.');
+    } finally {
+      setIsCatalogLoading(false);
+    }
   }, [refreshFromD1, refreshPaymentRequests, showToast]);
 
   useEffect(() => {
@@ -413,14 +424,6 @@ export default function App() {
             state.currentUser.expiry > nowTs)))
   );
 
-  useEffect(() => {
-    if (!isPendingApproval) return;
-    const fastPoll = window.setInterval(() => {
-      refreshPaymentRequests();
-    }, 4000);
-    return () => window.clearInterval(fastPoll);
-  }, [isPendingApproval, refreshPaymentRequests]);
-
   const handleHeaderAction = () => {
     if (state.isAdminLoggedIn) {
       switchView('admin');
@@ -434,6 +437,10 @@ export default function App() {
     setAuthModalOpen(true);
   };
 
+  const handleAdminRefreshPaymentRequests = useCallback(async () => {
+    await refreshPaymentRequests({ forceAdmin: true });
+  }, [refreshPaymentRequests]);
+
   const handleAdminLoginSubmit = async (email: string, password: string, phone?: string) => {
     const cleanEmail = email.trim().toLowerCase();
     if (!cleanEmail || !password) {
@@ -441,6 +448,7 @@ export default function App() {
       return;
     }
 
+    // 1. Login ONLY checks email/phone + password in D1 users table
     const res = await loginAdminToD1(cleanEmail, password, phone);
     if (!res.ok) {
       showToast(res.error || 'Invalid Admin credentials.');
@@ -467,8 +475,13 @@ export default function App() {
     setAuthModalOpen(false);
     setIsAdminRoute(true);
     setCurrentView('admin');
-    refreshPaymentRequests({ forceAdmin: true });
     showToast('Welcome Admin');
+
+    // 2. Load dashboard catalog (with LIMIT) AFTER login succeeds
+    if (latestStateRef.current.movies.length === 0) {
+      initialMountFetchedRef.current = true;
+      refreshFromD1({ limit: 8 });
+    }
   };
 
   const handleAuthSubmit = async (phone: string, email: string, password: string) => {
@@ -1091,9 +1104,7 @@ export default function App() {
             }}
             onNotify={showToast}
             paymentRequestsError={paymentRequestsError}
-            onRefreshPaymentRequests={async () => {
-              await refreshPaymentRequests();
-            }}
+            onRefreshPaymentRequests={handleAdminRefreshPaymentRequests}
             onApprovePaymentRequest={handleApprovePaymentRequest}
             onBlockPaymentRequest={handleBlockPaymentRequest}
             onDeletePaymentRequest={handleDeletePaymentRequest}
@@ -1110,6 +1121,10 @@ export default function App() {
                 state={state}
                 isSubscribed={isSubscribed}
                 isCatalogLoading={isCatalogLoading}
+                hasMoreMovies={hasMoreMovies}
+                isLoadingMoreMovies={isLoadingMoreMovies}
+                catalogError={catalogError}
+                onLoadMoreMovies={handleLoadMoreMovies}
                 onWatchMovie={handleRequestWatchMovie}
                 onOpenMovieDetails={(id) => {
                   setDetailsSeasonId(null);
@@ -1136,6 +1151,10 @@ export default function App() {
               <MoviesView
                 state={state}
                 isSubscribed={isSubscribed}
+                isCatalogLoading={isCatalogLoading}
+                hasMoreMovies={hasMoreMovies}
+                isLoadingMoreMovies={isLoadingMoreMovies}
+                onLoadMoreMovies={handleLoadMoreMovies}
                 onWatchMovie={handleRequestWatchMovie}
                 onOpenMovieDetails={(id) => {
                   setDetailsSeasonId(null);

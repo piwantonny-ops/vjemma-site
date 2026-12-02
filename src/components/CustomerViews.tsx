@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Download, Film, Heart, Info, Lock, MessageCircle, Play, Radio, RefreshCw, Share2 } from 'lucide-react';
 import { getSocialPlatformItems, isVipLabel, normalizeSocialUrl, parseCategoryLine, parseGenreLine, parseMovieGenres, useResolvedMedia } from '../storage';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -302,6 +302,8 @@ const MovieCard: React.FC<MovieCardProps> = ({
             <img
               src={posterSrc}
               alt={movie.title}
+              loading="lazy"
+              decoding="async"
               referrerPolicy="no-referrer"
               className="block h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
             />
@@ -454,6 +456,10 @@ const MovieCard: React.FC<MovieCardProps> = ({
 interface MoviesGridProps {
   movies: Movie[];
   emptyText: string;
+  isLoading?: boolean;
+  skeletonCount?: number;
+  errorText?: string | null;
+  onRetry?: () => void;
   state: AppState;
   isSubscribed?: boolean;
   onWatch: (id: string) => void;
@@ -465,9 +471,40 @@ interface MoviesGridProps {
   onAdminDelete?: (id: string) => void;
 }
 
+const MoviesSkeletonGrid: React.FC<{ count?: number; label?: string }> = ({
+  count = 8,
+  label = 'Loading movies...',
+}) => (
+  <div className="mb-7" role="status" aria-live="polite">
+    <div className="mb-3 flex items-center gap-2 text-xs font-bold text-[#f0cf65]">
+      <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+      <span>{label}</span>
+    </div>
+    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+      {Array.from({ length: count }).map((_, idx) => (
+        <div
+          key={`skel-${idx}`}
+          className="flex flex-col overflow-hidden rounded-xl border border-[#6a0dad]/40 bg-[#110e1a] animate-pulse"
+        >
+          <div className="aspect-[2/3] w-full bg-gradient-to-b from-[#24133d] via-[#150c24] to-[#0a0712]" />
+          <div className="space-y-2 p-3">
+            <div className="h-3.5 w-3/4 rounded bg-[#2a1746]" />
+            <div className="h-3 w-1/2 rounded bg-[#1f1234]" />
+            <div className="mt-2 h-9 w-full rounded-lg bg-[#d4af37]/25" />
+          </div>
+        </div>
+      ))}
+    </div>
+  </div>
+);
+
 const MoviesGrid: React.FC<MoviesGridProps> = ({
   movies,
   emptyText,
+  isLoading = false,
+  skeletonCount = 8,
+  errorText,
+  onRetry,
   state,
   isSubscribed = false,
   onWatch,
@@ -478,10 +515,24 @@ const MoviesGrid: React.FC<MoviesGridProps> = ({
   onAdminEdit,
   onAdminDelete,
 }) => {
+  if (movies.length === 0 && isLoading) {
+    return <MoviesSkeletonGrid count={skeletonCount} label="Loading movies..." />;
+  }
+
   if (movies.length === 0) {
     return (
       <div className="mb-6 rounded-xl border border-dashed border-[#6a0dad] bg-[#110e1a] px-4 py-8 text-center text-sm font-medium text-white/80">
-        {emptyText}
+        <p>{errorText || emptyText}</p>
+        {onRetry && (
+          <button
+            type="button"
+            onClick={onRetry}
+            className="mt-3 inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#d4af37] bg-[#6a0dad] px-4 py-1.5 text-xs font-bold text-[#f0cf65]"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            <span>Retry</span>
+          </button>
+        )}
       </div>
     );
   }
@@ -637,6 +688,10 @@ interface HomeViewProps {
   state: AppState;
   isSubscribed?: boolean;
   isCatalogLoading?: boolean;
+  hasMoreMovies?: boolean;
+  isLoadingMoreMovies?: boolean;
+  catalogError?: string | null;
+  onLoadMoreMovies?: () => void;
   onWatchMovie: (id: string) => void;
   onOpenMovieDetails?: (id: string) => void;
   onOpenSeasonDetails?: (id: string) => void;
@@ -656,6 +711,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
   state,
   isSubscribed = false,
   isCatalogLoading = false,
+  hasMoreMovies = false,
+  isLoadingMoreMovies = false,
+  catalogError = null,
+  onLoadMoreMovies,
   onWatchMovie,
   onOpenMovieDetails,
   onOpenSeasonDetails,
@@ -676,6 +735,23 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const touchStartYRef = useRef<number | null>(null);
   const touchStartXRef = useRef<number | null>(null);
   const isPullingRef = useRef(false);
+  const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!hasMoreMovies || isLoadingMoreMovies || !onLoadMoreMovies) return;
+    const node = loadMoreSentinelRef.current;
+    if (!node || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          onLoadMoreMovies();
+        }
+      },
+      { rootMargin: '220px 0px' }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [hasMoreMovies, isLoadingMoreMovies, onLoadMoreMovies]);
 
   const PULL_THRESHOLD = 64;
 
@@ -729,14 +805,17 @@ export const HomeView: React.FC<HomeViewProps> = ({
     }
   };
 
-  const homeCategoryList = parseCategoryLine(state.settings.categoryLine);
-  const homeGenreList = parseGenreLine(state.settings.genreLine);
-  const homeFilterOptions = [
-    'ALL',
-    ...Array.from(
-      new Map([...homeCategoryList, ...homeGenreList].map((x) => [x.toLowerCase(), x])).values()
-    ),
-  ];
+  // Fetch/parse genres & categories lists ONCE and match movies in memory
+  const homeFilterOptions = useMemo(() => {
+    const homeCategoryList = parseCategoryLine(state.settings.categoryLine);
+    const homeGenreList = parseGenreLine(state.settings.genreLine);
+    return [
+      'ALL',
+      ...Array.from(
+        new Map([...homeCategoryList, ...homeGenreList].map((x) => [x.toLowerCase(), x])).values()
+      ),
+    ];
+  }, [state.settings.categoryLine, state.settings.genreLine]);
 
   const matchesTagSelection = (
     itemTagsSource: (string | string[] | undefined)[],
@@ -755,23 +834,35 @@ export const HomeView: React.FC<HomeViewProps> = ({
     return false;
   };
 
-  const trendingMovies = [...state.movies]
-    .reverse()
-    .filter((m) => matchesTagSelection([m.genres, m.genre, m.categories, m.category], m.label, false));
+  const trendingMovies = useMemo(
+    () =>
+      state.movies.filter((m) =>
+        matchesTagSelection([m.genres, m.genre, m.categories, m.category], m.label, false)
+      ),
+    [state.movies, selectedHomeTag]
+  );
 
-  const homeSeasons = [...state.seasons]
-    .reverse()
-    .filter((s) => matchesTagSelection([s.genres, s.genre, s.categories, s.category], s.label, true));
+  const homeSeasons = useMemo(
+    () =>
+      [...state.seasons]
+        .reverse()
+        .filter((s) =>
+          matchesTagSelection([s.genres, s.genre, s.categories, s.category], s.label, true)
+        ),
+    [state.seasons, selectedHomeTag]
+  );
 
-  const christianMovies = state.movies
-    .filter(
-      (m) =>
-        (m.category || '').toLowerCase().includes('christian') ||
-        (m.category || '').toLowerCase().includes('gospel') ||
-        (m.genre || '').toLowerCase().includes('christian') ||
-        (m.genre || '').toLowerCase().includes('faith')
-    )
-    .reverse();
+  const christianMovies = useMemo(
+    () =>
+      state.movies.filter(
+        (m) =>
+          (m.category || '').toLowerCase().includes('christian') ||
+          (m.category || '').toLowerCase().includes('gospel') ||
+          (m.genre || '').toLowerCase().includes('christian') ||
+          (m.genre || '').toLowerCase().includes('faith')
+      ),
+    [state.movies]
+  );
 
   const showSocial = state.settings.showPosterSocialBar !== false;
   const showYear = state.settings.showPosterYear !== false;
@@ -844,12 +935,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
         </div>
         <MoviesGrid
           movies={trendingMovies}
+          isLoading={isCatalogLoading}
+          skeletonCount={8}
+          errorText={catalogError}
+          onRetry={onRefresh ? () => { onRefresh(); } : undefined}
           emptyText={
-            isCatalogLoading
-              ? 'Loading movies & series from Cloud Database...'
-              : selectedHomeTag === 'ALL'
-                ? 'No movies available yet. Please check back soon.'
-                : `No movies found in "${selectedHomeTag}".`
+            selectedHomeTag === 'ALL'
+              ? 'No movies available yet. Please check back soon.'
+              : `No movies found in "${selectedHomeTag}".`
           }
           state={state}
           isSubscribed={isSubscribed}
@@ -861,6 +954,25 @@ export const HomeView: React.FC<HomeViewProps> = ({
           onAdminEdit={onAdminEditMovie}
           onAdminDelete={onAdminDeleteMovie}
         />
+
+        {(hasMoreMovies || isLoadingMoreMovies) && (
+          <div ref={loadMoreSentinelRef} className="mb-6 flex flex-col items-center justify-center gap-2 py-2">
+            {isLoadingMoreMovies ? (
+              <div className="flex items-center gap-2 text-xs font-bold text-[#f0cf65]">
+                <RefreshCw className="h-4 w-4 animate-spin" />
+                <span>Loading next 8 movies...</span>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={onLoadMoreMovies}
+                className="min-h-[42px] rounded-lg border border-[#d4af37]/70 bg-[#140e22] px-5 py-2 text-xs font-bold text-[#f0cf65] hover:bg-[#6a0dad]/40 transition-colors"
+              >
+                Load More Movies
+              </button>
+            )}
+          </div>
+        )}
 
         {homeSeasons.length > 0 && (
           <>
@@ -1002,11 +1114,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
         </div>
         <MoviesGrid
           movies={christianMovies}
-          emptyText={
-            isCatalogLoading
-              ? 'Loading movies from Cloud Database...'
-              : 'No Christian movies available yet.'
-          }
+          isLoading={isCatalogLoading}
+          skeletonCount={4}
+          emptyText="No Christian movies available yet."
           state={state}
           isSubscribed={isSubscribed}
           onWatch={onWatchMovie}
@@ -1034,6 +1144,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
 interface MoviesViewProps {
   state: AppState;
   isSubscribed?: boolean;
+  isCatalogLoading?: boolean;
+  hasMoreMovies?: boolean;
+  isLoadingMoreMovies?: boolean;
+  onLoadMoreMovies?: () => void;
   onWatchMovie: (id: string) => void;
   onOpenMovieDetails?: (id: string) => void;
   onLikeMovie: (id: string) => void;
@@ -1048,6 +1162,10 @@ interface MoviesViewProps {
 export const MoviesView: React.FC<MoviesViewProps> = ({
   state,
   isSubscribed = false,
+  isCatalogLoading = false,
+  hasMoreMovies = false,
+  isLoadingMoreMovies = false,
+  onLoadMoreMovies,
   onWatchMovie,
   onOpenMovieDetails,
   onLikeMovie,
@@ -1059,36 +1177,59 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
   onAdminDeleteMovie,
 }) => {
   const [selectedGenre, setSelectedGenre] = useState('ALL');
+  const moviesSentinelRef = useRef<HTMLDivElement | null>(null);
 
-  const parsedCategories = parseCategoryLine(state.settings.categoryLine);
-  const parsedGenres = parseGenreLine(state.settings.genreLine);
-  const genreOptions = [
-    'ALL',
-    ...Array.from(
-      new Map([...parsedCategories, ...parsedGenres].map((x) => [x.toLowerCase(), x])).values()
-    ),
-  ];
-
-  const filteredMovies = [...state.movies].reverse().filter((m) => {
-    if (selectedGenre === 'ALL') return true;
-    const sel = selectedGenre.toLowerCase();
-    const movieTags = parseMovieGenres(m.genres, m.genre, m.categories, m.category).map((g) =>
-      g.toLowerCase()
+  useEffect(() => {
+    if (!hasMoreMovies || isLoadingMoreMovies || !onLoadMoreMovies) return;
+    const node = moviesSentinelRef.current;
+    if (!node || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          onLoadMoreMovies();
+        }
+      },
+      { rootMargin: '220px 0px' }
     );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [hasMoreMovies, isLoadingMoreMovies, onLoadMoreMovies]);
 
-    if (movieTags.includes(sel)) return true;
-    if (sel === 'vip only' || sel === 'vip movies') return isVipLabel(m.label);
-    if (sel === 'action movies' && movieTags.includes('action')) return true;
-    if (sel === 'comedy movies' && movieTags.includes('comedy')) return true;
-    if (sel === 'horror movies' && movieTags.includes('horror')) return true;
-    if (
-      sel === 'christian' &&
-      movieTags.some((g) => g.includes('christian') || g.includes('faith') || g.includes('gospel'))
-    ) {
-      return true;
-    }
-    return false;
-  });
+  const genreOptions = useMemo(() => {
+    const parsedCategories = parseCategoryLine(state.settings.categoryLine);
+    const parsedGenres = parseGenreLine(state.settings.genreLine);
+    return [
+      'ALL',
+      ...Array.from(
+        new Map([...parsedCategories, ...parsedGenres].map((x) => [x.toLowerCase(), x])).values()
+      ),
+    ];
+  }, [state.settings.categoryLine, state.settings.genreLine]);
+
+  const filteredMovies = useMemo(
+    () =>
+      state.movies.filter((m) => {
+        if (selectedGenre === 'ALL') return true;
+        const sel = selectedGenre.toLowerCase();
+        const movieTags = parseMovieGenres(m.genres, m.genre, m.categories, m.category).map((g) =>
+          g.toLowerCase()
+        );
+
+        if (movieTags.includes(sel)) return true;
+        if (sel === 'vip only' || sel === 'vip movies') return isVipLabel(m.label);
+        if (sel === 'action movies' && movieTags.includes('action')) return true;
+        if (sel === 'comedy movies' && movieTags.includes('comedy')) return true;
+        if (sel === 'horror movies' && movieTags.includes('horror')) return true;
+        if (
+          sel === 'christian' &&
+          movieTags.some((g) => g.includes('christian') || g.includes('faith') || g.includes('gospel'))
+        ) {
+          return true;
+        }
+        return false;
+      }),
+    [state.movies, selectedGenre]
+  );
 
   return (
     <div>
@@ -1117,6 +1258,8 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
 
         <MoviesGrid
           movies={filteredMovies}
+          isLoading={isCatalogLoading}
+          skeletonCount={8}
           emptyText="No movies found for the selected genre."
           state={state}
           isSubscribed={isSubscribed}
@@ -1128,6 +1271,25 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
           onAdminEdit={onAdminEditMovie}
           onAdminDelete={onAdminDeleteMovie}
         />
+
+        {(hasMoreMovies || isLoadingMoreMovies) && (
+          <div ref={moviesSentinelRef} className="mb-6 flex flex-col items-center justify-center gap-2 py-2">
+            {isLoadingMoreMovies ? (
+              <div className="flex items-center gap-2 text-xs font-bold text-[#f0cf65]">
+                <RefreshCw className="h-4 w-4 animate-spin" />
+                <span>Loading next 8 movies...</span>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={onLoadMoreMovies}
+                className="min-h-[42px] rounded-lg border border-[#d4af37]/70 bg-[#140e22] px-5 py-2 text-xs font-bold text-[#f0cf65] hover:bg-[#6a0dad]/40 transition-colors"
+              >
+                Load More Movies
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       <SiteFooter
@@ -1156,6 +1318,8 @@ const SeasonPoster: React.FC<{ posterRef: string; title: string }> = ({ posterRe
     <img
       src={src}
       alt={title}
+      loading="lazy"
+      decoding="async"
       referrerPolicy="no-referrer"
       className="block h-full w-full object-cover"
     />
@@ -1548,22 +1712,39 @@ export const SearchView: React.FC<SearchViewProps> = ({
   onAdminDeleteMovie,
 }) => {
   const [query, setQuery] = useState('');
-  const trimmed = query.trim().toLowerCase();
+  const [debouncedQuery, setDebouncedQuery] = useState('');
 
-  const matchedMovies = trimmed
-    ? state.movies.filter(
-        (m) =>
-          m.title.toLowerCase().includes(trimmed) ||
-          (m.category || '').toLowerCase().includes(trimmed) ||
-          (m.genre || '').toLowerCase().includes(trimmed) ||
-          (m.actors || '').toLowerCase().includes(trimmed) ||
-          (m.description || '').toLowerCase().includes(trimmed)
-      )
-    : [];
+  // Debounce search by 500ms after user stops typing
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedQuery(query);
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [query]);
 
-  const matchedEpisodes = trimmed
-    ? state.episodes.filter((ep) => ep.title.toLowerCase().includes(trimmed))
-    : [];
+  const trimmed = debouncedQuery.trim().toLowerCase();
+  const isDebouncing = Boolean(query.trim()) && query !== debouncedQuery;
+
+  const matchedMovies = useMemo(
+    () =>
+      trimmed
+        ? state.movies.filter(
+            (m) =>
+              m.title.toLowerCase().includes(trimmed) ||
+              (m.category || '').toLowerCase().includes(trimmed) ||
+              (m.genre || '').toLowerCase().includes(trimmed) ||
+              (m.actors || '').toLowerCase().includes(trimmed) ||
+              (m.description || '').toLowerCase().includes(trimmed)
+          )
+        : [],
+    [state.movies, trimmed]
+  );
+
+  const matchedEpisodes = useMemo(
+    () =>
+      trimmed ? state.episodes.filter((ep) => ep.title.toLowerCase().includes(trimmed)) : [],
+    [state.episodes, trimmed]
+  );
 
   return (
     <div className="px-4 py-5">
@@ -1571,7 +1752,13 @@ export const SearchView: React.FC<SearchViewProps> = ({
         <h2 className="font-display text-lg font-extrabold text-white">Search Movies & Series</h2>
       </div>
 
-      <form onSubmit={(e) => e.preventDefault()} className="mb-5 flex gap-2">
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          setDebouncedQuery(query);
+        }}
+        className="mb-5 flex gap-2"
+      >
         <input
           type="text"
           value={query}
@@ -1587,7 +1774,9 @@ export const SearchView: React.FC<SearchViewProps> = ({
         </button>
       </form>
 
-      {!trimmed ? (
+      {isDebouncing ? (
+        <MoviesSkeletonGrid count={4} label="Searching..." />
+      ) : !trimmed ? (
         <div className="rounded-xl border border-dashed border-[#6a0dad] bg-[#110e1a] px-4 py-8 text-center text-sm font-medium text-white/80">
           Enter a movie or series name above to search.
         </div>

@@ -17,6 +17,9 @@ const ALLOWED_ORIGINS = new Set([
 ]);
 
 let ephemeralSessionSecret: Uint8Array<ArrayBuffer> | null = null;
+let cachedSessionSecretBytes: Uint8Array<ArrayBuffer> | null = null;
+let schemaReadyDb: D1Database | null = null;
+let schemaInitPromise: Promise<void> | null = null;
 
 interface PaymentTableMeta {
   columns: Set<string>;
@@ -26,6 +29,23 @@ interface PaymentTableMeta {
 interface MoviesTableMeta {
   columns: Set<string>;
   hasDataJsonCol: boolean;
+}
+
+let cachedUsersMeta: UsersTableMeta | null = null;
+let cachedPaymentMeta: PaymentTableMeta | null = null;
+let cachedMoviesMeta: MoviesTableMeta | null = null;
+
+function isD1OverloadError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
+  return (
+    msg.includes('overloaded') ||
+    msg.includes('too many resources') ||
+    msg.includes('too many requests') ||
+    msg.includes('rate limit') ||
+    msg.includes('sqlite_busy') ||
+    msg.includes('database is locked') ||
+    msg.includes('429')
+  );
 }
 
 function getCorsHeaders(request: Request): Record<string, string> {
@@ -129,22 +149,28 @@ async function getSessionSecretBytes(
   env: D1Env,
   db?: D1Database | null
 ): Promise<Uint8Array<ArrayBuffer>> {
+  if (cachedSessionSecretBytes) {
+    return cachedSessionSecretBytes;
+  }
   const configured = (env.ADMIN_SESSION_SECRET || '').trim();
   if (configured.length >= 16) {
-    return encodeUtf8Buffer(configured);
+    cachedSessionSecretBytes = encodeUtf8Buffer(configured);
+    return cachedSessionSecretBytes;
   }
   if (db) {
     try {
       const existing = await readSiteSettingJson<{ secret?: string }>(db, 'admin_session_secret');
       if (existing?.secret && existing.secret.length >= 32) {
-        return encodeUtf8Buffer(existing.secret);
+        cachedSessionSecretBytes = encodeUtf8Buffer(existing.secret);
+        return cachedSessionSecretBytes;
       }
       const generated = randomHex(32);
       await writeSiteSettingJson(db, 'admin_session_secret', {
         secret: generated,
         createdAt: new Date().toISOString(),
       });
-      return encodeUtf8Buffer(generated);
+      cachedSessionSecretBytes = encodeUtf8Buffer(generated);
+      return cachedSessionSecretBytes;
     } catch {
       // Fallback to isolate secret if D1 write fails
     }
@@ -441,88 +467,120 @@ interface UsersTableMeta {
 }
 
 async function ensureD1Tables(db: D1Database): Promise<void> {
-  await db
-    .prepare(
-      `CREATE TABLE IF NOT EXISTS users (
-        id TEXT PRIMARY KEY,
-        role TEXT NOT NULL DEFAULT 'customer',
-        name TEXT DEFAULT '',
-        email TEXT NOT NULL DEFAULT '',
-        phone TEXT NOT NULL DEFAULT '',
-        password_hash TEXT NOT NULL DEFAULT '',
-        status TEXT NOT NULL DEFAULT 'approved',
-        created_at TEXT NOT NULL DEFAULT (datetime('now')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-      )`
-    )
-    .run();
+  if (schemaReadyDb === db) return;
+  if (schemaInitPromise) {
+    await schemaInitPromise;
+    return;
+  }
 
-  // Migrate any pre-existing `users` table columns BEFORE creating indexes on them
-  await inspectUsersTable(db);
+  schemaInitPromise = (async () => {
+    await db
+      .prepare(
+        `CREATE TABLE IF NOT EXISTS users (
+          id TEXT PRIMARY KEY,
+          role TEXT NOT NULL DEFAULT 'customer',
+          name TEXT DEFAULT '',
+          email TEXT NOT NULL DEFAULT '',
+          phone TEXT NOT NULL DEFAULT '',
+          password_hash TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'approved',
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        )`
+      )
+      .run();
 
-  for (const idxSql of [
-    'CREATE INDEX IF NOT EXISTS idx_users_role ON users (role)',
-    'CREATE INDEX IF NOT EXISTS idx_users_email ON users (email)',
-    'CREATE INDEX IF NOT EXISTS idx_users_phone ON users (phone)',
-  ]) {
+    await inspectUsersTable(db, true);
+
+    for (const idxSql of [
+      'CREATE INDEX IF NOT EXISTS idx_users_role ON users (role)',
+      'CREATE INDEX IF NOT EXISTS idx_users_email ON users (email)',
+      'CREATE INDEX IF NOT EXISTS idx_users_phone ON users (phone)',
+    ]) {
+      try {
+        await db.prepare(idxSql).run();
+      } catch {
+        // Non-fatal if pre-existing table schema differs
+      }
+    }
+
+    await db
+      .prepare(
+        `CREATE TABLE IF NOT EXISTS payment_requests (
+          id TEXT PRIMARY KEY,
+          client_name TEXT,
+          client_phone TEXT NOT NULL,
+          email TEXT DEFAULT '',
+          plan TEXT NOT NULL,
+          amount REAL NOT NULL DEFAULT 0,
+          days INTEGER NOT NULL DEFAULT 1,
+          method TEXT NOT NULL DEFAULT 'whatsapp',
+          status TEXT NOT NULL DEFAULT 'pending',
+          expiry INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        )`
+      )
+      .run();
+
     try {
-      await db.prepare(idxSql).run();
+      await db
+        .prepare(
+          'CREATE INDEX IF NOT EXISTS idx_payment_requests_created_at ON payment_requests (created_at DESC)'
+        )
+        .run();
     } catch {
       // Non-fatal if pre-existing table schema differs
     }
-  }
 
-  await db
-    .prepare(
-      `CREATE TABLE IF NOT EXISTS payment_requests (
-        id TEXT PRIMARY KEY,
-        client_name TEXT,
-        client_phone TEXT NOT NULL,
-        email TEXT DEFAULT '',
-        plan TEXT NOT NULL,
-        amount REAL NOT NULL DEFAULT 0,
-        days INTEGER NOT NULL DEFAULT 1,
-        method TEXT NOT NULL DEFAULT 'whatsapp',
-        status TEXT NOT NULL DEFAULT 'pending',
-        expiry INTEGER NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL DEFAULT (datetime('now'))
-      )`
-    )
-    .run();
-
-  try {
     await db
       .prepare(
-        'CREATE INDEX IF NOT EXISTS idx_payment_requests_created_at ON payment_requests (created_at DESC)'
+        `CREATE TABLE IF NOT EXISTS movies (
+          id TEXT PRIMARY KEY,
+          category TEXT NOT NULL DEFAULT '',
+          genre TEXT NOT NULL DEFAULT '',
+          data TEXT NOT NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        )`
       )
       .run();
-  } catch {
-    // Non-fatal if pre-existing table schema differs
+
+    await inspectMoviesTable(db, true);
+
+    for (const movieIdxSql of [
+      'CREATE INDEX IF NOT EXISTS idx_movies_category ON movies (category)',
+      'CREATE INDEX IF NOT EXISTS idx_movies_genre ON movies (genre)',
+      'CREATE INDEX IF NOT EXISTS idx_movies_created_at ON movies (created_at DESC)',
+    ]) {
+      try {
+        await db.prepare(movieIdxSql).run();
+      } catch {
+        // Non-fatal if pre-existing table schema differs
+      }
+    }
+
+    await db
+      .prepare(
+        `CREATE TABLE IF NOT EXISTS site_settings (
+          key TEXT PRIMARY KEY,
+          value TEXT NOT NULL,
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        )`
+      )
+      .run();
+
+    schemaReadyDb = db;
+  })();
+
+  try {
+    await schemaInitPromise;
+  } finally {
+    schemaInitPromise = null;
   }
-
-  await db
-    .prepare(
-      `CREATE TABLE IF NOT EXISTS movies (
-        id TEXT PRIMARY KEY,
-        data TEXT NOT NULL,
-        created_at TEXT NOT NULL DEFAULT (datetime('now')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-      )`
-    )
-    .run();
-
-  await db
-    .prepare(
-      `CREATE TABLE IF NOT EXISTS site_settings (
-        key TEXT PRIMARY KEY,
-        value TEXT NOT NULL,
-        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-      )`
-    )
-    .run();
 }
 
-async function inspectUsersTable(db: D1Database): Promise<UsersTableMeta> {
+async function inspectUsersTable(db: D1Database, forceRefresh = false): Promise<UsersTableMeta> {
+  if (cachedUsersMeta && !forceRefresh) return cachedUsersMeta;
   const res = await db.prepare('PRAGMA table_info(users)').all();
   const rows = Array.isArray(res.results) ? res.results : [];
   const columns = new Set<string>();
@@ -549,7 +607,8 @@ async function inspectUsersTable(db: D1Database): Promise<UsersTableMeta> {
       }
     }
   }
-  return { columns };
+  cachedUsersMeta = { columns };
+  return cachedUsersMeta;
 }
 
 interface StoredUserRow {
@@ -578,10 +637,9 @@ function mapUserRow(raw: Record<string, unknown>): StoredUserRow {
 }
 
 async function listUsersByRole(db: D1Database, role?: 'admin' | 'customer'): Promise<StoredUserRow[]> {
-  await inspectUsersTable(db);
   const res = role
-    ? await db.prepare('SELECT * FROM users WHERE LOWER(role) = ?').bind(role).all()
-    : await db.prepare('SELECT * FROM users').all();
+    ? await db.prepare('SELECT * FROM users WHERE LOWER(role) = ? LIMIT 100').bind(role).all()
+    : await db.prepare('SELECT * FROM users LIMIT 200').all();
   const rows = Array.isArray(res.results) ? res.results : [];
   return rows.map((r) => mapUserRow(r));
 }
@@ -652,6 +710,7 @@ async function upsertUserRow(
 }
 
 async function inspectPaymentTable(db: D1Database): Promise<PaymentTableMeta> {
+  if (cachedPaymentMeta) return cachedPaymentMeta;
   const res = await db.prepare('PRAGMA table_info(payment_requests)').all();
   const rows = Array.isArray(res.results) ? res.results : [];
   const columns = new Set<string>();
@@ -664,10 +723,12 @@ async function inspectPaymentTable(db: D1Database): Promise<PaymentTableMeta> {
       idIsIntegerPk = true;
     }
   }
-  return { columns, idIsIntegerPk };
+  cachedPaymentMeta = { columns, idIsIntegerPk };
+  return cachedPaymentMeta;
 }
 
-async function inspectMoviesTable(db: D1Database): Promise<MoviesTableMeta> {
+async function inspectMoviesTable(db: D1Database, forceRefresh = false): Promise<MoviesTableMeta> {
+  if (cachedMoviesMeta && !forceRefresh) return cachedMoviesMeta;
   const res = await db.prepare('PRAGMA table_info(movies)').all();
   const rows = Array.isArray(res.results) ? res.results : [];
   const columns = new Set<string>();
@@ -675,7 +736,21 @@ async function inspectMoviesTable(db: D1Database): Promise<MoviesTableMeta> {
     const colName = String(r.name || '').trim();
     if (colName) columns.add(colName);
   }
-  return { columns, hasDataJsonCol: columns.has('data') };
+  for (const [col, def] of [
+    ['category', "TEXT NOT NULL DEFAULT ''"],
+    ['genre', "TEXT NOT NULL DEFAULT ''"],
+  ] as Array<[string, string]>) {
+    if (!columns.has(col)) {
+      try {
+        await db.prepare(`ALTER TABLE movies ADD COLUMN ${col} ${def}`).run();
+        columns.add(col);
+      } catch {
+        // Ignore if concurrent or unsupported
+      }
+    }
+  }
+  cachedMoviesMeta = { columns, hasDataJsonCol: columns.has('data') };
+  return cachedMoviesMeta;
 }
 
 function inferDaysFromPlan(planName: string): number {
@@ -859,6 +934,10 @@ async function upsertMovieInD1(
   const cleanPoster = sanitizeAssetUrlServer(movie.poster);
   const cleanVideo = sanitizeAssetUrlServer(movie.video);
 
+  const parsedCreatedMs = Number(movie.createdAt);
+  const createdMs = Number.isFinite(parsedCreatedMs) && parsedCreatedMs > 0 ? parsedCreatedMs : Date.now();
+  const createdIso = new Date(Math.min(createdMs, Date.now() + 86400000 * 3650)).toISOString();
+
   const normalizedDoc = {
     id,
     title: String(movie.title || '').trim(),
@@ -876,16 +955,26 @@ async function upsertMovieInD1(
     posterUrl: cleanPoster,
     video: cleanVideo,
     videoUrl: cleanVideo,
-    createdAt: Number(movie.createdAt || Date.now()),
+    createdAt: createdMs,
   };
 
   if (meta.hasDataJsonCol) {
     const cols = ['id', 'data'];
     const vals: unknown[] = [id, JSON.stringify(normalizedDoc)];
     const updateParts = ['data = excluded.data'];
+    if (meta.columns.has('category')) {
+      cols.push('category');
+      vals.push(normalizedDoc.category);
+      updateParts.push('category = excluded.category');
+    }
+    if (meta.columns.has('genre')) {
+      cols.push('genre');
+      vals.push(normalizedDoc.genre);
+      updateParts.push('genre = excluded.genre');
+    }
     if (meta.columns.has('created_at')) {
       cols.push('created_at');
-      vals.push(nowIso);
+      vals.push(createdIso);
     }
     if (meta.columns.has('updated_at')) {
       cols.push('updated_at');
@@ -1122,7 +1211,7 @@ async function seedCatalogIntoD1(
     }
   }
 
-  movies.sort((a, b) => Number(a.createdAt || 0) - Number(b.createdAt || 0));
+  movies.sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
 
   return {
     movies,
@@ -1134,6 +1223,126 @@ async function seedCatalogIntoD1(
     likes,
     comments,
     didSeed,
+  };
+}
+
+function buildCategoriesAndGenresFromSettings(settings: Record<string, unknown> | null) {
+  const genreLine =
+    settings && typeof settings.genreLine === 'string' && settings.genreLine.trim()
+      ? settings.genreLine
+      : SEED_SETTINGS.genreLine;
+  const categoryLine =
+    settings && typeof settings.categoryLine === 'string' && settings.categoryLine.trim()
+      ? settings.categoryLine
+      : SEED_SETTINGS.categoryLine;
+
+  const genres = parseTagsServer(genreLine).map((name, idx) => ({ id: `gen_${idx}`, name }));
+  const categories = parseTagsServer(categoryLine).map((name, idx) => ({ id: `cat_${idx}`, name }));
+  return { categories, genres };
+}
+
+async function fetchPaginatedCatalogFromD1(
+  db: D1Database,
+  env: D1Env,
+  options: { limit: number; offset: number; includeMeta: boolean }
+): Promise<{
+  movies: Record<string, unknown>[];
+  totalMovies: number;
+  hasMore: boolean;
+  nextOffset: number;
+  seasons?: unknown[];
+  episodes?: unknown[];
+  settings?: Record<string, unknown>;
+  banners?: unknown[];
+  liveTvChannels?: unknown[];
+  likes?: Record<string, unknown>;
+  comments?: Record<string, unknown>;
+  categories?: { id: string; name: string }[];
+  genres?: { id: string; name: string }[];
+}> {
+  const limit = Math.max(1, Math.min(50, options.limit));
+  const offset = Math.max(0, options.offset);
+
+  const countRow = await db.prepare('SELECT COUNT(*) AS total FROM movies').first<{ total?: number }>();
+  let totalMovies = Number(countRow?.total || 0);
+
+  if (totalMovies === 0 && offset === 0) {
+    const seedMarker = await readSiteSettingJson<{ seeded?: boolean }>(db, 'catalog_seed_v1');
+    if (!seedMarker?.seeded) {
+      const seeded = await seedCatalogIntoD1(db, env, { forceMissing: false });
+      const sliced = seeded.movies.slice(offset, offset + limit);
+      const { categories, genres } = buildCategoriesAndGenresFromSettings(seeded.settings);
+      return {
+        movies: sliced,
+        totalMovies: seeded.movies.length,
+        hasMore: offset + sliced.length < seeded.movies.length,
+        nextOffset: offset + sliced.length,
+        seasons: seeded.seasons,
+        episodes: seeded.episodes,
+        settings: seeded.settings || { ...SEED_SETTINGS },
+        banners: seeded.banners,
+        liveTvChannels: seeded.liveTvChannels,
+        likes: seeded.likes,
+        comments: seeded.comments,
+        categories,
+        genres,
+      };
+    }
+  }
+
+  const moviesPromise = db
+    .prepare('SELECT * FROM movies ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?')
+    .bind(limit, offset)
+    .all();
+
+  if (!options.includeMeta) {
+    const moviesRes = await moviesPromise;
+    const rows = Array.isArray(moviesRes.results) ? moviesRes.results : [];
+    const movies = rows
+      .map((r) => normalizeMovieRowFromD1(r))
+      .filter((x): x is Record<string, unknown> => Boolean(x));
+    return {
+      movies,
+      totalMovies,
+      hasMore: offset + movies.length < totalMovies,
+      nextOffset: offset + movies.length,
+    };
+  }
+
+  const [moviesRes, seriesDoc, settingsDoc, mediaDoc, socialDoc] = await Promise.all([
+    moviesPromise,
+    readSiteSettingJson<{ seasons?: unknown[]; episodes?: unknown[] }>(db, 'series_v1'),
+    readSiteSettingJson<Record<string, unknown>>(db, 'settings_v1'),
+    readSiteSettingJson<{ banners?: unknown[]; liveTvChannels?: unknown[] }>(db, 'media_v1'),
+    readSiteSettingJson<{ likes?: Record<string, unknown>; comments?: Record<string, unknown> }>(
+      db,
+      'social_v1'
+    ),
+  ]);
+
+  const rows = Array.isArray(moviesRes.results) ? moviesRes.results : [];
+  const movies = rows
+    .map((r) => normalizeMovieRowFromD1(r))
+    .filter((x): x is Record<string, unknown> => Boolean(x));
+
+  const resolvedSettings =
+    settingsDoc && typeof settingsDoc === 'object' ? settingsDoc : { ...SEED_SETTINGS };
+  const { categories, genres } = buildCategoriesAndGenresFromSettings(resolvedSettings);
+
+  return {
+    movies,
+    totalMovies,
+    hasMore: offset + movies.length < totalMovies,
+    nextOffset: offset + movies.length,
+    seasons: Array.isArray(seriesDoc?.seasons) ? seriesDoc!.seasons : [],
+    episodes: Array.isArray(seriesDoc?.episodes) ? seriesDoc!.episodes : [],
+    settings: resolvedSettings,
+    banners: Array.isArray(mediaDoc?.banners) ? mediaDoc!.banners : [],
+    liveTvChannels: Array.isArray(mediaDoc?.liveTvChannels) ? mediaDoc!.liveTvChannels : [],
+    likes: socialDoc?.likes && typeof socialDoc.likes === 'object' ? socialDoc.likes : {},
+    comments: socialDoc?.comments && typeof socialDoc.comments === 'object' ? socialDoc.comments : {},
+    categories,
+    genres,
   };
 }
 
@@ -1329,7 +1538,13 @@ export async function handleD1ApiRequest(request: Request, env: D1Env): Promise<
       return jsonResponse(request, { error: 'Enter Admin Email or Phone Number and Password.' }, 400);
     }
 
-    const adminRows = await listUsersByRole(db, 'admin');
+    // Isolated Admin login query: ONLY checks `users` table (never touches movies/categories/genres/payments)
+    const adminRes = await db
+      .prepare("SELECT * FROM users WHERE LOWER(role) = 'admin' LIMIT 5")
+      .all();
+    const adminRows = (Array.isArray(adminRes.results) ? adminRes.results : []).map((r) =>
+      mapUserRow(r)
+    );
     const adminRow = adminRows[0] || null;
     const allowedAdminEmail = (adminRow?.email || LOCKED_ADMIN_EMAIL).toLowerCase();
     const allowedAdminPhone = adminRow?.phone || (env.ADMIN_PHONE || DEFAULT_ADMIN_PHONE).trim();
@@ -1360,7 +1575,6 @@ export async function handleD1ApiRequest(request: Request, env: D1Env): Promise<
     }
 
     const envPwd = (env.ADMIN_PASSWORD || '').trim();
-    const storedAuth = await readSiteSettingJson<{ hash?: string }>(db, 'admin_auth');
     const effectivePhone =
       providedPhone || adminRow?.phone || (idPhoneKey ? rawIdentifier : DEFAULT_ADMIN_PHONE);
     const effectiveEmail =
@@ -1399,39 +1613,42 @@ export async function handleD1ApiRequest(request: Request, env: D1Env): Promise<
           status: 'approved',
         });
       }
-    } else if (storedAuth?.hash) {
-      const ok = await verifyPasswordPbkdf2(password, storedAuth.hash);
-      if (!ok) {
-        return jsonResponse(request, { error: 'Incorrect Admin Password.' }, 401);
-      }
-      await upsertUserRow(db, {
-        id: adminRow?.id || 'admin_primary',
-        role: 'admin',
-        name: 'Admin',
-        email: effectiveEmail,
-        phone: effectivePhone,
-        passwordHash: storedAuth.hash,
-        status: 'approved',
-      });
     } else {
-      // First-time claim: hash & persist chosen admin password securely in D1 users table
-      if (password.length < 4) {
-        return jsonResponse(request, { error: 'Admin password must be at least 4 characters.' }, 400);
+      const storedAuth = await readSiteSettingJson<{ hash?: string }>(db, 'admin_auth');
+      if (storedAuth?.hash) {
+        const ok = await verifyPasswordPbkdf2(password, storedAuth.hash);
+        if (!ok) {
+          return jsonResponse(request, { error: 'Incorrect Admin Password.' }, 401);
+        }
+        await upsertUserRow(db, {
+          id: adminRow?.id || 'admin_primary',
+          role: 'admin',
+          name: 'Admin',
+          email: effectiveEmail,
+          phone: effectivePhone,
+          passwordHash: storedAuth.hash,
+          status: 'approved',
+        });
+      } else {
+        // First-time claim: hash & persist chosen admin password securely in D1 users table
+        if (password.length < 4) {
+          return jsonResponse(request, { error: 'Admin password must be at least 4 characters.' }, 400);
+        }
+        const hash = await hashPasswordPbkdf2(password);
+        await upsertUserRow(db, {
+          id: 'admin_primary',
+          role: 'admin',
+          name: 'Admin',
+          email: effectiveEmail,
+          phone: effectivePhone,
+          passwordHash: hash,
+          status: 'approved',
+        });
+        await writeSiteSettingJson(db, 'admin_auth', {
+          hash,
+          claimedAt: new Date().toISOString(),
+        });
       }
-      const hash = await hashPasswordPbkdf2(password);
-      await upsertUserRow(db, {
-        id: 'admin_primary',
-        role: 'admin',
-        name: 'Admin',
-        email: effectiveEmail,
-        phone: effectivePhone,
-        passwordHash: hash,
-        status: 'approved',
-      });
-      await writeSiteSettingJson(db, 'admin_auth', {
-        hash,
-        claimedAt: new Date().toISOString(),
-      });
     }
 
     const token = await signAdminToken(env, db, effectiveEmail);
@@ -1661,12 +1878,14 @@ export async function handleD1ApiRequest(request: Request, env: D1Env): Promise<
     }
   }
 
-  // PAYMENT REQUESTS (D1 vjemmadb.payment_requests)
+  // PAYMENT REQUESTS (D1 vjemmadb.payment_requests — bounded with LIMIT & OFFSET)
   if (path === '/api/payment-requests' && request.method === 'GET') {
     try {
       const auth = await verifyAdminToken(request, env, db);
       const qPhone = String(url.searchParams.get('phone') || '').trim();
       const qEmail = String(url.searchParams.get('email') || '').trim().toLowerCase();
+      const reqLimit = Math.max(1, Math.min(100, Number(url.searchParams.get('limit') || 50) || 50));
+      const reqOffset = Math.max(0, Number(url.searchParams.get('offset') || 0) || 0);
 
       if (!auth.ok && !qPhone && !qEmail) {
         return jsonResponse(
@@ -1680,10 +1899,46 @@ export async function handleD1ApiRequest(request: Request, env: D1Env): Promise<
       const orderCol = pMeta.columns.has('created_at') ? 'created_at DESC, rowid DESC' : 'rowid DESC';
       let rawRows: Record<string, unknown>[] = [];
       try {
-        const result = await db.prepare(`SELECT * FROM payment_requests ORDER BY ${orderCol}`).all();
-        rawRows = Array.isArray(result.results) ? result.results : [];
+        if (!auth.ok && (qPhone || qEmail)) {
+          const conditions: string[] = [];
+          const bindings: unknown[] = [];
+          const qPhoneKey = normalizePhoneKey(qPhone);
+          if (qPhone) {
+            if (pMeta.columns.has('client_phone')) {
+              conditions.push('client_phone = ?');
+              bindings.push(qPhone);
+              if (qPhoneKey) {
+                conditions.push('client_phone LIKE ?');
+                bindings.push(`%${qPhoneKey}`);
+              }
+            }
+            if (pMeta.columns.has('phone')) {
+              conditions.push('phone = ?');
+              bindings.push(qPhone);
+            }
+          }
+          if (qEmail && pMeta.columns.has('email')) {
+            conditions.push('LOWER(email) = ?');
+            bindings.push(qEmail);
+          }
+          const whereClause = conditions.length > 0 ? `WHERE (${conditions.join(' OR ')})` : '';
+          const result = await db
+            .prepare(`SELECT * FROM payment_requests ${whereClause} ORDER BY ${orderCol} LIMIT 20`)
+            .bind(...bindings)
+            .all();
+          rawRows = Array.isArray(result.results) ? result.results : [];
+        } else {
+          const result = await db
+            .prepare(`SELECT * FROM payment_requests ORDER BY ${orderCol} LIMIT ? OFFSET ?`)
+            .bind(reqLimit, reqOffset)
+            .all();
+          rawRows = Array.isArray(result.results) ? result.results : [];
+        }
       } catch {
-        const fallbackRes = await db.prepare('SELECT * FROM payment_requests').all();
+        const fallbackRes = await db
+          .prepare('SELECT * FROM payment_requests LIMIT ? OFFSET ?')
+          .bind(reqLimit, reqOffset)
+          .all();
         rawRows = Array.isArray(fallbackRes.results) ? fallbackRes.results : [];
       }
 
@@ -1709,10 +1964,19 @@ export async function handleD1ApiRequest(request: Request, env: D1Env): Promise<
         rows,
       });
     } catch (err) {
+      const overloaded = isD1OverloadError(err);
       return jsonResponse(
         request,
-        { ok: false, error: err instanceof Error ? err.message : 'Failed to query D1 payment_requests.' },
-        500
+        {
+          ok: false,
+          overloaded,
+          error: overloaded
+            ? 'D1 DB Is overloaded. Wait 2 seconds and retry.'
+            : err instanceof Error
+              ? err.message
+              : 'Failed to query D1 payment_requests.',
+        },
+        overloaded ? 503 : 500
       );
     }
   }
@@ -2032,26 +2296,59 @@ export async function handleD1ApiRequest(request: Request, env: D1Env): Promise<
     }
   }
 
-  // PUBLIC CATALOG READ (movies, series, settings, banners, liveTvChannels, likes, comments)
+  // PUBLIC CATALOG READ (PAGINATED LIMIT 8 + OFFSET, SINGLE BATCH GENRES/CATEGORIES)
   if (path === '/api/catalog' && request.method === 'GET') {
     try {
-      const catalog = await seedCatalogIntoD1(db, env, { forceMissing: false });
+      const limitParam = Number(url.searchParams.get('limit') || 8);
+      const offsetParam = Number(url.searchParams.get('offset') || 0);
+      const limit = Number.isFinite(limitParam) && limitParam > 0 ? Math.min(50, Math.floor(limitParam)) : 8;
+      const offset = Number.isFinite(offsetParam) && offsetParam >= 0 ? Math.floor(offsetParam) : 0;
+      const includeMeta = url.searchParams.get('includeMeta') !== '0' && offset === 0;
+
+      const catalog = await fetchPaginatedCatalogFromD1(db, env, {
+        limit,
+        offset,
+        includeMeta,
+      });
+
       return jsonResponse(request, {
         ok: true,
         movies: catalog.movies,
-        seasons: catalog.seasons,
-        episodes: catalog.episodes,
-        settings: catalog.settings || {},
-        banners: catalog.banners,
-        liveTvChannels: catalog.liveTvChannels,
-        likes: catalog.likes,
-        comments: catalog.comments,
+        pagination: {
+          limit,
+          offset,
+          total: catalog.totalMovies,
+          hasMore: catalog.hasMore,
+          nextOffset: catalog.nextOffset,
+        },
+        ...(includeMeta
+          ? {
+              seasons: catalog.seasons,
+              episodes: catalog.episodes,
+              settings: catalog.settings || {},
+              banners: catalog.banners,
+              liveTvChannels: catalog.liveTvChannels,
+              likes: catalog.likes,
+              comments: catalog.comments,
+              categories: catalog.categories,
+              genres: catalog.genres,
+            }
+          : {}),
       });
     } catch (err) {
+      const overloaded = isD1OverloadError(err);
       return jsonResponse(
         request,
-        { ok: false, error: err instanceof Error ? err.message : 'Failed to load catalog from D1.' },
-        500
+        {
+          ok: false,
+          overloaded,
+          error: overloaded
+            ? 'D1 DB Is overloaded. Wait 2 seconds and retry.'
+            : err instanceof Error
+              ? err.message
+              : 'Failed to load catalog from D1.',
+        },
+        overloaded ? 503 : 500
       );
     }
   }
@@ -2157,20 +2454,38 @@ export async function handleD1ApiRequest(request: Request, env: D1Env): Promise<
 
       return jsonResponse(request, { ok: true });
     } catch (err) {
+      const overloaded = isD1OverloadError(err);
       return jsonResponse(
         request,
-        { ok: false, error: err instanceof Error ? err.message : 'Failed to sync changes to D1.' },
-        500
+        {
+          ok: false,
+          overloaded,
+          error: overloaded
+            ? 'D1 DB Is overloaded. Wait 2 seconds and retry.'
+            : err instanceof Error
+              ? err.message
+              : 'Failed to sync changes to D1.',
+        },
+        overloaded ? 503 : 500
       );
     }
   }
 
     return jsonResponse(request, { error: `Unknown API route: ${path}` }, 404);
   } catch (err) {
+    const overloaded = isD1OverloadError(err);
     return jsonResponse(
       request,
-      { ok: false, error: err instanceof Error ? err.message : 'Unexpected server error.' },
-      500
+      {
+        ok: false,
+        overloaded,
+        error: overloaded
+          ? 'D1 DB Is overloaded. Wait 2 seconds and retry.'
+          : err instanceof Error
+            ? err.message
+            : 'Unexpected server error.',
+      },
+      overloaded ? 503 : 500
     );
   }
 }

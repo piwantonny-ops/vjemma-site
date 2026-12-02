@@ -24,7 +24,6 @@ import {
   Copy,
   Check,
 } from 'lucide-react';
-import { checkAdminServerStatus } from '../d1Client';
 import {
   getSocialPlatformItems,
   isVipLabel,
@@ -192,26 +191,15 @@ interface AdminLoginPageProps {
 
 export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({ onSubmit, onReturnSite }) => {
   const [email, setEmail] = useState('');
-  const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [needsFirstSetup, setNeedsFirstSetup] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    checkAdminServerStatus().then((st) => {
-      if (active) setNeedsFirstSetup(!st.configured);
-    });
-    return () => {
-      active = false;
-    };
-  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setSubmitting(true);
     try {
-      await onSubmit(email.trim(), password, phone.trim() || undefined);
+      await onSubmit(email.trim(), password);
     } finally {
       setSubmitting(false);
     }
@@ -232,12 +220,6 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({ onSubmit, onRetu
           </div>
         </div>
 
-        {needsFirstSetup && (
-          <div className="mb-3 rounded-lg border border-[#d4af37]/50 bg-[#1d1330] px-3 py-2 text-xs text-[#f0cf65]">
-            First-time setup: your Admin email, phone, and password will be saved securely in Cloudflare D1.
-          </div>
-        )}
-
         <form onSubmit={handleSubmit} className="space-y-3.5">
           <div>
             <label className="mb-1.5 block text-xs font-bold text-[#f0cf65]">
@@ -253,21 +235,6 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({ onSubmit, onRetu
               className="w-full min-h-[44px] rounded-lg border border-[#6a0dad]/60 bg-[#08070c] px-3 py-2.5 text-sm text-white placeholder-white/40 focus:border-[#d4af37] focus:outline-none"
             />
           </div>
-          {needsFirstSetup && (
-            <div>
-              <label className="mb-1.5 block text-xs font-bold text-[#f0cf65]">
-                Admin Phone Number
-              </label>
-              <input
-                type="tel"
-                autoComplete="tel"
-                value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                placeholder="+256776043203"
-                className="w-full min-h-[44px] rounded-lg border border-[#6a0dad]/60 bg-[#08070c] px-3 py-2.5 text-sm text-white placeholder-white/40 focus:border-[#d4af37] focus:outline-none"
-              />
-            </div>
-          )}
           <div>
             <label className="mb-1.5 block text-xs font-bold text-[#f0cf65]">
               Admin Password

@@ -40,10 +40,21 @@ CREATE INDEX IF NOT EXISTS idx_payment_requests_created_at
 
 CREATE TABLE IF NOT EXISTS movies (
   id TEXT PRIMARY KEY,
+  category TEXT NOT NULL DEFAULT '',
+  genre TEXT NOT NULL DEFAULT '',
   data TEXT NOT NULL,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+CREATE INDEX IF NOT EXISTS idx_movies_category
+  ON movies (category);
+
+CREATE INDEX IF NOT EXISTS idx_movies_genre
+  ON movies (genre);
+
+CREATE INDEX IF NOT EXISTS idx_movies_created_at
+  ON movies (created_at DESC);
 
 CREATE TABLE IF NOT EXISTS site_settings (
   key TEXT PRIMARY KEY,

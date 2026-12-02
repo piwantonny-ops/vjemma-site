@@ -238,8 +238,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [walletAdjAmount, setWalletAdjAmount] = useState('');
   const [walletAdjNote, setWalletAdjNote] = useState('');
 
+  const hasFetchedClientsOnMountRef = useRef(false);
   useEffect(() => {
-    if (!onRefreshPaymentRequests) return;
+    if (hasFetchedClientsOnMountRef.current || !onRefreshPaymentRequests) return;
+    hasFetchedClientsOnMountRef.current = true;
     setIsRefreshingClients(true);
     Promise.resolve(onRefreshPaymentRequests()).finally(() => setIsRefreshingClients(false));
   }, [onRefreshPaymentRequests]);
@@ -500,7 +502,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       return {
         ...prev,
         movies: [
-          ...prev.movies,
           {
             id: 'mov_' + Date.now(),
             title,
@@ -518,6 +519,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             video: videoUrl || '',
             createdAt: Date.now(),
           },
+          ...prev.movies,
         ],
       };
     });
@@ -2464,7 +2466,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <p className="text-xs text-[#b0aab8]">No movies saved yet.</p>
             ) : (
               <div className="space-y-2.5">
-                {[...state.movies].reverse().map((m) => (
+                {state.movies.map((m) => (
                   <div
                     key={m.id}
                     className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#d4af37]/25 bg-[#0a090f] p-2.5"
@@ -3968,7 +3970,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
 
               <div className="mt-3 space-y-2">
-                {[...state.movies].reverse().map((m) => (
+                {state.movies.map((m) => (
                   <div
                     key={`set-mov-${m.id}`}
                     className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#d4af37]/25 bg-[#0a090f] p-2.5"
