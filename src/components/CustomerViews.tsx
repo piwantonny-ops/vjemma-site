@@ -459,6 +459,7 @@ interface MoviesGridProps {
   isLoading?: boolean;
   skeletonCount?: number;
   errorText?: string | null;
+  retryCooldownSeconds?: number;
   onRetry?: () => void;
   state: AppState;
   isSubscribed?: boolean;
@@ -504,6 +505,7 @@ const MoviesGrid: React.FC<MoviesGridProps> = ({
   isLoading = false,
   skeletonCount = 8,
   errorText,
+  retryCooldownSeconds = 0,
   onRetry,
   state,
   isSubscribed = false,
@@ -520,17 +522,19 @@ const MoviesGrid: React.FC<MoviesGridProps> = ({
   }
 
   if (movies.length === 0) {
+    const retryDisabled = retryCooldownSeconds > 0;
     return (
       <div className="mb-6 rounded-xl border border-dashed border-[#6a0dad] bg-[#110e1a] px-4 py-8 text-center text-sm font-medium text-white/80">
         <p>{errorText || emptyText}</p>
         {onRetry && (
           <button
             type="button"
+            disabled={retryDisabled}
             onClick={onRetry}
-            className="mt-3 inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#d4af37] bg-[#6a0dad] px-4 py-1.5 text-xs font-bold text-[#f0cf65]"
+            className="mt-3 inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#d4af37] bg-[#6a0dad] px-4 py-1.5 text-xs font-bold text-[#f0cf65] disabled:cursor-not-allowed disabled:opacity-60"
           >
             <RefreshCw className="h-3.5 w-3.5" />
-            <span>Retry</span>
+            <span>{retryDisabled ? `Wait ${retryCooldownSeconds}s...` : 'Retry'}</span>
           </button>
         )}
       </div>
@@ -691,6 +695,9 @@ interface HomeViewProps {
   hasMoreMovies?: boolean;
   isLoadingMoreMovies?: boolean;
   catalogError?: string | null;
+  isOfflineMode?: boolean;
+  retryCooldownSeconds?: number;
+  onRetry?: () => void;
   onLoadMoreMovies?: () => void;
   onWatchMovie: (id: string) => void;
   onOpenMovieDetails?: (id: string) => void;
@@ -714,6 +721,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
   hasMoreMovies = false,
   isLoadingMoreMovies = false,
   catalogError = null,
+  isOfflineMode = false,
+  retryCooldownSeconds = 0,
+  onRetry,
   onLoadMoreMovies,
   onWatchMovie,
   onOpenMovieDetails,
@@ -864,6 +874,24 @@ export const HomeView: React.FC<HomeViewProps> = ({
     [state.movies]
   );
 
+  // Split in memory from the same single LIMIT 20 fetch (never a second D1 request)
+  const newReleasesMovies = useMemo(() => {
+    const taggedNew = state.movies.filter((m) => {
+      const tags = parseMovieGenres(m.genres, m.genre, m.categories, m.category).map((t) =>
+        t.toLowerCase()
+      );
+      return (
+        tags.includes('new releases') ||
+        tags.includes('new release') ||
+        String(m.year || '').trim() === '2026'
+      );
+    });
+    const source = taggedNew.length > 0 ? taggedNew : state.movies;
+    return [...source]
+      .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
+      .slice(0, 8);
+  }, [state.movies]);
+
   const showSocial = state.settings.showPosterSocialBar !== false;
   const showYear = state.settings.showPosterYear !== false;
   const showActors = state.settings.showPosterActors !== false;
@@ -919,6 +947,28 @@ export const HomeView: React.FC<HomeViewProps> = ({
           ))}
         </div>
 
+        {isOfflineMode && state.movies.length > 0 && (
+          <div
+            role="status"
+            className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#d4af37]/50 bg-[#140e22] px-3.5 py-2.5 text-xs text-[#f0cf65]"
+          >
+            <span className="font-semibold">Showing saved movies - offline mode</span>
+            {(onRetry || onRefresh) && (
+              <button
+                type="button"
+                disabled={retryCooldownSeconds > 0}
+                onClick={onRetry || (() => { onRefresh?.(); })}
+                className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg border border-[#d4af37]/70 bg-[#6a0dad] px-3 py-1 text-[11px] font-bold text-[#f0cf65] disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                <RefreshCw className="h-3 w-3" />
+                <span>
+                  {retryCooldownSeconds > 0 ? `Wait ${retryCooldownSeconds}s...` : 'Retry'}
+                </span>
+              </button>
+            )}
+          </div>
+        )}
+
         <div className="mb-3 flex items-center justify-between border-b border-[#6a0dad]/50 pb-2">
           <h2 className="font-display text-lg font-semibold tracking-tight text-white">
             {selectedHomeTag === 'ALL' ? 'Trending Now' : selectedHomeTag}
@@ -938,7 +988,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
           isLoading={isCatalogLoading}
           skeletonCount={8}
           errorText={catalogError}
-          onRetry={onRefresh ? () => { onRefresh(); } : undefined}
+          retryCooldownSeconds={retryCooldownSeconds}
+          onRetry={onRetry || (onRefresh ? () => { onRefresh(); } : undefined)}
           emptyText={
             selectedHomeTag === 'ALL'
               ? 'No movies available yet. Please check back soon.'
@@ -960,7 +1011,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             {isLoadingMoreMovies ? (
               <div className="flex items-center gap-2 text-xs font-bold text-[#f0cf65]">
                 <RefreshCw className="h-4 w-4 animate-spin" />
-                <span>Loading next 8 movies...</span>
+                <span>Loading more movies...</span>
               </div>
             ) : (
               <button
@@ -972,6 +1023,31 @@ export const HomeView: React.FC<HomeViewProps> = ({
               </button>
             )}
           </div>
+        )}
+
+        {selectedHomeTag === 'ALL' && (isCatalogLoading || newReleasesMovies.length > 0) && (
+          <>
+            <div className="mb-3 flex items-center justify-between border-b border-[#6a0dad]/50 pb-2">
+              <h2 className="font-display text-lg font-semibold tracking-tight text-white">
+                New Releases
+              </h2>
+            </div>
+            <MoviesGrid
+              movies={newReleasesMovies}
+              isLoading={isCatalogLoading}
+              skeletonCount={4}
+              emptyText="No new releases yet."
+              state={state}
+              isSubscribed={isSubscribed}
+              onWatch={onWatchMovie}
+              onOpenDetails={onOpenMovieDetails}
+              onLike={onLikeMovie}
+              onShare={onShareMovie}
+              onOpenComments={onOpenComments}
+              onAdminEdit={onAdminEditMovie}
+              onAdminDelete={onAdminDeleteMovie}
+            />
+          </>
         )}
 
         {homeSeasons.length > 0 && (

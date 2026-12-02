@@ -31,9 +31,23 @@ interface MoviesTableMeta {
   hasDataJsonCol: boolean;
 }
 
+const REQUIRED_MOVIE_INDEXES = [
+  'idx_movies_category',
+  'idx_movies_genre',
+  'idx_movies_created_at',
+] as const;
+
+interface MovieIndexCheckResult {
+  indexesOk: boolean;
+  indexesStatus: 'Indexes OK' | 'Indexes MISSING';
+  present: string[];
+  missing: string[];
+}
+
 let cachedUsersMeta: UsersTableMeta | null = null;
 let cachedPaymentMeta: PaymentTableMeta | null = null;
 let cachedMoviesMeta: MoviesTableMeta | null = null;
+let cachedMovieIndexesStatus: MovieIndexCheckResult | null = null;
 
 function isD1OverloadError(err: unknown): boolean {
   const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
@@ -831,6 +845,86 @@ async function writeSiteSettingJson(db: D1Database, key: string, value: unknown)
     .run();
 }
 
+async function readSiteSettingsBatch(
+  db: D1Database,
+  keys: readonly string[]
+): Promise<Record<string, unknown>> {
+  if (keys.length === 0) return {};
+  const placeholders = keys.map(() => '?').join(', ');
+  const res = await db
+    .prepare(`SELECT key, value FROM site_settings WHERE key IN (${placeholders})`)
+    .bind(...keys)
+    .all();
+  const rows = Array.isArray(res.results) ? res.results : [];
+  const out: Record<string, unknown> = {};
+  for (const r of rows) {
+    const k = String(r.key || '').trim();
+    const rawVal = r.value;
+    if (!k || typeof rawVal !== 'string') continue;
+    try {
+      out[k] = JSON.parse(rawVal);
+    } catch {
+      // Ignore malformed JSON row
+    }
+  }
+  return out;
+}
+
+async function checkAndEnsureMovieIndexes(
+  db: D1Database,
+  forceRefresh = false
+): Promise<MovieIndexCheckResult> {
+  if (cachedMovieIndexesStatus?.indexesOk && !forceRefresh) {
+    return cachedMovieIndexesStatus;
+  }
+
+  const readIndexes = async (): Promise<Set<string>> => {
+    const res = await db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'movies'")
+      .all();
+    const rows = Array.isArray(res.results) ? res.results : [];
+    const set = new Set<string>();
+    for (const r of rows) {
+      const n = String(r.name || '').trim();
+      if (n) set.add(n);
+    }
+    return set;
+  };
+
+  let presentSet = await readIndexes();
+  let missing = REQUIRED_MOVIE_INDEXES.filter((idx) => !presentSet.has(idx));
+
+  if (missing.length > 0) {
+    const createMap: Record<(typeof REQUIRED_MOVIE_INDEXES)[number], string> = {
+      idx_movies_category: 'CREATE INDEX IF NOT EXISTS idx_movies_category ON movies (category)',
+      idx_movies_genre: 'CREATE INDEX IF NOT EXISTS idx_movies_genre ON movies (genre)',
+      idx_movies_created_at:
+        'CREATE INDEX IF NOT EXISTS idx_movies_created_at ON movies (created_at DESC)',
+    };
+    for (const idxName of missing) {
+      try {
+        await db.prepare(createMap[idxName]).run();
+      } catch {
+        // Non-fatal if concurrent or schema mismatch
+      }
+    }
+    presentSet = await readIndexes();
+    missing = REQUIRED_MOVIE_INDEXES.filter((idx) => !presentSet.has(idx));
+  }
+
+  const indexesOk = missing.length === 0;
+  const result: MovieIndexCheckResult = {
+    indexesOk,
+    indexesStatus: indexesOk ? 'Indexes OK' : 'Indexes MISSING',
+    present: Array.from(presentSet),
+    missing,
+  };
+  if (indexesOk) {
+    cachedMovieIndexesStatus = result;
+  }
+  return result;
+}
+
 function sanitizeAssetUrlServer(raw?: unknown): string {
   const val = typeof raw === 'string' ? raw.trim() : '';
   if (!val) return '';
@@ -1250,6 +1344,9 @@ async function fetchPaginatedCatalogFromD1(
   totalMovies: number;
   hasMore: boolean;
   nextOffset: number;
+  indexesOk: boolean;
+  indexesStatus: 'Indexes OK' | 'Indexes MISSING';
+  missingIndexes: string[];
   seasons?: unknown[];
   episodes?: unknown[];
   settings?: Record<string, unknown>;
@@ -1264,12 +1361,15 @@ async function fetchPaginatedCatalogFromD1(
   const offset = Math.max(0, options.offset);
 
   const countRow = await db.prepare('SELECT COUNT(*) AS total FROM movies').first<{ total?: number }>();
-  let totalMovies = Number(countRow?.total || 0);
+  const totalMovies = Number(countRow?.total || 0);
 
   if (totalMovies === 0 && offset === 0) {
     const seedMarker = await readSiteSettingJson<{ seeded?: boolean }>(db, 'catalog_seed_v1');
     if (!seedMarker?.seeded) {
-      const seeded = await seedCatalogIntoD1(db, env, { forceMissing: false });
+      const [seeded, idxCheck] = await Promise.all([
+        seedCatalogIntoD1(db, env, { forceMissing: false }),
+        checkAndEnsureMovieIndexes(db),
+      ]);
       const sliced = seeded.movies.slice(offset, offset + limit);
       const { categories, genres } = buildCategoriesAndGenresFromSettings(seeded.settings);
       return {
@@ -1277,6 +1377,9 @@ async function fetchPaginatedCatalogFromD1(
         totalMovies: seeded.movies.length,
         hasMore: offset + sliced.length < seeded.movies.length,
         nextOffset: offset + sliced.length,
+        indexesOk: idxCheck.indexesOk,
+        indexesStatus: idxCheck.indexesStatus,
+        missingIndexes: idxCheck.missing,
         seasons: seeded.seasons,
         episodes: seeded.episodes,
         settings: seeded.settings || { ...SEED_SETTINGS },
@@ -1296,7 +1399,10 @@ async function fetchPaginatedCatalogFromD1(
     .all();
 
   if (!options.includeMeta) {
-    const moviesRes = await moviesPromise;
+    const [moviesRes, idxCheck] = await Promise.all([
+      moviesPromise,
+      checkAndEnsureMovieIndexes(db),
+    ]);
     const rows = Array.isArray(moviesRes.results) ? moviesRes.results : [];
     const movies = rows
       .map((r) => normalizeMovieRowFromD1(r))
@@ -1306,19 +1412,29 @@ async function fetchPaginatedCatalogFromD1(
       totalMovies,
       hasMore: offset + movies.length < totalMovies,
       nextOffset: offset + movies.length,
+      indexesOk: idxCheck.indexesOk,
+      indexesStatus: idxCheck.indexesStatus,
+      missingIndexes: idxCheck.missing,
     };
   }
 
-  const [moviesRes, seriesDoc, settingsDoc, mediaDoc, socialDoc] = await Promise.all([
+  // Single batch query for all site_settings docs instead of 4 separate D1 round-trips
+  const [moviesRes, settingsBatch, idxCheck] = await Promise.all([
     moviesPromise,
-    readSiteSettingJson<{ seasons?: unknown[]; episodes?: unknown[] }>(db, 'series_v1'),
-    readSiteSettingJson<Record<string, unknown>>(db, 'settings_v1'),
-    readSiteSettingJson<{ banners?: unknown[]; liveTvChannels?: unknown[] }>(db, 'media_v1'),
-    readSiteSettingJson<{ likes?: Record<string, unknown>; comments?: Record<string, unknown> }>(
-      db,
-      'social_v1'
-    ),
+    readSiteSettingsBatch(db, ['series_v1', 'settings_v1', 'media_v1', 'social_v1']),
+    checkAndEnsureMovieIndexes(db),
   ]);
+
+  const seriesDoc = settingsBatch.series_v1 as
+    | { seasons?: unknown[]; episodes?: unknown[] }
+    | undefined;
+  const settingsDoc = settingsBatch.settings_v1 as Record<string, unknown> | undefined;
+  const mediaDoc = settingsBatch.media_v1 as
+    | { banners?: unknown[]; liveTvChannels?: unknown[] }
+    | undefined;
+  const socialDoc = settingsBatch.social_v1 as
+    | { likes?: Record<string, unknown>; comments?: Record<string, unknown> }
+    | undefined;
 
   const rows = Array.isArray(moviesRes.results) ? moviesRes.results : [];
   const movies = rows
@@ -1334,6 +1450,9 @@ async function fetchPaginatedCatalogFromD1(
     totalMovies,
     hasMore: offset + movies.length < totalMovies,
     nextOffset: offset + movies.length,
+    indexesOk: idxCheck.indexesOk,
+    indexesStatus: idxCheck.indexesStatus,
+    missingIndexes: idxCheck.missing,
     seasons: Array.isArray(seriesDoc?.seasons) ? seriesDoc!.seasons : [],
     episodes: Array.isArray(seriesDoc?.episodes) ? seriesDoc!.episodes : [],
     settings: resolvedSettings,
@@ -1472,9 +1591,11 @@ export async function handleD1ApiRequest(request: Request, env: D1Env): Promise<
     if (path === '/api/health') {
       let d1Ready = false;
       let d1Error: string | null = null;
+      let indexStatus: MovieIndexCheckResult | null = null;
       if (db) {
         try {
           await ensureD1Tables(db);
+          indexStatus = await checkAndEnsureMovieIndexes(db, true);
           d1Ready = true;
         } catch (err) {
           d1Ready = false;
@@ -1486,6 +1607,9 @@ export async function handleD1ApiRequest(request: Request, env: D1Env): Promise<
         database: 'cloudflare-d1',
         binding: bindingName || null,
         d1Ready,
+        indexesOk: indexStatus ? indexStatus.indexesOk : false,
+        indexesStatus: indexStatus ? indexStatus.indexesStatus : 'Indexes MISSING',
+        missingIndexes: indexStatus ? indexStatus.missing : [...REQUIRED_MOVIE_INDEXES],
         ...(d1Error ? { d1Error } : {}),
       });
     }
@@ -2296,12 +2420,12 @@ export async function handleD1ApiRequest(request: Request, env: D1Env): Promise<
     }
   }
 
-  // PUBLIC CATALOG READ (PAGINATED LIMIT 8 + OFFSET, SINGLE BATCH GENRES/CATEGORIES)
+  // PUBLIC CATALOG READ (SINGLE HOMEPAGE FETCH LIMIT 20 + OFFSET, BATCHED SETTINGS & INDEX CHECK)
   if (path === '/api/catalog' && request.method === 'GET') {
     try {
-      const limitParam = Number(url.searchParams.get('limit') || 8);
+      const limitParam = Number(url.searchParams.get('limit') || 20);
       const offsetParam = Number(url.searchParams.get('offset') || 0);
-      const limit = Number.isFinite(limitParam) && limitParam > 0 ? Math.min(50, Math.floor(limitParam)) : 8;
+      const limit = Number.isFinite(limitParam) && limitParam > 0 ? Math.min(50, Math.floor(limitParam)) : 20;
       const offset = Number.isFinite(offsetParam) && offsetParam >= 0 ? Math.floor(offsetParam) : 0;
       const includeMeta = url.searchParams.get('includeMeta') !== '0' && offset === 0;
 
@@ -2314,6 +2438,9 @@ export async function handleD1ApiRequest(request: Request, env: D1Env): Promise<
       return jsonResponse(request, {
         ok: true,
         movies: catalog.movies,
+        indexesOk: catalog.indexesOk,
+        indexesStatus: catalog.indexesStatus,
+        missingIndexes: catalog.missingIndexes,
         pagination: {
           limit,
           offset,

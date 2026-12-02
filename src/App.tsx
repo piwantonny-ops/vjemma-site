@@ -32,6 +32,7 @@ import {
   insertPaymentRequestToD1,
   loginAdminToD1,
   loginCustomerToD1,
+  readCachedCatalogPatch,
   setAdminBearerToken,
   setCustomerBearerToken,
   syncStateChangesToD1,
@@ -76,6 +77,8 @@ export default function App() {
   const [nextMoviesOffset, setNextMoviesOffset] = useState(0);
   const [isLoadingMoreMovies, setIsLoadingMoreMovies] = useState(false);
   const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [isOfflineMode, setIsOfflineMode] = useState(false);
+  const [retryCooldownSeconds, setRetryCooldownSeconds] = useState(0);
   const [paymentRequestsError, setPaymentRequestsError] = useState<string | null>(null);
   const latestStateRef = useRef<AppState>(state);
   latestStateRef.current = state;
@@ -87,47 +90,67 @@ export default function App() {
     openMediaDB();
   }, []);
 
-  const refreshFromD1 = useCallback(async (options?: { bypassCache?: boolean; limit?: number }) => {
-    if (isFetchingCatalogRef.current && !options?.bypassCache) return false;
-    isFetchingCatalogRef.current = true;
-    try {
-      const res = await fetchD1PublicState(latestStateRef.current, {
-        bypassCache: Boolean(options?.bypassCache),
-        limit: options?.limit ?? 8,
-        offset: 0,
-      });
-      if (!res.ok || !res.patch) {
-        setCatalogError(
-          res.overloaded
-            ? 'Database is busy right now. Please tap Retry.'
-            : res.error || null
-        );
-        return false;
+  useEffect(() => {
+    if (retryCooldownSeconds <= 0) return;
+    const timer = window.setTimeout(() => {
+      setRetryCooldownSeconds((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [retryCooldownSeconds]);
+
+  const refreshFromD1 = useCallback(
+    async (options?: {
+      bypassCache?: boolean;
+      preferCacheFirst?: boolean;
+      isHomepage?: boolean;
+      limit?: number;
+    }) => {
+      if (isFetchingCatalogRef.current && !options?.bypassCache) return false;
+      isFetchingCatalogRef.current = true;
+      try {
+        const res = await fetchD1PublicState(latestStateRef.current, {
+          bypassCache: Boolean(options?.bypassCache),
+          preferCacheFirst: Boolean(options?.preferCacheFirst),
+          isHomepage: Boolean(options?.isHomepage),
+          limit: options?.limit ?? 20,
+          offset: 0,
+        });
+        if (!res.ok || !res.patch) {
+          setIsOfflineMode(false);
+          setCatalogError(
+            res.overloaded
+              ? 'Database is busy right now. Please tap Retry.'
+              : res.error || null
+          );
+          return false;
+        }
+        setCatalogError(null);
+        setIsOfflineMode(Boolean(res.offlineMode));
+        setHasMoreMovies(res.pagination.hasMore);
+        setNextMoviesOffset(res.pagination.nextOffset);
+        setState((prev) => {
+          const next: AppState = {
+            ...prev,
+            ...res.patch,
+            isAdminLoggedIn: prev.isAdminLoggedIn,
+            currentUser: prev.currentUser,
+            users: prev.users,
+            wallet: prev.wallet,
+            walletTransactions: prev.walletTransactions,
+            adminEmail: prev.adminEmail,
+            adminPassword: prev.adminPassword,
+          };
+          latestStateRef.current = next;
+          saveState(next);
+          return next;
+        });
+        return true;
+      } finally {
+        isFetchingCatalogRef.current = false;
       }
-      setCatalogError(null);
-      setHasMoreMovies(res.pagination.hasMore);
-      setNextMoviesOffset(res.pagination.nextOffset);
-      setState((prev) => {
-        const next: AppState = {
-          ...prev,
-          ...res.patch,
-          isAdminLoggedIn: prev.isAdminLoggedIn,
-          currentUser: prev.currentUser,
-          users: prev.users,
-          wallet: prev.wallet,
-          walletTransactions: prev.walletTransactions,
-          adminEmail: prev.adminEmail,
-          adminPassword: prev.adminPassword,
-        };
-        latestStateRef.current = next;
-        saveState(next);
-        return next;
-      });
-      return true;
-    } finally {
-      isFetchingCatalogRef.current = false;
-    }
-  }, []);
+    },
+    []
+  );
 
   const handleLoadMoreMovies = useCallback(async () => {
     if (isLoadingMoreRef.current || !hasMoreMovies) return;
@@ -137,7 +160,7 @@ export default function App() {
       const res = await fetchMoreMoviesFromD1(
         latestStateRef.current.movies,
         nextMoviesOffset,
-        8
+        20
       );
       if (res.ok) {
         setHasMoreMovies(res.pagination.hasMore);
@@ -259,12 +282,19 @@ export default function App() {
     initialMountFetchedRef.current = true;
 
     setIsCatalogLoading(true);
-    const initialTasks: Promise<unknown>[] = [refreshFromD1({ limit: 8 })];
-    const curUser = latestStateRef.current.currentUser;
-    if (curUser && curUser.role !== 'admin') {
-      initialTasks.push(refreshPaymentRequests());
-    }
-    Promise.all(initialTasks).finally(() => setIsCatalogLoading(false));
+    let paymentTimer: number | undefined;
+    refreshFromD1({ limit: 20, isHomepage: true }).finally(() => {
+      setIsCatalogLoading(false);
+      const curUser = latestStateRef.current.currentUser;
+      if (curUser && curUser.role !== 'admin') {
+        paymentTimer = window.setTimeout(() => {
+          refreshPaymentRequests();
+        }, 500);
+      }
+    });
+    return () => {
+      if (paymentTimer) window.clearTimeout(paymentTimer);
+    };
   }, [isAdminRoute, refreshFromD1, refreshPaymentRequests]);
 
   useEffect(() => {
@@ -283,11 +313,52 @@ export default function App() {
     setToastMessage(msg);
   }, []);
 
+  const handleRetryCatalog = useCallback(async () => {
+    if (retryCooldownSeconds > 0) return;
+    setRetryCooldownSeconds(30);
+
+    // Retry uses cached data first before hitting D1
+    const cached = readCachedCatalogPatch(latestStateRef.current);
+    if (cached) {
+      setCatalogError(null);
+      setIsOfflineMode(!cached.isFresh);
+      setHasMoreMovies(cached.pagination.hasMore);
+      setNextMoviesOffset(cached.pagination.nextOffset);
+      setState((prev) => {
+        const next: AppState = {
+          ...prev,
+          ...cached.patch,
+          isAdminLoggedIn: prev.isAdminLoggedIn,
+          currentUser: prev.currentUser,
+          users: prev.users,
+          wallet: prev.wallet,
+          walletTransactions: prev.walletTransactions,
+          adminEmail: prev.adminEmail,
+          adminPassword: prev.adminPassword,
+        };
+        latestStateRef.current = next;
+        saveState(next);
+        return next;
+      });
+      if (cached.isFresh) {
+        showToast('Loaded saved movies from cache.');
+        return;
+      }
+    }
+
+    setIsCatalogLoading(true);
+    try {
+      await refreshFromD1({ bypassCache: true, preferCacheFirst: true, limit: 20 });
+    } finally {
+      setIsCatalogLoading(false);
+    }
+  }, [retryCooldownSeconds, refreshFromD1, showToast]);
+
   const handleManualRefresh = useCallback(async () => {
     await clearOldCachesAndCheckUpdates();
     setIsCatalogLoading(true);
     try {
-      const tasks: Promise<unknown>[] = [refreshFromD1({ bypassCache: true, limit: 8 })];
+      const tasks: Promise<unknown>[] = [refreshFromD1({ bypassCache: true, limit: 20 })];
       if (latestStateRef.current.isAdminLoggedIn || latestStateRef.current.currentUser) {
         tasks.push(refreshPaymentRequests());
       }
@@ -480,7 +551,7 @@ export default function App() {
     // 2. Load dashboard catalog (with LIMIT) AFTER login succeeds
     if (latestStateRef.current.movies.length === 0) {
       initialMountFetchedRef.current = true;
-      refreshFromD1({ limit: 8 });
+      refreshFromD1({ limit: 20 });
     }
   };
 
@@ -1124,6 +1195,9 @@ export default function App() {
                 hasMoreMovies={hasMoreMovies}
                 isLoadingMoreMovies={isLoadingMoreMovies}
                 catalogError={catalogError}
+                isOfflineMode={isOfflineMode}
+                retryCooldownSeconds={retryCooldownSeconds}
+                onRetry={handleRetryCatalog}
                 onLoadMoreMovies={handleLoadMoreMovies}
                 onWatchMovie={handleRequestWatchMovie}
                 onOpenMovieDetails={(id) => {

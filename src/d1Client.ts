@@ -105,9 +105,15 @@ interface CatalogCachePayload {
   liveTvChannels: LiveTvChannel[];
   likes: Record<string, LikeRecord>;
   comments: Record<string, CommentItem[]>;
+  indexesOk?: boolean;
 }
 
 let inMemoryCatalogCache: CatalogCachePayload | null = null;
+let homepageFetchCount = 0;
+
+export function getHomepageFetchCount(): number {
+  return homepageFetchCount;
+}
 
 function waitMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -133,22 +139,15 @@ export function invalidateCatalogCache(): void {
   }
 }
 
-function readRawCatalogCache(): CatalogCachePayload | null {
-  const now = Date.now();
-  if (inMemoryCatalogCache && now - inMemoryCatalogCache.cachedAt < CATALOG_CACHE_TTL_MS) {
+function readStaleCatalogCache(): CatalogCachePayload | null {
+  if (inMemoryCatalogCache && Array.isArray(inMemoryCatalogCache.movies) && inMemoryCatalogCache.movies.length > 0) {
     return inMemoryCatalogCache;
   }
   try {
     const raw = localStorage.getItem(CATALOG_CACHE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as CatalogCachePayload;
-    if (
-      !parsed ||
-      typeof parsed.cachedAt !== 'number' ||
-      now - parsed.cachedAt >= CATALOG_CACHE_TTL_MS ||
-      !Array.isArray(parsed.movies)
-    ) {
-      localStorage.removeItem(CATALOG_CACHE_KEY);
+    if (!parsed || typeof parsed.cachedAt !== 'number' || !Array.isArray(parsed.movies) || parsed.movies.length === 0) {
       return null;
     }
     inMemoryCatalogCache = parsed;
@@ -158,13 +157,45 @@ function readRawCatalogCache(): CatalogCachePayload | null {
   }
 }
 
+function readFreshCatalogCache(): CatalogCachePayload | null {
+  const now = Date.now();
+  const cached = readStaleCatalogCache();
+  if (!cached) return null;
+  // Never delete localStorage on TTL expiry; keep stale copy for offline/429 fallback
+  if (now - cached.cachedAt >= CATALOG_CACHE_TTL_MS) {
+    return null;
+  }
+  return cached;
+}
+
 function writeRawCatalogCache(payload: CatalogCachePayload): void {
+  // Never overwrite a populated offline fallback cache with an empty movie list
+  if (!Array.isArray(payload.movies) || payload.movies.length === 0) {
+    const existing = readStaleCatalogCache();
+    if (existing && existing.movies.length > 0) {
+      return;
+    }
+  }
   inMemoryCatalogCache = payload;
   try {
     localStorage.setItem(CATALOG_CACHE_KEY, JSON.stringify(payload));
   } catch {
     // Ignore quota errors; in-memory cache still works
   }
+}
+
+export function readCachedCatalogPatch(currentState: AppState): {
+  patch: Partial<AppState>;
+  pagination: CatalogPaginationInfo;
+  isFresh: boolean;
+} | null {
+  const cached = readStaleCatalogCache();
+  if (!cached) return null;
+  return {
+    patch: hydrateCatalogPatch(currentState, cached),
+    pagination: cached.pagination,
+    isFresh: Date.now() - cached.cachedAt < CATALOG_CACHE_TTL_MS,
+  };
 }
 
 export async function loginAdminToD1(
@@ -369,6 +400,9 @@ interface CatalogApiResponse {
   ok?: boolean;
   overloaded?: boolean;
   error?: string;
+  indexesOk?: boolean;
+  indexesStatus?: string;
+  missingIndexes?: string[];
   movies?: Movie[];
   pagination?: {
     limit?: number;
@@ -516,28 +550,50 @@ async function fetchCatalogWithSingleRetry(
 
 export async function fetchD1PublicState(
   currentState: AppState,
-  options: { bypassCache?: boolean; limit?: number; offset?: number } = {}
+  options: {
+    bypassCache?: boolean;
+    preferCacheFirst?: boolean;
+    isHomepage?: boolean;
+    limit?: number;
+    offset?: number;
+  } = {}
 ): Promise<{
   ok: boolean;
   patch?: Partial<AppState>;
   pagination: CatalogPaginationInfo;
   fromCache: boolean;
+  offlineMode?: boolean;
   overloaded?: boolean;
+  indexesOk?: boolean;
   error?: string;
 }> {
-  const limit = Math.max(1, Math.min(50, options.limit ?? 8));
+  const limit = Math.max(1, Math.min(50, options.limit ?? 20));
   const offset = Math.max(0, options.offset ?? 0);
 
-  if (!options.bypassCache && offset === 0) {
-    const cached = readRawCatalogCache();
+  if ((!options.bypassCache || options.preferCacheFirst) && offset === 0) {
+    const cached = readFreshCatalogCache();
     if (cached) {
+      if (options.isHomepage) {
+        homepageFetchCount += 1;
+        console.log('Homepage fetch count:', homepageFetchCount);
+      }
+      if (typeof cached.indexesOk === 'boolean') {
+        console.log(cached.indexesOk ? 'Indexes OK' : 'Indexes MISSING');
+      }
       return {
         ok: true,
         patch: hydrateCatalogPatch(currentState, cached),
         pagination: cached.pagination,
         fromCache: true,
+        offlineMode: false,
+        indexesOk: cached.indexesOk,
       };
     }
+  }
+
+  if (options.isHomepage) {
+    homepageFetchCount += 1;
+    console.log('Homepage fetch count:', homepageFetchCount);
   }
 
   const params = new URLSearchParams({
@@ -551,16 +607,38 @@ export async function fetchD1PublicState(
   );
 
   if (!result.ok || !result.data) {
+    const stale = offset === 0 ? readStaleCatalogCache() : null;
+    if (stale && stale.movies.length > 0) {
+      console.log(stale.indexesOk ? 'Indexes OK' : 'Indexes MISSING');
+      return {
+        ok: true,
+        patch: hydrateCatalogPatch(currentState, stale),
+        pagination: stale.pagination,
+        fromCache: true,
+        offlineMode: true,
+        overloaded: result.overloaded,
+        indexesOk: stale.indexesOk,
+        error: result.error,
+      };
+    }
+    console.log('Indexes MISSING');
     return {
       ok: false,
       pagination: { total: currentState.movies.length, hasMore: false, nextOffset: currentState.movies.length },
       fromCache: false,
+      offlineMode: false,
       overloaded: result.overloaded,
       error: result.error,
     };
   }
 
   const data = result.data;
+  const hasIndexMeta = typeof data.indexesOk === 'boolean';
+  const indexesOk = hasIndexMeta ? Boolean(data.indexesOk) : false;
+  if (offset === 0) {
+    console.log(indexesOk ? 'Indexes OK' : 'Indexes MISSING');
+  }
+
   const movies = Array.isArray(data.movies) ? data.movies.map(sanitizeMovieForCloud) : [];
   const total = Number(data.pagination?.total ?? movies.length);
   const nextOffset = Number(data.pagination?.nextOffset ?? offset + movies.length);
@@ -589,6 +667,7 @@ export async function fetchD1PublicState(
     liveTvChannels: (patch.liveTvChannels as LiveTvChannel[]) || [],
     likes: (patch.likes as Record<string, LikeRecord>) || {},
     comments: (patch.comments as Record<string, CommentItem[]>) || {},
+    indexesOk: hasIndexMeta ? indexesOk : undefined,
   });
 
   return {
@@ -596,13 +675,15 @@ export async function fetchD1PublicState(
     patch,
     pagination,
     fromCache: false,
+    offlineMode: false,
+    indexesOk: hasIndexMeta ? indexesOk : undefined,
   };
 }
 
 export async function fetchMoreMoviesFromD1(
   currentMovies: Movie[],
   offset: number,
-  limit = 8
+  limit = 20
 ): Promise<{
   ok: boolean;
   movies: Movie[];
@@ -646,7 +727,7 @@ export async function fetchMoreMoviesFromD1(
   const hasMore = Boolean(result.data.pagination?.hasMore ?? (incoming.length > 0 && nextOffset < total));
   const pagination: CatalogPaginationInfo = { total, hasMore, nextOffset };
 
-  const existingCache = readRawCatalogCache();
+  const existingCache = readStaleCatalogCache();
   if (existingCache) {
     writeRawCatalogCache({
       ...existingCache,
