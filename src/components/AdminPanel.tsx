@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Film } from 'lucide-react';
-import { updateAdminPasswordInD1 } from '../d1Client';
+import { updateAdminPassword } from '../apiClient';
 import { uploadFileToR2 } from '../r2Upload';
 import {
   DEFAULT_CATEGORY_LINE,
@@ -418,9 +418,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setMovieUploadReady(true);
 
       if (movieTitle.trim()) {
-        setUploadStatus('R2 Upload Complete! Saving to Cloudflare D1...');
-        await commitMovieToStateAndD1(nextPosterUrl, nextVideoUrl);
-        onNotify('Uploaded to R2 & saved to Cloudflare D1 automatically!');
+        setUploadStatus('R2 Upload Complete! Saving movie...');
+        await commitMovieToState(nextPosterUrl, nextVideoUrl);
+        onNotify('Uploaded to R2 & saved automatically!');
       } else {
         setUploadStatus('R2 Upload Complete! Enter Title & tap SAVE MOVIE.');
         onNotify('R2 Upload Complete! Public URL saved automatically — enter Title & click SAVE MOVIE.');
@@ -463,7 +463,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     if (settingsVideoFileRef.current) settingsVideoFileRef.current.value = '';
   };
 
-  const commitMovieToStateAndD1 = async (posterUrl: string, videoUrl: string) => {
+  const commitMovieToState = async (posterUrl: string, videoUrl: string) => {
     const title = movieTitle.trim();
     const cleanGenresList = parseMovieGenres(movieGenre);
     const cleanGenre = cleanGenresList.join(', ');
@@ -596,8 +596,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setUploadInProgress(false);
     }
 
-    await commitMovieToStateAndD1(nextPosterRef, nextVideoRef);
-    onNotify('Movie & poster saved to Cloudflare D1 live!');
+    await commitMovieToState(nextPosterRef, nextVideoRef);
+    onNotify('Movie & poster saved live!');
   };
 
   const startEditMovie = async (id: string, stayOnCurrentTab = false) => {
@@ -1259,15 +1259,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       return;
     }
 
-    const res = await updateAdminPasswordInD1(cpNew);
+    const res = await updateAdminPassword(cpNew);
     if (!res.ok) {
-      onNotify(res.error || 'Could not update Admin password in D1.');
+      onNotify(res.error || 'Could not update Admin password.');
       return;
     }
 
     setCpNew('');
     setCpConfirm('');
-    onNotify('Admin password updated securely in Cloudflare D1!');
+    onNotify('Admin password updated securely!');
   };
 
   /* --- CLIENTS / USERS & WALLET HANDLERS --- */
@@ -1302,7 +1302,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const days = Math.max(1, Number(target.pendingDays || fallbackDays || 1));
 
     if (!onApprovePaymentRequest) {
-      onNotify('D1 payment_requests handler unavailable.');
+      onNotify('Payment requests handler unavailable.');
       return;
     }
 
@@ -1312,7 +1312,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       if (res.ok) {
         onNotify(`Approved ${target.phone} (${chosenPlan} · ${days} ${days === 1 ? 'Day' : 'Days'}).`);
       } else {
-        onNotify(`D1 error: ${res.error || 'Could not approve client.'}`);
+        onNotify(`Error: ${res.error || 'Could not approve client.'}`);
       }
     } finally {
       setBusyClientId(null);
@@ -1325,7 +1325,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     if (!target) return;
 
     if (!onBlockPaymentRequest) {
-      onNotify('D1 payment_requests handler unavailable.');
+      onNotify('Payment requests handler unavailable.');
       return;
     }
 
@@ -1335,7 +1335,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       if (res.ok) {
         onNotify(`Blocked ${target.phone}.`);
       } else {
-        onNotify(`D1 error: ${res.error || 'Could not block client.'}`);
+        onNotify(`Error: ${res.error || 'Could not block client.'}`);
       }
     } finally {
       setBusyClientId(null);
@@ -1348,7 +1348,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     if (!target) return;
 
     if (!onDeletePaymentRequest) {
-      onNotify('D1 payment_requests handler unavailable.');
+      onNotify('Payment requests handler unavailable.');
       return;
     }
 
@@ -1358,7 +1358,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       if (res.ok) {
         onNotify(`Deleted payment request ${target.phone}.`);
       } else {
-        onNotify(`D1 error: ${res.error || 'Could not delete row.'}`);
+        onNotify(`Error: ${res.error || 'Could not delete row.'}`);
       }
     } finally {
       setBusyClientId(null);
@@ -1378,7 +1378,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const validDays = Math.max(1, Number(days || 1));
 
     if (!onAddManualPaymentRequest) {
-      onNotify('D1 payment_requests handler unavailable.');
+      onNotify('Payment requests handler unavailable.');
       return;
     }
 
@@ -1397,10 +1397,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         setNewClientPhone('');
         setNewClientEmail('');
         onNotify(
-          `Manual payment for ${name || phone} saved to D1 payment_requests (${newClientPlan} · ${validDays} ${validDays === 1 ? 'Day' : 'Days'}).`
+          `Manual payment for ${name || phone} saved (${newClientPlan} · ${validDays} ${validDays === 1 ? 'Day' : 'Days'}).`
         );
       } else {
-        onNotify(`D1 error: ${res.error || 'Could not add manual payment.'}`);
+        onNotify(`Error: ${res.error || 'Could not add manual payment.'}`);
       }
     } finally {
       setIsAddingManualClient(false);
@@ -1830,7 +1830,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               onClick={addManualClient}
               className="mt-3 min-h-[44px] rounded-lg bg-gradient-to-br from-[#d4af37] to-[#b58d1e] px-4 py-2 text-xs font-extrabold text-black disabled:opacity-60"
             >
-              {isAddingManualClient ? 'Saving to D1...' : 'Add Manual Payment'}
+              {isAddingManualClient ? 'Saving...' : 'Add Manual Payment'}
             </button>
           </div>
 
@@ -1841,7 +1841,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   Clients / Payment Requests ({state.users.length})
                 </h3>
                 <p className="text-[11px] text-[#b0aab8]">
-                  Loaded live from Cloudflare D1 (<span className="font-bold text-white">vjemmadb · payment_requests</span>, newest first)
+                  Loaded live from server (<span className="font-bold text-white">payment_requests</span>, newest first)
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -1857,7 +1857,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     }}
                     className="min-h-[38px] rounded-lg border border-[#d4af37] bg-[#6a0dad] px-3 py-1.5 text-xs font-bold text-[#f0cf65] disabled:opacity-60"
                   >
-                    {isRefreshingClients ? 'Loading D1...' : 'Refresh D1'}
+                    {isRefreshingClients ? 'Loading...' : 'Refresh'}
                   </button>
                 )}
                 <input
@@ -1872,7 +1872,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
             {paymentRequestsError && (
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-500/70 bg-rose-950/60 p-3 text-xs font-semibold text-rose-200">
-                <span>D1 payment_requests error: {paymentRequestsError}</span>
+                <span>Payment requests error: {paymentRequestsError}</span>
                 {onRefreshPaymentRequests && (
                   <button
                     type="button"
@@ -1884,7 +1884,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     }}
                     className="rounded border border-rose-300/60 bg-rose-900/80 px-2.5 py-1 text-[11px] font-bold text-white"
                   >
-                    Retry D1
+                    Retry
                   </button>
                 )}
               </div>

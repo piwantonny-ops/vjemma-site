@@ -1,3 +1,4 @@
+import { R2_UPLOAD_WORKER_URL } from './r2Upload';
 import {
   DEFAULT_CATEGORIES_LIST,
   DEFAULT_CATEGORY_LINE,
@@ -86,7 +87,7 @@ export async function checkAdminServerStatus(): Promise<{
 
 const CATALOG_CACHE_KEY = 'vj_emma_catalog_cache_v1';
 const CATALOG_CACHE_TTL_MS = 5 * 60 * 1000;
-const D1_RETRY_DELAY_MS = 2000;
+const RETRY_DELAY_MS = 2000;
 
 export interface CatalogPaginationInfo {
   total: number;
@@ -97,6 +98,7 @@ export interface CatalogPaginationInfo {
 interface CatalogCachePayload {
   cachedAt: number;
   movies: Movie[];
+  allMovies?: Movie[];
   pagination: CatalogPaginationInfo;
   seasons: Season[];
   episodes: Episode[];
@@ -105,7 +107,6 @@ interface CatalogCachePayload {
   liveTvChannels: LiveTvChannel[];
   likes: Record<string, LikeRecord>;
   comments: Record<string, CommentItem[]>;
-  indexesOk?: boolean;
 }
 
 let inMemoryCatalogCache: CatalogCachePayload | null = null;
@@ -119,13 +120,12 @@ function waitMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function isOverloadedResponse(status: number, body?: { overloaded?: boolean; error?: string } | null): boolean {
+function isBusyResponse(status: number, body?: { error?: string } | null): boolean {
   if (status === 429 || status === 503) return true;
-  if (body?.overloaded) return true;
   const errText = (body?.error || '').toLowerCase();
   return (
     errText.includes('overloaded') ||
-    errText.includes('too many resources') ||
+    errText.includes('too many') ||
     errText.includes('rate limit')
   );
 }
@@ -140,14 +140,23 @@ export function invalidateCatalogCache(): void {
 }
 
 function readStaleCatalogCache(): CatalogCachePayload | null {
-  if (inMemoryCatalogCache && Array.isArray(inMemoryCatalogCache.movies) && inMemoryCatalogCache.movies.length > 0) {
+  if (
+    inMemoryCatalogCache &&
+    Array.isArray(inMemoryCatalogCache.movies) &&
+    inMemoryCatalogCache.movies.length > 0
+  ) {
     return inMemoryCatalogCache;
   }
   try {
     const raw = localStorage.getItem(CATALOG_CACHE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as CatalogCachePayload;
-    if (!parsed || typeof parsed.cachedAt !== 'number' || !Array.isArray(parsed.movies) || parsed.movies.length === 0) {
+    if (
+      !parsed ||
+      typeof parsed.cachedAt !== 'number' ||
+      !Array.isArray(parsed.movies) ||
+      parsed.movies.length === 0
+    ) {
       return null;
     }
     inMemoryCatalogCache = parsed;
@@ -161,7 +170,6 @@ function readFreshCatalogCache(): CatalogCachePayload | null {
   const now = Date.now();
   const cached = readStaleCatalogCache();
   if (!cached) return null;
-  // Never delete localStorage on TTL expiry; keep stale copy for offline/429 fallback
   if (now - cached.cachedAt >= CATALOG_CACHE_TTL_MS) {
     return null;
   }
@@ -169,7 +177,6 @@ function readFreshCatalogCache(): CatalogCachePayload | null {
 }
 
 function writeRawCatalogCache(payload: CatalogCachePayload): void {
-  // Never overwrite a populated offline fallback cache with an empty movie list
   if (!Array.isArray(payload.movies) || payload.movies.length === 0) {
     const existing = readStaleCatalogCache();
     if (existing && existing.movies.length > 0) {
@@ -180,7 +187,7 @@ function writeRawCatalogCache(payload: CatalogCachePayload): void {
   try {
     localStorage.setItem(CATALOG_CACHE_KEY, JSON.stringify(payload));
   } catch {
-    // Ignore quota errors; in-memory cache still works
+    // Ignore quota errors
   }
 }
 
@@ -198,7 +205,7 @@ export function readCachedCatalogPatch(currentState: AppState): {
   };
 }
 
-export async function loginAdminToD1(
+export async function loginAdmin(
   identifier: string,
   password: string,
   phone?: string
@@ -222,7 +229,7 @@ export async function loginAdminToD1(
       const rawText = await res.text();
       if (contentType.includes('text/html') || rawText.trimStart().startsWith('<')) {
         if (attempt === 0 && res.status === 429) {
-          await waitMs(D1_RETRY_DELAY_MS);
+          await waitMs(RETRY_DELAY_MS);
           continue;
         }
         return {
@@ -235,7 +242,6 @@ export async function loginAdminToD1(
         token?: string;
         email?: string;
         phone?: string;
-        overloaded?: boolean;
         error?: string;
       } = {};
       try {
@@ -243,8 +249,8 @@ export async function loginAdminToD1(
       } catch {
         data = {};
       }
-      if (attempt === 0 && (isOverloadedResponse(res.status, data) || res.status >= 500)) {
-        await waitMs(D1_RETRY_DELAY_MS);
+      if (attempt === 0 && (isBusyResponse(res.status, data) || res.status >= 500)) {
+        await waitMs(RETRY_DELAY_MS);
         continue;
       }
       if (!res.ok || !data.ok || !data.token) {
@@ -254,7 +260,7 @@ export async function loginAdminToD1(
       return { ok: true, email: data.email, phone: data.phone };
     } catch (err) {
       if (attempt === 0) {
-        await waitMs(D1_RETRY_DELAY_MS);
+        await waitMs(RETRY_DELAY_MS);
         continue;
       }
       return {
@@ -266,7 +272,7 @@ export async function loginAdminToD1(
   return { ok: false, error: 'Unable to reach Admin login endpoint.' };
 }
 
-export async function loginCustomerToD1(
+export async function loginCustomer(
   phone: string,
   email: string,
   password: string,
@@ -324,7 +330,7 @@ export async function loginCustomerToD1(
   }
 }
 
-export async function updateAdminPasswordInD1(
+export async function updateAdminPassword(
   newPassword: string
 ): Promise<{ ok: boolean; error?: string }> {
   try {
@@ -347,22 +353,47 @@ export async function updateAdminPasswordInD1(
   }
 }
 
-function sanitizeMovieForCloud(movie: Movie): Movie {
+function normalizePosterUrl(movieId: string, rawPoster?: string): string {
+  const clean = rawPoster && !rawPoster.startsWith('idb://') ? sanitizeAssetUrl(rawPoster) : '';
+  if (clean === '/assets/poster-1-2uyeHf5b.jpg' || (movieId === 'grace-abounding' && !clean)) {
+    return '/posters/grace-abounding.jpg';
+  }
+  if (movieId === 'blood-river' && !clean) return '/posters/blood-river.jpg';
+  if (movieId === 'god-of-war' && !clean) return '/posters/god-of-war.jpg';
+  return clean;
+}
+
+function sanitizeMovieForClient(movie: Movie): Movie {
   const genresArr = parseMovieGenres(movie.genres, movie.genre);
   const categoriesArr = parseMovieGenres(movie.categories, movie.category);
+  const effectiveGenres = genresArr.length > 0 ? genresArr : categoriesArr;
+  const effectiveCategories = categoriesArr.length > 0 ? categoriesArr : genresArr;
+  const rawRecord = movie as unknown as Record<string, unknown>;
+  const rawPoster =
+    typeof rawRecord.poster === 'string'
+      ? rawRecord.poster
+      : typeof rawRecord.posterUrl === 'string'
+        ? rawRecord.posterUrl
+        : '';
+  const rawVideo =
+    typeof rawRecord.video === 'string'
+      ? rawRecord.video
+      : typeof rawRecord.videoUrl === 'string'
+        ? rawRecord.videoUrl
+        : '';
   return {
     ...movie,
-    genres: genresArr,
-    genre: genresArr.join(', '),
-    categories: categoriesArr,
-    category: categoriesArr.join(', '),
-    poster:
-      movie.poster && !movie.poster.startsWith('idb://') ? sanitizeAssetUrl(movie.poster) : '',
-    video: movie.video && !movie.video.startsWith('idb://') ? sanitizeAssetUrl(movie.video) : '',
+    genres: effectiveGenres,
+    genre: effectiveGenres.join(', '),
+    categories: effectiveCategories,
+    category: effectiveCategories.join(', '),
+    poster: normalizePosterUrl(movie.id, rawPoster),
+    video: rawVideo && !rawVideo.startsWith('idb://') ? sanitizeAssetUrl(rawVideo) : '',
+    createdAt: Number(movie.createdAt || Date.now()),
   };
 }
 
-function sanitizePublicSettingsForCloud(settings: AppSettings): Partial<AppSettings> {
+function sanitizePublicSettingsForClient(settings: AppSettings): Partial<AppSettings> {
   return {
     appName: settings.appName,
     whatsappUrl: settings.whatsappUrl,
@@ -398,11 +429,7 @@ function buildCategoriesAndGenres(genreLine: string, categoryLine?: string) {
 
 interface CatalogApiResponse {
   ok?: boolean;
-  overloaded?: boolean;
   error?: string;
-  indexesOk?: boolean;
-  indexesStatus?: string;
-  missingIndexes?: string[];
   movies?: Movie[];
   pagination?: {
     limit?: number;
@@ -433,7 +460,7 @@ function hydrateCatalogPatch(
     comments?: Record<string, CommentItem[]>;
   }
 ): Partial<AppState> {
-  const resolvedMovies = data.movies.map(sanitizeMovieForCloud);
+  const resolvedMovies = data.movies.map(sanitizeMovieForClient);
   const resolvedSeasons = Array.isArray(data.seasons) ? data.seasons : currentState.seasons;
   const resolvedEpisodes = Array.isArray(data.episodes) ? data.episodes : currentState.episodes;
 
@@ -497,45 +524,130 @@ function hydrateCatalogPatch(
   };
 }
 
-async function fetchCatalogWithSingleRetry(
-  url: string,
-  retryIfEmpty = false
+async function fetchJsonOptional<T>(url: string): Promise<T | null> {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 5000) : null;
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      signal: controller ? controller.signal : undefined,
+    });
+    if (!res.ok) return null;
+    const txt = await res.text();
+    if (!txt || txt.trimStart().startsWith('<')) return null;
+    return JSON.parse(txt) as T;
+  } catch {
+    return null;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function fetchCatalogFromR2Worker(
+  limit: number,
+  offset: number
 ): Promise<{
   ok: boolean;
-  overloaded: boolean;
+  allMovies: Movie[];
+  data?: CatalogApiResponse;
+}> {
+  const base = R2_UPLOAD_WORKER_URL;
+  const cacheBust = Date.now();
+  const [r2Movies, r2Series, r2Settings, r2Media, r2Social] = await Promise.all([
+    fetchJsonOptional<{ items?: Movie[]; movies?: Movie[] }>(
+      `${base}/file/vjemma_db_movies_v1.json?t=${cacheBust}`
+    ),
+    fetchJsonOptional<{ seasons?: Season[]; episodes?: Episode[] }>(
+      `${base}/file/vjemma_db_series_v1.json?t=${cacheBust}`
+    ),
+    fetchJsonOptional<{ settings?: Partial<AppSettings> }>(
+      `${base}/file/vjemma_db_settings_v1.json?t=${cacheBust}`
+    ),
+    fetchJsonOptional<{ banners?: Banner[]; liveTvChannels?: LiveTvChannel[] }>(
+      `${base}/file/vjemma_db_media_v1.json?t=${cacheBust}`
+    ),
+    fetchJsonOptional<{ likes?: Record<string, LikeRecord>; comments?: Record<string, CommentItem[]> }>(
+      `${base}/file/vjemma_db_social_v1.json?t=${cacheBust}`
+    ),
+  ]);
+
+  const rawItems = Array.isArray(r2Movies?.items)
+    ? r2Movies.items
+    : Array.isArray(r2Movies?.movies)
+      ? r2Movies.movies
+      : null;
+
+  if (!rawItems || rawItems.length === 0) {
+    return { ok: false, allMovies: [] };
+  }
+
+  const allMovies = rawItems
+    .map(sanitizeMovieForClient)
+    .filter((m) => Boolean(m.id && m.title))
+    .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+
+  const pageMovies = allMovies.slice(offset, offset + limit);
+  return {
+    ok: true,
+    allMovies,
+    data: {
+      ok: true,
+      movies: pageMovies,
+      pagination: {
+        limit,
+        offset,
+        total: allMovies.length,
+        hasMore: offset + pageMovies.length < allMovies.length,
+        nextOffset: offset + pageMovies.length,
+      },
+      seasons: Array.isArray(r2Series?.seasons) ? r2Series.seasons : undefined,
+      episodes: Array.isArray(r2Series?.episodes) ? r2Series.episodes : undefined,
+      settings: r2Settings?.settings,
+      banners: Array.isArray(r2Media?.banners) ? r2Media.banners : undefined,
+      liveTvChannels: Array.isArray(r2Media?.liveTvChannels)
+        ? r2Media.liveTvChannels
+        : undefined,
+      likes: r2Social?.likes,
+      comments: r2Social?.comments,
+    },
+  };
+}
+
+async function fetchCatalogFromApiFallback(url: string): Promise<{
+  ok: boolean;
+  busy: boolean;
   data?: CatalogApiResponse;
   error?: string;
 }> {
   let lastError = '';
-  let lastOverloaded = false;
+  let lastBusy = false;
 
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const res = await fetch(url, { method: 'GET' });
       const data = (await res.json().catch(() => null)) as CatalogApiResponse | null;
-      const overloaded = isOverloadedResponse(res.status, data);
-      const isEmptyPage = retryIfEmpty && res.ok && data?.ok && Array.isArray(data.movies) && data.movies.length === 0;
+      const busy = isBusyResponse(res.status, data);
 
-      if (attempt === 0 && (!res.ok || !data || !data.ok || overloaded || isEmptyPage)) {
-        lastOverloaded = overloaded;
+      if (attempt === 0 && (!res.ok || !data || !data.ok || busy)) {
+        lastBusy = busy;
         lastError = data?.error || `HTTP ${res.status}`;
-        await waitMs(D1_RETRY_DELAY_MS);
+        await waitMs(RETRY_DELAY_MS);
         continue;
       }
 
       if (!res.ok || !data || !data.ok) {
         return {
           ok: false,
-          overloaded,
+          busy,
           error: data?.error || `Catalog load failed (HTTP ${res.status}).`,
         };
       }
 
-      return { ok: true, overloaded: false, data };
+      return { ok: true, busy: false, data };
     } catch (err) {
       lastError = err instanceof Error ? err.message : 'Network error loading catalog.';
       if (attempt === 0) {
-        await waitMs(D1_RETRY_DELAY_MS);
+        await waitMs(RETRY_DELAY_MS);
         continue;
       }
     }
@@ -543,12 +655,12 @@ async function fetchCatalogWithSingleRetry(
 
   return {
     ok: false,
-    overloaded: lastOverloaded,
-    error: lastError || 'Failed to load catalog from D1.',
+    busy: lastBusy,
+    error: lastError || 'Failed to load movies from R2 Worker or server.',
   };
 }
 
-export async function fetchD1PublicState(
+export async function fetchPublicCatalog(
   currentState: AppState,
   options: {
     bypassCache?: boolean;
@@ -564,7 +676,6 @@ export async function fetchD1PublicState(
   fromCache: boolean;
   offlineMode?: boolean;
   overloaded?: boolean;
-  indexesOk?: boolean;
   error?: string;
 }> {
   const limit = Math.max(1, Math.min(50, options.limit ?? 20));
@@ -577,16 +688,12 @@ export async function fetchD1PublicState(
         homepageFetchCount += 1;
         console.log('Homepage fetch count:', homepageFetchCount);
       }
-      if (typeof cached.indexesOk === 'boolean') {
-        console.log(cached.indexesOk ? 'Indexes OK' : 'Indexes MISSING');
-      }
       return {
         ok: true,
         patch: hydrateCatalogPatch(currentState, cached),
         pagination: cached.pagination,
         fromCache: true,
         offlineMode: false,
-        indexesOk: cached.indexesOk,
       };
     }
   }
@@ -596,50 +703,56 @@ export async function fetchD1PublicState(
     console.log('Homepage fetch count:', homepageFetchCount);
   }
 
-  const params = new URLSearchParams({
-    limit: String(limit),
-    offset: String(offset),
-    includeMeta: offset === 0 ? '1' : '0',
-  });
-  const result = await fetchCatalogWithSingleRetry(
-    `/api/catalog?${params.toString()}`,
-    offset === 0
-  );
+  // Primary movie list load: simple fetch from R2 Worker URL
+  const r2Result = await fetchCatalogFromR2Worker(limit, offset);
+  let data = r2Result.ok ? r2Result.data : undefined;
+  let allMovies = r2Result.ok ? r2Result.allMovies : undefined;
+  let busy = false;
+  let lastErr: string | undefined;
 
-  if (!result.ok || !result.data) {
+  if (!data) {
+    const params = new URLSearchParams({
+      limit: String(limit),
+      offset: String(offset),
+      includeMeta: offset === 0 ? '1' : '0',
+    });
+    const fallbackRes = await fetchCatalogFromApiFallback(`/api/catalog?${params.toString()}`);
+    if (fallbackRes.ok && fallbackRes.data) {
+      data = fallbackRes.data;
+    } else {
+      busy = fallbackRes.busy;
+      lastErr = fallbackRes.error;
+    }
+  }
+
+  if (!data) {
     const stale = offset === 0 ? readStaleCatalogCache() : null;
     if (stale && stale.movies.length > 0) {
-      console.log(stale.indexesOk ? 'Indexes OK' : 'Indexes MISSING');
       return {
         ok: true,
         patch: hydrateCatalogPatch(currentState, stale),
         pagination: stale.pagination,
         fromCache: true,
         offlineMode: true,
-        overloaded: result.overloaded,
-        indexesOk: stale.indexesOk,
-        error: result.error,
+        overloaded: busy,
+        error: lastErr,
       };
     }
-    console.log('Indexes MISSING');
     return {
       ok: false,
-      pagination: { total: currentState.movies.length, hasMore: false, nextOffset: currentState.movies.length },
+      pagination: {
+        total: currentState.movies.length,
+        hasMore: false,
+        nextOffset: currentState.movies.length,
+      },
       fromCache: false,
       offlineMode: false,
-      overloaded: result.overloaded,
-      error: result.error,
+      overloaded: busy,
+      error: lastErr,
     };
   }
 
-  const data = result.data;
-  const hasIndexMeta = typeof data.indexesOk === 'boolean';
-  const indexesOk = hasIndexMeta ? Boolean(data.indexesOk) : false;
-  if (offset === 0) {
-    console.log(indexesOk ? 'Indexes OK' : 'Indexes MISSING');
-  }
-
-  const movies = Array.isArray(data.movies) ? data.movies.map(sanitizeMovieForCloud) : [];
+  const movies = Array.isArray(data.movies) ? data.movies.map(sanitizeMovieForClient) : [];
   const total = Number(data.pagination?.total ?? movies.length);
   const nextOffset = Number(data.pagination?.nextOffset ?? offset + movies.length);
   const hasMore = Boolean(data.pagination?.hasMore ?? nextOffset < total);
@@ -659,6 +772,7 @@ export async function fetchD1PublicState(
   writeRawCatalogCache({
     cachedAt: Date.now(),
     movies: (patch.movies as Movie[]) || movies,
+    allMovies,
     pagination,
     seasons: (patch.seasons as Season[]) || [],
     episodes: (patch.episodes as Episode[]) || [],
@@ -667,7 +781,6 @@ export async function fetchD1PublicState(
     liveTvChannels: (patch.liveTvChannels as LiveTvChannel[]) || [],
     likes: (patch.likes as Record<string, LikeRecord>) || {},
     comments: (patch.comments as Record<string, CommentItem[]>) || {},
-    indexesOk: hasIndexMeta ? indexesOk : undefined,
   });
 
   return {
@@ -676,11 +789,10 @@ export async function fetchD1PublicState(
     pagination,
     fromCache: false,
     offlineMode: false,
-    indexesOk: hasIndexMeta ? indexesOk : undefined,
   };
 }
 
-export async function fetchMoreMoviesFromD1(
+export async function fetchMoreMovies(
   currentMovies: Movie[],
   offset: number,
   limit = 20
@@ -693,25 +805,52 @@ export async function fetchMoreMoviesFromD1(
 }> {
   const safeLimit = Math.max(1, Math.min(50, limit));
   const safeOffset = Math.max(0, offset);
+
+  const existingCache = readStaleCatalogCache();
+  if (existingCache?.allMovies && existingCache.allMovies.length > safeOffset) {
+    const incoming = existingCache.allMovies.slice(safeOffset, safeOffset + safeLimit);
+    const seen = new Set(currentMovies.map((m) => m.id));
+    const merged = [...currentMovies];
+    for (const m of incoming) {
+      if (!seen.has(m.id)) {
+        seen.add(m.id);
+        merged.push(m);
+      }
+    }
+    const total = existingCache.allMovies.length;
+    const nextOffset = safeOffset + incoming.length;
+    const hasMore = incoming.length > 0 && nextOffset < total;
+    const pagination: CatalogPaginationInfo = { total, hasMore, nextOffset };
+    writeRawCatalogCache({
+      ...existingCache,
+      movies: merged,
+      pagination,
+    });
+    return { ok: true, movies: merged, pagination };
+  }
+
   const params = new URLSearchParams({
     limit: String(safeLimit),
     offset: String(safeOffset),
     includeMeta: '0',
   });
-
-  const result = await fetchCatalogWithSingleRetry(`/api/catalog?${params.toString()}`, false);
+  const result = await fetchCatalogFromApiFallback(`/api/catalog?${params.toString()}`);
   if (!result.ok || !result.data) {
     return {
       ok: false,
       movies: currentMovies,
-      pagination: { total: currentMovies.length, hasMore: false, nextOffset: currentMovies.length },
-      overloaded: result.overloaded,
+      pagination: {
+        total: currentMovies.length,
+        hasMore: false,
+        nextOffset: currentMovies.length,
+      },
+      overloaded: result.busy,
       error: result.error,
     };
   }
 
   const incoming = Array.isArray(result.data.movies)
-    ? result.data.movies.map(sanitizeMovieForCloud)
+    ? result.data.movies.map(sanitizeMovieForClient)
     : [];
   const seen = new Set(currentMovies.map((m) => m.id));
   const merged = [...currentMovies];
@@ -724,10 +863,11 @@ export async function fetchMoreMoviesFromD1(
 
   const total = Number(result.data.pagination?.total ?? merged.length);
   const nextOffset = Number(result.data.pagination?.nextOffset ?? safeOffset + incoming.length);
-  const hasMore = Boolean(result.data.pagination?.hasMore ?? (incoming.length > 0 && nextOffset < total));
+  const hasMore = Boolean(
+    result.data.pagination?.hasMore ?? (incoming.length > 0 && nextOffset < total)
+  );
   const pagination: CatalogPaginationInfo = { total, hasMore, nextOffset };
 
-  const existingCache = readStaleCatalogCache();
   if (existingCache) {
     writeRawCatalogCache({
       ...existingCache,
@@ -743,14 +883,13 @@ export async function fetchMoreMoviesFromD1(
   };
 }
 
-export async function syncStateChangesToD1(
+export async function syncStateChangesToServer(
   prev: AppState,
   next: AppState
 ): Promise<{ ok: boolean; error?: string }> {
   try {
     const payload: Record<string, unknown> = {};
 
-    // 1. Movies diff (preserve old poster/video URLs unless explicitly cleared)
     if (prev.movies !== next.movies) {
       const prevMap = new Map(prev.movies.map((m) => [m.id, m]));
       const nextIds = new Set(next.movies.map((m) => m.id));
@@ -761,7 +900,7 @@ export async function syncStateChangesToD1(
         })
         .map((ch) => {
           const prevLocal = prevMap.get(ch.id);
-          const clean = sanitizeMovieForCloud(ch);
+          const clean = sanitizeMovieForClient(ch);
           const explicitlyClearedPoster = Boolean(prevLocal?.poster && !clean.poster);
           const explicitlyClearedVideo = Boolean(prevLocal?.video && !clean.video);
           return {
@@ -775,7 +914,6 @@ export async function syncStateChangesToD1(
       if (deletedMovieIds.length > 0) payload.deletedMovieIds = deletedMovieIds;
     }
 
-    // 2. Series (Seasons & Episodes)
     if (prev.seasons !== next.seasons || prev.episodes !== next.episodes) {
       payload.seasons = next.seasons.map((s) => ({
         ...s,
@@ -787,10 +925,9 @@ export async function syncStateChangesToD1(
       }));
     }
 
-    // 3. Settings diff (only changed keys)
     if (prev.settings !== next.settings) {
-      const prevPublic = sanitizePublicSettingsForCloud(prev.settings) as Record<string, unknown>;
-      const nextPublic = sanitizePublicSettingsForCloud(next.settings) as Record<string, unknown>;
+      const prevPublic = sanitizePublicSettingsForClient(prev.settings) as Record<string, unknown>;
+      const nextPublic = sanitizePublicSettingsForClient(next.settings) as Record<string, unknown>;
       const settingsPatch: Record<string, unknown> = {};
       for (const key of Object.keys(nextPublic)) {
         if (JSON.stringify(prevPublic[key]) !== JSON.stringify(nextPublic[key])) {
@@ -802,7 +939,6 @@ export async function syncStateChangesToD1(
       }
     }
 
-    // 4. Media (Banners & Live TV)
     if (prev.banners !== next.banners) {
       payload.banners = next.banners.map((b) => ({
         ...b,
@@ -816,7 +952,6 @@ export async function syncStateChangesToD1(
       }));
     }
 
-    // 5. Likes & Comments
     if (prev.likes !== next.likes) {
       const likesPatch: Record<string, LikeRecord> = {};
       for (const [id, rec] of Object.entries(next.likes)) {
@@ -846,14 +981,14 @@ export async function syncStateChangesToD1(
     });
     const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
     if (!res.ok || !data.ok) {
-      return { ok: false, error: data.error || `Could not save changes to D1 (HTTP ${res.status}).` };
+      return { ok: false, error: data.error || `Could not save changes (HTTP ${res.status}).` };
     }
     invalidateCatalogCache();
     return { ok: true };
   } catch (err) {
     return {
       ok: false,
-      error: err instanceof Error ? err.message : 'Cloudflare D1 catalog sync failed.',
+      error: err instanceof Error ? err.message : 'Server catalog sync failed.',
     };
   }
 }
@@ -874,7 +1009,7 @@ function mapPaymentRequestRowToUser(row: PaymentRequestRecord): UserAccount {
   const amount = Number(row.amount || 0);
   const clientName = row.client_name ?? row.name ?? null;
   const clientPhone = String(row.client_phone ?? row.phone ?? '').trim();
-  const method = String(row.method ?? row.payment_method ?? 'whatsapp').trim();
+  const method = String(row.method ?? row.payment_method ?? 'momo_pay').trim();
 
   return {
     id: String(row.id),
@@ -894,7 +1029,7 @@ function mapPaymentRequestRowToUser(row: PaymentRequestRecord): UserAccount {
   };
 }
 
-async function fetchD1PaymentApi<T>(
+async function fetchPaymentApi<T>(
   url: string,
   init: RequestInit,
   fallbackError: string
@@ -912,26 +1047,25 @@ async function fetchD1PaymentApi<T>(
 
       if (contentType.includes('text/html') || rawText.trimStart().startsWith('<')) {
         if (attempt === 0 && res.status === 429) {
-          await waitMs(D1_RETRY_DELAY_MS);
+          await waitMs(RETRY_DELAY_MS);
           continue;
         }
         return {
           ok: false,
           status: res.status,
-          error:
-            'Cloudflare D1 API (/api/payment-requests) returned HTML instead of JSON. Deploy with Cloudflare Functions/Worker and bind D1 "DB" -> "vjemmadb".',
+          error: 'API (/api/payment-requests) returned HTML instead of JSON. Check Vercel /api routing.',
         };
       }
 
-      let parsed: (T & { ok?: boolean; overloaded?: boolean; error?: string }) | null = null;
+      let parsed: (T & { ok?: boolean; error?: string }) | null = null;
       try {
-        parsed = rawText ? (JSON.parse(rawText) as T & { ok?: boolean; overloaded?: boolean; error?: string }) : null;
+        parsed = rawText ? (JSON.parse(rawText) as T & { ok?: boolean; error?: string }) : null;
       } catch {
         parsed = null;
       }
 
-      if (attempt === 0 && (isOverloadedResponse(res.status, parsed) || res.status >= 500)) {
-        await waitMs(D1_RETRY_DELAY_MS);
+      if (attempt === 0 && (isBusyResponse(res.status, parsed) || res.status >= 500)) {
+        await waitMs(RETRY_DELAY_MS);
         continue;
       }
 
@@ -948,7 +1082,7 @@ async function fetchD1PaymentApi<T>(
     } catch (err) {
       lastNetworkErr = err;
       if (attempt === 0) {
-        await waitMs(D1_RETRY_DELAY_MS);
+        await waitMs(RETRY_DELAY_MS);
       }
     }
   }
@@ -960,12 +1094,12 @@ async function fetchD1PaymentApi<T>(
     ok: false,
     status: 0,
     error: isNetworkFetchError
-      ? 'Could not reach Cloudflare D1 API (/api/payment-requests). Check your connection or reload to clear old browser cache.'
+      ? 'Could not reach API (/api/payment-requests). Check your connection or reload.'
       : rawMsg,
   };
 }
 
-export async function fetchPaymentRequestsFromD1(lookup?: {
+export async function fetchPaymentRequests(lookup?: {
   phone?: string;
   email?: string;
   forceAdmin?: boolean;
@@ -990,13 +1124,13 @@ export async function fetchPaymentRequestsFromD1(lookup?: {
     if (cleanEmail) params.set('email', cleanEmail);
   }
 
-  const res = await fetchD1PaymentApi<{ rows?: PaymentRequestRecord[] }>(
+  const res = await fetchPaymentApi<{ rows?: PaymentRequestRecord[] }>(
     `/api/payment-requests?${params.toString()}`,
     {
       method: 'GET',
       headers: adminBearerToken ? { Authorization: `Bearer ${adminBearerToken}` } : {},
     },
-    'Failed to load payment_requests from D1'
+    'Failed to load payment requests'
   );
 
   if (!res.ok || !res.data) {
@@ -1006,7 +1140,7 @@ export async function fetchPaymentRequestsFromD1(lookup?: {
       users: [],
       transactions: [],
       wallet: 0,
-      error: res.error || 'Failed to load payment_requests from D1.',
+      error: res.error || 'Failed to load payment requests.',
     };
   }
 
@@ -1027,7 +1161,7 @@ export async function fetchPaymentRequestsFromD1(lookup?: {
       email: String(row.email || '').trim(),
       plan: String(row.plan || 'Subscription'),
       amount,
-      method: String(row.method ?? row.payment_method ?? 'whatsapp'),
+      method: String(row.method ?? row.payment_method ?? 'momo_pay'),
       status: isApproved ? 'completed' : 'pending',
       createdAt: Number.isFinite(createdMs) ? createdMs : Date.now(),
     };
@@ -1036,7 +1170,7 @@ export async function fetchPaymentRequestsFromD1(lookup?: {
   return { ok: true, status: res.status, users, transactions, wallet };
 }
 
-export async function insertPaymentRequestToD1(input: {
+export async function insertPaymentRequest(input: {
   client_name?: string;
   client_phone: string;
   email?: string;
@@ -1054,7 +1188,7 @@ export async function insertPaymentRequestToD1(input: {
   rejectUrl?: string;
   error?: string;
 }> {
-  const res = await fetchD1PaymentApi<{
+  const res = await fetchPaymentApi<{
     row?: PaymentRequestRecord;
     approveUrl?: string;
     rejectUrl?: string;
@@ -1075,14 +1209,14 @@ export async function insertPaymentRequestToD1(input: {
         expiry: Number(input.expiry || 0),
       }),
     },
-    'Could not save payment request to D1'
+    'Could not save payment request'
   );
 
   if (!res.ok || !res.data?.row) {
     return {
       ok: false,
       status: res.status,
-      error: res.error || 'Failed to insert into D1 payment_requests.',
+      error: res.error || 'Failed to save payment request.',
     };
   }
   return {
@@ -1094,7 +1228,7 @@ export async function insertPaymentRequestToD1(input: {
   };
 }
 
-export async function updatePaymentRequestInD1(
+export async function updatePaymentRequest(
   id: string,
   patch: Partial<{
     status: AccountStatus;
@@ -1105,43 +1239,43 @@ export async function updatePaymentRequestInD1(
     method: string;
   }>
 ): Promise<{ ok: boolean; status?: number; user?: UserAccount; error?: string }> {
-  const res = await fetchD1PaymentApi<{ row?: PaymentRequestRecord }>(
+  const res = await fetchPaymentApi<{ row?: PaymentRequestRecord }>(
     `/api/payment-requests/${encodeURIComponent(id)}`,
     {
       method: 'PATCH',
       headers: authHeaders(),
       body: JSON.stringify(patch),
     },
-    'Could not update payment_requests in D1'
+    'Could not update payment request'
   );
 
   if (!res.ok || !res.data?.row) {
     return {
       ok: false,
       status: res.status,
-      error: res.error || 'Failed to update D1 payment_requests.',
+      error: res.error || 'Failed to update payment request.',
     };
   }
   return { ok: true, status: res.status, user: mapPaymentRequestRowToUser(res.data.row) };
 }
 
-export async function deletePaymentRequestInD1(
+export async function deletePaymentRequest(
   id: string
 ): Promise<{ ok: boolean; status?: number; error?: string }> {
-  const res = await fetchD1PaymentApi<{ ok?: boolean }>(
+  const res = await fetchPaymentApi<{ ok?: boolean }>(
     `/api/payment-requests/${encodeURIComponent(id)}`,
     {
       method: 'DELETE',
       headers: authHeaders(),
     },
-    'Could not delete row from D1 payment_requests'
+    'Could not delete payment request'
   );
 
   if (!res.ok) {
     return {
       ok: false,
       status: res.status,
-      error: res.error || 'Failed to delete row from D1 payment_requests.',
+      error: res.error || 'Failed to delete payment request.',
     };
   }
   return { ok: true, status: res.status };

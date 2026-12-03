@@ -1,4 +1,4 @@
--- Cloudflare D1 Schema for VJ EMMA - TRUE LIGHT PRODUCTION (vjemmadb)
+-- SQL Schema for VJ EMMA - TRUE LIGHT PRODUCTION (Vercel + Node SQLite)
 
 CREATE TABLE IF NOT EXISTS users (
   id TEXT PRIMARY KEY,
@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS payment_requests (
   plan TEXT NOT NULL,
   amount REAL NOT NULL DEFAULT 0,
   days INTEGER NOT NULL DEFAULT 1,
-  method TEXT NOT NULL DEFAULT 'whatsapp',
+  method TEXT NOT NULL DEFAULT 'momo_pay',
   status TEXT NOT NULL DEFAULT 'pending',
   expiry INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))

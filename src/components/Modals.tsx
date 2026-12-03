@@ -429,7 +429,7 @@ export const WhatsappCheckoutModal: React.FC<WhatsappCheckoutModalProps> = ({
         openWhatsappTab(waUrl);
       } else {
         setManualSubmitted(false);
-        setErrorMsg(res.error || 'Could not save payment request to Cloudflare D1.');
+        setErrorMsg(res.error || 'Could not save payment request.');
       }
     } finally {
       setManualSubmitting(false);

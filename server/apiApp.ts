@@ -1,0 +1,2196 @@
+import crypto from 'crypto';
+import express from 'express';
+import type { Request as ExpressRequest, Response as ExpressResponse, NextFunction } from 'express';
+import { getSqlStore, type SqlStore } from './sqliteStore';
+import {
+  SEED_MEDIA,
+  SEED_MOVIES,
+  SEED_SERIES,
+  SEED_SETTINGS,
+  SEED_SOCIAL,
+} from './seedCatalog';
+
+const DEFAULT_R2_WORKER_URL = 'https://vjemma-upload.piwantonny.workers.dev';
+const LOCKED_ADMIN_EMAIL = 'piwantonny@gmail.com';
+const DEFAULT_ADMIN_PHONE = '+256776043203';
+
+const ALLOWED_ORIGINS = new Set([
+  'https://vjemma.site',
+  'https://www.vjemma.site',
+]);
+
+let ephemeralSessionSecret: Buffer | null = null;
+let cachedSessionSecretBytes: Buffer | null = null;
+let schemaReadyStore: SqlStore | null = null;
+let schemaInitPromise: Promise<void> | null = null;
+
+interface UsersTableMeta {
+  columns: Set<string>;
+}
+
+interface PaymentTableMeta {
+  columns: Set<string>;
+  idIsIntegerPk: boolean;
+}
+
+interface MoviesTableMeta {
+  columns: Set<string>;
+  hasDataJsonCol: boolean;
+}
+
+let cachedUsersMeta: UsersTableMeta | null = null;
+let cachedPaymentMeta: PaymentTableMeta | null = null;
+let cachedMoviesMeta: MoviesTableMeta | null = null;
+
+function resolveR2WorkerBaseUrl(): string {
+  return (process.env.VITE_R2_UPLOAD_WORKER_URL || DEFAULT_R2_WORKER_URL)
+    .trim()
+    .replace(/\/upload\/?$/i, '')
+    .replace(/\/+$/, '');
+}
+
+function getCorsHeaders(req: ExpressRequest): Record<string, string> {
+  const reqOrigin = String(req.headers.origin || '').trim();
+  const vercelUrl = String(process.env.VERCEL_URL || '').trim();
+  const allowedByVercel = vercelUrl ? reqOrigin === `https://${vercelUrl}` : false;
+  const allowOrigin =
+    ALLOWED_ORIGINS.has(reqOrigin) ||
+    allowedByVercel ||
+    reqOrigin.endsWith('.vjemma.site') ||
+    reqOrigin.endsWith('.vercel.app') ||
+    reqOrigin.endsWith('.run.app') ||
+    reqOrigin.startsWith('http://localhost:') ||
+    reqOrigin.startsWith('http://127.0.0.1:')
+      ? reqOrigin
+      : 'https://vjemma.site';
+
+  return {
+    'Access-Control-Allow-Origin': allowOrigin,
+    Vary: 'Origin',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Requested-With',
+  };
+}
+
+function sendJson(
+  req: ExpressRequest,
+  res: ExpressResponse,
+  body: unknown,
+  status = 200
+): void {
+  const cors = getCorsHeaders(req);
+  for (const [k, v] of Object.entries(cors)) {
+    res.setHeader(k, v);
+  }
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  res.status(status).json(body);
+}
+
+function timingSafeEqualStrings(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function toBase64Url(buf: Buffer): string {
+  return buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function fromBase64Url(str: string): Buffer | null {
+  try {
+    const padded = str.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((str.length + 3) % 4);
+    return Buffer.from(padded, 'base64');
+  } catch {
+    return null;
+  }
+}
+
+async function readSiteSettingJson<T>(db: SqlStore, key: string): Promise<T | null> {
+  const row = await db
+    .prepare('SELECT value FROM site_settings WHERE key = ?')
+    .bind(key)
+    .first<{ value?: string }>();
+  if (!row || typeof row.value !== 'string') return null;
+  try {
+    return JSON.parse(row.value) as T;
+  } catch {
+    return null;
+  }
+}
+
+async function writeSiteSettingJson(db: SqlStore, key: string, value: unknown): Promise<void> {
+  const nowIso = new Date().toISOString();
+  const payload = JSON.stringify(value);
+  await db
+    .prepare(
+      `INSERT INTO site_settings (key, value, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+    )
+    .bind(key, payload, nowIso)
+    .run();
+}
+
+async function readSiteSettingsBatch(
+  db: SqlStore,
+  keys: readonly string[]
+): Promise<Record<string, unknown>> {
+  if (keys.length === 0) return {};
+  const placeholders = keys.map(() => '?').join(', ');
+  const res = await db
+    .prepare(`SELECT key, value FROM site_settings WHERE key IN (${placeholders})`)
+    .bind(...keys)
+    .all();
+  const out: Record<string, unknown> = {};
+  for (const r of res.results) {
+    const k = String(r.key || '').trim();
+    const rawVal = r.value;
+    if (!k || typeof rawVal !== 'string') continue;
+    try {
+      out[k] = JSON.parse(rawVal);
+    } catch {
+      // Ignore malformed JSON row
+    }
+  }
+  return out;
+}
+
+async function getSessionSecretBytes(db?: SqlStore | null): Promise<Buffer> {
+  if (cachedSessionSecretBytes) {
+    return cachedSessionSecretBytes;
+  }
+  const configured = String(process.env.ADMIN_SESSION_SECRET || '').trim();
+  if (configured.length >= 16) {
+    cachedSessionSecretBytes = Buffer.from(configured, 'utf8');
+    return cachedSessionSecretBytes;
+  }
+  if (db) {
+    try {
+      const existing = await readSiteSettingJson<{ secret?: string }>(db, 'admin_session_secret');
+      if (existing?.secret && existing.secret.length >= 32) {
+        cachedSessionSecretBytes = Buffer.from(existing.secret, 'utf8');
+        return cachedSessionSecretBytes;
+      }
+      const generated = crypto.randomBytes(32).toString('hex');
+      await writeSiteSettingJson(db, 'admin_session_secret', {
+        secret: generated,
+        createdAt: new Date().toISOString(),
+      });
+      cachedSessionSecretBytes = Buffer.from(generated, 'utf8');
+      return cachedSessionSecretBytes;
+    } catch {
+      // Fall back to in-memory secret
+    }
+  }
+  if (!ephemeralSessionSecret) {
+    ephemeralSessionSecret = crypto.randomBytes(32);
+  }
+  return ephemeralSessionSecret;
+}
+
+function hashPasswordPbkdf2(password: string, existingSaltHex?: string): string {
+  const saltHex = existingSaltHex || crypto.randomBytes(16).toString('hex');
+  const saltBuf = Buffer.from(saltHex, 'hex');
+  const derived = crypto.pbkdf2Sync(password, saltBuf, 100000, 32, 'sha256');
+  return `pbkdf2$${saltHex}$${derived.toString('hex')}`;
+}
+
+function verifyPasswordPbkdf2(password: string, stored: string): boolean {
+  const parts = stored.split('$');
+  if (parts.length !== 3 || parts[0] !== 'pbkdf2') return false;
+  const candidate = hashPasswordPbkdf2(password, parts[1]);
+  return timingSafeEqualStrings(candidate, stored);
+}
+
+async function signAdminToken(db: SqlStore, email: string): Promise<string> {
+  const secret = await getSessionSecretBytes(db);
+  const payloadObj = {
+    sub: email,
+    role: 'admin',
+    exp: Date.now() + 12 * 60 * 60 * 1000,
+  };
+  const payloadB64 = toBase64Url(Buffer.from(JSON.stringify(payloadObj), 'utf8'));
+  const sig = crypto.createHmac('sha256', secret).update(payloadB64).digest();
+  return `${payloadB64}.${toBase64Url(sig)}`;
+}
+
+async function signCustomerToken(
+  db: SqlStore,
+  input: { id: string; email: string; phone: string }
+): Promise<string> {
+  const secret = await getSessionSecretBytes(db);
+  const payloadObj = {
+    sub: input.id,
+    email: input.email,
+    phone: input.phone,
+    role: 'customer',
+    exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
+  };
+  const payloadB64 = toBase64Url(Buffer.from(JSON.stringify(payloadObj), 'utf8'));
+  const sig = crypto.createHmac('sha256', secret).update(payloadB64).digest();
+  return `${payloadB64}.${toBase64Url(sig)}`;
+}
+
+async function verifyAdminToken(
+  req: ExpressRequest,
+  db: SqlStore
+): Promise<{ ok: boolean; email?: string }> {
+  const auth = String(req.headers.authorization || '').trim();
+  if (!auth.startsWith('Bearer ')) return { ok: false };
+  const token = auth.slice(7).trim();
+  const dotIdx = token.indexOf('.');
+  if (dotIdx <= 0) return { ok: false };
+
+  const payloadB64 = token.slice(0, dotIdx);
+  const sigB64 = token.slice(dotIdx + 1);
+  const sigBytes = fromBase64Url(sigB64);
+  const payloadBytes = fromBase64Url(payloadB64);
+  if (!sigBytes || !payloadBytes) return { ok: false };
+
+  try {
+    const secret = await getSessionSecretBytes(db);
+    const expectedSig = crypto.createHmac('sha256', secret).update(payloadB64).digest();
+    if (sigBytes.length !== expectedSig.length || !crypto.timingSafeEqual(sigBytes, expectedSig)) {
+      return { ok: false };
+    }
+    const parsed = JSON.parse(payloadBytes.toString('utf8')) as {
+      sub?: string;
+      role?: string;
+      exp?: number;
+    };
+    if (parsed.role !== 'admin' || !parsed.exp || Date.now() > parsed.exp) {
+      return { ok: false };
+    }
+    return { ok: true, email: parsed.sub || LOCKED_ADMIN_EMAIL };
+  } catch {
+    return { ok: false };
+  }
+}
+
+async function signPaymentActionToken(
+  db: SqlStore,
+  input: { id: string; action: 'approve' | 'reject'; days: number }
+): Promise<string> {
+  const secret = await getSessionSecretBytes(db);
+  const payloadObj = {
+    pid: String(input.id),
+    act: input.action,
+    days: Math.max(1, Number(input.days || 1)),
+    exp: Date.now() + 14 * 24 * 60 * 60 * 1000,
+  };
+  const payloadB64 = toBase64Url(Buffer.from(JSON.stringify(payloadObj), 'utf8'));
+  const sig = crypto.createHmac('sha256', secret).update(payloadB64).digest();
+  return `${payloadB64}.${toBase64Url(sig)}`;
+}
+
+async function verifyPaymentActionToken(
+  db: SqlStore,
+  token: string
+): Promise<{ ok: boolean; pid?: string; action?: 'approve' | 'reject'; days?: number }> {
+  const clean = (token || '').trim();
+  const dotIdx = clean.indexOf('.');
+  if (dotIdx <= 0) return { ok: false };
+
+  const payloadB64 = clean.slice(0, dotIdx);
+  const sigB64 = clean.slice(dotIdx + 1);
+  const sigBytes = fromBase64Url(sigB64);
+  const payloadBytes = fromBase64Url(payloadB64);
+  if (!sigBytes || !payloadBytes) return { ok: false };
+
+  try {
+    const secret = await getSessionSecretBytes(db);
+    const expectedSig = crypto.createHmac('sha256', secret).update(payloadB64).digest();
+    if (sigBytes.length !== expectedSig.length || !crypto.timingSafeEqual(sigBytes, expectedSig)) {
+      return { ok: false };
+    }
+    const parsed = JSON.parse(payloadBytes.toString('utf8')) as {
+      pid?: string;
+      act?: string;
+      days?: number;
+      exp?: number;
+    };
+    if (
+      !parsed.pid ||
+      (parsed.act !== 'approve' && parsed.act !== 'reject') ||
+      !parsed.exp ||
+      Date.now() > parsed.exp
+    ) {
+      return { ok: false };
+    }
+    return {
+      ok: true,
+      pid: String(parsed.pid),
+      action: parsed.act,
+      days: Math.max(1, Number(parsed.days || 1)),
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function normalizePhoneKey(rawPhone: string): string {
+  const digits = (rawPhone || '').replace(/\D+/g, '');
+  if (!digits) return '';
+  return digits.length >= 9 ? digits.slice(-9) : digits;
+}
+
+function escapeHtml(raw: string): string {
+  return String(raw || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function renderPaymentActionHtml(
+  res: ExpressResponse,
+  opts: {
+    title: string;
+    heading: string;
+    accentColor: string;
+    message: string;
+    details?: { label: string; value: string }[];
+  }
+): void {
+  const detailsHtml =
+    opts.details && opts.details.length > 0
+      ? `<div style="margin-top:16px;padding:12px;border-radius:10px;background:#08070d;border:1px solid rgba(212,175,55,0.28);text-align:left;font-size:13px;line-height:1.7;">
+          ${opts.details
+            .map(
+              (d) =>
+                `<div><span style="color:#f0cf65;font-weight:700;">${escapeHtml(d.label)}:</span> <span style="color:#ffffff;">${escapeHtml(d.value)}</span></div>`
+            )
+            .join('')}
+        </div>`
+      : '';
+
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  res.status(200).send(`<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>${escapeHtml(opts.title)} — VJ EMMA</title>
+</head>
+<body style="margin:0;min-height:100vh;background:#050507;color:#ffffff;font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;padding:20px;">
+  <div style="width:100%;max-width:440px;background:#111018;border:2px solid ${escapeHtml(opts.accentColor)};border-radius:16px;padding:24px;text-align:center;box-shadow:0 20px 50px rgba(0,0,0,0.6);">
+    <div style="font-size:12px;font-weight:800;letter-spacing:0.08em;color:#f0cf65;text-transform:uppercase;">VJ EMMA · TRUE LIGHT PRODUCTION</div>
+    <h1 style="margin:10px 0 8px;font-size:22px;font-weight:900;color:${escapeHtml(opts.accentColor)};">${escapeHtml(opts.heading)}</h1>
+    <p style="margin:0;font-size:14px;line-height:1.5;color:#e4e0ec;">${escapeHtml(opts.message)}</p>
+    ${detailsHtml}
+    <a href="/" style="display:inline-block;margin-top:20px;padding:12px 22px;border-radius:10px;background:linear-gradient(135deg,#d4af37,#f0cf65);color:#000000;font-weight:900;font-size:13px;text-decoration:none;">Open VJ EMMA</a>
+  </div>
+</body>
+</html>`);
+}
+
+async function inspectUsersTable(db: SqlStore, forceRefresh = false): Promise<UsersTableMeta> {
+  if (cachedUsersMeta && !forceRefresh) return cachedUsersMeta;
+  const res = await db.prepare('PRAGMA table_info(users)').all();
+  const columns = new Set<string>();
+  for (const r of res.results) {
+    const colName = String(r.name || '').trim();
+    if (colName) columns.add(colName);
+  }
+  const requiredCols: Array<[string, string]> = [
+    ['role', "TEXT NOT NULL DEFAULT 'customer'"],
+    ['name', "TEXT DEFAULT ''"],
+    ['email', "TEXT NOT NULL DEFAULT ''"],
+    ['phone', "TEXT NOT NULL DEFAULT ''"],
+    ['password_hash', "TEXT NOT NULL DEFAULT ''"],
+    ['status', "TEXT NOT NULL DEFAULT 'approved'"],
+    ['updated_at', "TEXT NOT NULL DEFAULT ''"],
+  ];
+  for (const [col, def] of requiredCols) {
+    if (!columns.has(col)) {
+      try {
+        await db.prepare(`ALTER TABLE users ADD COLUMN ${col} ${def}`).run();
+        columns.add(col);
+      } catch {
+        // Ignore if concurrent
+      }
+    }
+  }
+  cachedUsersMeta = { columns };
+  return cachedUsersMeta;
+}
+
+async function inspectPaymentTable(db: SqlStore): Promise<PaymentTableMeta> {
+  if (cachedPaymentMeta) return cachedPaymentMeta;
+  const res = await db.prepare('PRAGMA table_info(payment_requests)').all();
+  const columns = new Set<string>();
+  let idIsIntegerPk = false;
+  for (const r of res.results) {
+    const colName = String(r.name || '').trim();
+    if (!colName) continue;
+    columns.add(colName);
+    if (colName === 'id' && Number(r.pk) === 1 && String(r.type || '').toUpperCase().includes('INT')) {
+      idIsIntegerPk = true;
+    }
+  }
+  cachedPaymentMeta = { columns, idIsIntegerPk };
+  return cachedPaymentMeta;
+}
+
+async function inspectMoviesTable(db: SqlStore, forceRefresh = false): Promise<MoviesTableMeta> {
+  if (cachedMoviesMeta && !forceRefresh) return cachedMoviesMeta;
+  const res = await db.prepare('PRAGMA table_info(movies)').all();
+  const columns = new Set<string>();
+  for (const r of res.results) {
+    const colName = String(r.name || '').trim();
+    if (colName) columns.add(colName);
+  }
+  for (const [col, def] of [
+    ['category', "TEXT NOT NULL DEFAULT ''"],
+    ['genre', "TEXT NOT NULL DEFAULT ''"],
+  ] as Array<[string, string]>) {
+    if (!columns.has(col)) {
+      try {
+        await db.prepare(`ALTER TABLE movies ADD COLUMN ${col} ${def}`).run();
+        columns.add(col);
+      } catch {
+        // Ignore if concurrent
+      }
+    }
+  }
+  cachedMoviesMeta = { columns, hasDataJsonCol: columns.has('data') };
+  return cachedMoviesMeta;
+}
+
+async function ensureTables(db: SqlStore): Promise<void> {
+  if (schemaReadyStore === db) return;
+  if (schemaInitPromise) {
+    await schemaInitPromise;
+    return;
+  }
+
+  schemaInitPromise = (async () => {
+    await db
+      .prepare(
+        `CREATE TABLE IF NOT EXISTS users (
+          id TEXT PRIMARY KEY,
+          role TEXT NOT NULL DEFAULT 'customer',
+          name TEXT DEFAULT '',
+          email TEXT NOT NULL DEFAULT '',
+          phone TEXT NOT NULL DEFAULT '',
+          password_hash TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'approved',
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        )`
+      )
+      .run();
+
+    await inspectUsersTable(db, true);
+
+    for (const idxSql of [
+      'CREATE INDEX IF NOT EXISTS idx_users_role ON users (role)',
+      'CREATE INDEX IF NOT EXISTS idx_users_email ON users (email)',
+      'CREATE INDEX IF NOT EXISTS idx_users_phone ON users (phone)',
+    ]) {
+      try {
+        await db.prepare(idxSql).run();
+      } catch {
+        // Non-fatal
+      }
+    }
+
+    await db
+      .prepare(
+        `CREATE TABLE IF NOT EXISTS payment_requests (
+          id TEXT PRIMARY KEY,
+          client_name TEXT,
+          client_phone TEXT NOT NULL,
+          email TEXT DEFAULT '',
+          plan TEXT NOT NULL,
+          amount REAL NOT NULL DEFAULT 0,
+          days INTEGER NOT NULL DEFAULT 1,
+          method TEXT NOT NULL DEFAULT 'momo_pay',
+          status TEXT NOT NULL DEFAULT 'pending',
+          expiry INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        )`
+      )
+      .run();
+
+    try {
+      await db
+        .prepare(
+          'CREATE INDEX IF NOT EXISTS idx_payment_requests_created_at ON payment_requests (created_at DESC)'
+        )
+        .run();
+    } catch {
+      // Non-fatal
+    }
+
+    await db
+      .prepare(
+        `CREATE TABLE IF NOT EXISTS movies (
+          id TEXT PRIMARY KEY,
+          category TEXT NOT NULL DEFAULT '',
+          genre TEXT NOT NULL DEFAULT '',
+          data TEXT NOT NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        )`
+      )
+      .run();
+
+    await inspectMoviesTable(db, true);
+
+    for (const movieIdxSql of [
+      'CREATE INDEX IF NOT EXISTS idx_movies_category ON movies (category)',
+      'CREATE INDEX IF NOT EXISTS idx_movies_genre ON movies (genre)',
+      'CREATE INDEX IF NOT EXISTS idx_movies_created_at ON movies (created_at DESC)',
+    ]) {
+      try {
+        await db.prepare(movieIdxSql).run();
+      } catch {
+        // Non-fatal
+      }
+    }
+
+    await db
+      .prepare(
+        `CREATE TABLE IF NOT EXISTS site_settings (
+          key TEXT PRIMARY KEY,
+          value TEXT NOT NULL,
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        )`
+      )
+      .run();
+
+    schemaReadyStore = db;
+  })();
+
+  try {
+    await schemaInitPromise;
+  } finally {
+    schemaInitPromise = null;
+  }
+}
+
+interface StoredUserRow {
+  id: string;
+  role: 'admin' | 'customer';
+  name: string;
+  email: string;
+  phone: string;
+  passwordHash: string;
+  legacyPlainPassword: string;
+  status: string;
+}
+
+function mapUserRow(raw: Record<string, unknown>): StoredUserRow {
+  const roleVal =
+    String(raw.role || 'customer').trim().toLowerCase() === 'admin' ? 'admin' : 'customer';
+  return {
+    id: String(raw.id || ''),
+    role: roleVal,
+    name: String(raw.name || '').trim(),
+    email: String(raw.email || '').trim(),
+    phone: String(raw.phone ?? raw.client_phone ?? '').trim(),
+    passwordHash: String(raw.password_hash || '').trim(),
+    legacyPlainPassword: String(raw.password || '').trim(),
+    status: String(raw.status || 'approved').trim().toLowerCase() || 'approved',
+  };
+}
+
+async function listUsersByRole(db: SqlStore, role?: 'admin' | 'customer'): Promise<StoredUserRow[]> {
+  const res = role
+    ? await db.prepare('SELECT * FROM users WHERE LOWER(role) = ? LIMIT 100').bind(role).all()
+    : await db.prepare('SELECT * FROM users LIMIT 200').all();
+  return res.results.map((r) => mapUserRow(r));
+}
+
+async function upsertUserRow(
+  db: SqlStore,
+  input: {
+    id: string;
+    role: 'admin' | 'customer';
+    name?: string;
+    email: string;
+    phone: string;
+    passwordHash: string;
+    status?: string;
+  }
+): Promise<void> {
+  const meta = await inspectUsersTable(db);
+  const nowIso = new Date().toISOString();
+  const cols: string[] = ['id'];
+  const vals: unknown[] = [input.id];
+
+  if (meta.columns.has('role')) {
+    cols.push('role');
+    vals.push(input.role);
+  }
+  if (meta.columns.has('name')) {
+    cols.push('name');
+    vals.push(input.name ?? '');
+  }
+  if (meta.columns.has('email')) {
+    cols.push('email');
+    vals.push(input.email);
+  }
+  if (meta.columns.has('phone')) {
+    cols.push('phone');
+    vals.push(input.phone);
+  }
+  if (meta.columns.has('password_hash')) {
+    cols.push('password_hash');
+    vals.push(input.passwordHash);
+  }
+  if (meta.columns.has('status')) {
+    cols.push('status');
+    vals.push(input.status || 'approved');
+  }
+  if (meta.columns.has('created_at')) {
+    cols.push('created_at');
+    vals.push(nowIso);
+  }
+  if (meta.columns.has('updated_at')) {
+    cols.push('updated_at');
+    vals.push(nowIso);
+  }
+
+  const placeholders = cols.map(() => '?').join(', ');
+  const updates = cols
+    .filter((c) => c !== 'id' && c !== 'created_at')
+    .map((c) => `${c} = excluded.${c}`)
+    .join(', ');
+
+  await db
+    .prepare(
+      `INSERT INTO users (${cols.join(', ')}) VALUES (${placeholders})
+       ON CONFLICT(id) DO UPDATE SET ${updates}`
+    )
+    .bind(...vals)
+    .run();
+}
+
+function inferDaysFromPlan(planName: string): number {
+  const p = planName.toLowerCase();
+  if (p.includes('week')) return 7;
+  if (p.includes('month') || p.includes('vip')) return 30;
+  if (p.includes('year')) return 365;
+  return 1;
+}
+
+function normalizePaymentRow(row: Record<string, unknown>) {
+  const plan = String(row.plan || 'Subscription').trim();
+  const days = Math.max(1, Number(row.days || inferDaysFromPlan(plan)));
+  const rawCreated = row.created_at;
+  let createdAtStr = new Date().toISOString();
+  let createdMs = Date.now();
+  if (typeof rawCreated === 'number' && Number.isFinite(rawCreated)) {
+    createdMs = rawCreated > 1e12 ? rawCreated : rawCreated * 1000;
+    createdAtStr = new Date(createdMs).toISOString();
+  } else if (typeof rawCreated === 'string' && rawCreated.trim()) {
+    const parsed = Date.parse(
+      rawCreated.includes('T') ? rawCreated : rawCreated.replace(' ', 'T') + 'Z'
+    );
+    const altParsed = Date.parse(rawCreated);
+    createdMs = Number.isFinite(parsed)
+      ? parsed
+      : Number.isFinite(altParsed)
+        ? altParsed
+        : Date.now();
+    createdAtStr = Number.isFinite(parsed) ? new Date(parsed).toISOString() : rawCreated;
+  }
+
+  const status = row.status === 'approved' || row.status === 'blocked' ? row.status : 'pending';
+  const rawExpiry = Number(row.expiry || 0);
+  const expiry =
+    status === 'approved'
+      ? rawExpiry > 0
+        ? rawExpiry
+        : createdMs + days * 86400000
+      : 0;
+
+  return {
+    id: String(row.id ?? ''),
+    client_name: row.client_name ?? row.name ?? null,
+    name: row.client_name ?? row.name ?? null,
+    client_phone: String(row.client_phone ?? row.phone ?? '').trim(),
+    phone: String(row.client_phone ?? row.phone ?? '').trim(),
+    email: String(row.email ?? '').trim(),
+    plan,
+    amount: Number(row.amount || 0),
+    days,
+    method: String(row.method ?? row.payment_method ?? 'momo_pay').trim(),
+    payment_method: String(row.method ?? row.payment_method ?? 'momo_pay').trim(),
+    status,
+    expiry,
+    created_at: createdAtStr,
+  };
+}
+
+async function insertPaymentRow(
+  db: SqlStore,
+  meta: PaymentTableMeta,
+  input: {
+    client_name: string | null;
+    client_phone: string;
+    email: string;
+    plan: string;
+    amount: number;
+    days: number;
+    method: string;
+    status: 'pending' | 'approved' | 'blocked';
+    expiry: number;
+  }
+) {
+  const nowIso = new Date().toISOString();
+  const cols: string[] = [];
+  const vals: unknown[] = [];
+  let generatedUuid: string | null = null;
+
+  if (meta.columns.has('id') && !meta.idIsIntegerPk) {
+    generatedUuid = crypto.randomUUID();
+    cols.push('id');
+    vals.push(generatedUuid);
+  }
+  if (meta.columns.has('client_name')) {
+    cols.push('client_name');
+    vals.push(input.client_name);
+  }
+  if (meta.columns.has('name')) {
+    cols.push('name');
+    vals.push(input.client_name);
+  }
+  if (meta.columns.has('client_phone')) {
+    cols.push('client_phone');
+    vals.push(input.client_phone);
+  }
+  if (meta.columns.has('phone')) {
+    cols.push('phone');
+    vals.push(input.client_phone);
+  }
+  if (meta.columns.has('email')) {
+    cols.push('email');
+    vals.push(input.email);
+  }
+  if (meta.columns.has('plan')) {
+    cols.push('plan');
+    vals.push(input.plan);
+  }
+  if (meta.columns.has('amount')) {
+    cols.push('amount');
+    vals.push(input.amount);
+  }
+  if (meta.columns.has('days')) {
+    cols.push('days');
+    vals.push(input.days);
+  }
+  if (meta.columns.has('method')) {
+    cols.push('method');
+    vals.push(input.method);
+  }
+  if (meta.columns.has('payment_method')) {
+    cols.push('payment_method');
+    vals.push(input.method);
+  }
+  if (meta.columns.has('status')) {
+    cols.push('status');
+    vals.push(input.status);
+  }
+  if (meta.columns.has('expiry')) {
+    cols.push('expiry');
+    vals.push(input.expiry);
+  }
+  if (meta.columns.has('created_at')) {
+    cols.push('created_at');
+    vals.push(nowIso);
+  }
+
+  const placeholders = cols.map(() => '?').join(', ');
+  const insertSql = `INSERT INTO payment_requests (${cols.join(', ')}) VALUES (${placeholders})`;
+  const insertResult = await db.prepare(insertSql).bind(...vals).run();
+
+  let savedRow: Record<string, unknown> | null = null;
+  if (generatedUuid) {
+    savedRow = await db
+      .prepare('SELECT * FROM payment_requests WHERE id = ?')
+      .bind(generatedUuid)
+      .first();
+  } else if (insertResult.meta?.last_row_id !== undefined) {
+    savedRow = await db
+      .prepare('SELECT * FROM payment_requests WHERE rowid = ?')
+      .bind(insertResult.meta.last_row_id)
+      .first();
+  }
+
+  if (!savedRow) {
+    return normalizePaymentRow({
+      id: generatedUuid || String(insertResult.meta?.last_row_id || crypto.randomUUID()),
+      client_name: input.client_name,
+      client_phone: input.client_phone,
+      email: input.email,
+      plan: input.plan,
+      amount: input.amount,
+      days: input.days,
+      method: input.method,
+      status: input.status,
+      expiry: input.expiry,
+      created_at: nowIso,
+    });
+  }
+  return normalizePaymentRow(savedRow);
+}
+
+function sanitizeAssetUrlServer(raw?: unknown): string {
+  const val = typeof raw === 'string' ? raw.trim() : '';
+  if (!val) return '';
+  if (/^(javascript|vbscript|data:text\/html):/i.test(val)) return '';
+  if (
+    val.startsWith('/') ||
+    val.startsWith('blob:') ||
+    val.startsWith('data:image/') ||
+    /^https?:\/\//i.test(val)
+  ) {
+    return val;
+  }
+  return '';
+}
+
+function parseTagsServer(...sources: unknown[]): string[] {
+  const tokens: string[] = [];
+  for (const s of sources) {
+    if (Array.isArray(s)) {
+      for (const item of s) {
+        if (typeof item === 'string') tokens.push(item);
+      }
+    } else if (typeof s === 'string') {
+      tokens.push(...s.split(','));
+    }
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const t of tokens) {
+    const clean = t.trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+  }
+  return out;
+}
+
+function normalizeMovieRow(row: Record<string, unknown>): Record<string, unknown> | null {
+  let d: Record<string, unknown> = row;
+  if (typeof row.data === 'string' && row.data.trim()) {
+    try {
+      const parsed = JSON.parse(row.data) as Record<string, unknown>;
+      if (parsed && typeof parsed === 'object') d = { ...row, ...parsed };
+    } catch {
+      // Keep row fields
+    }
+  }
+  const id = String(d.id || row.id || '').trim();
+  const title = String(d.title || '').trim();
+  if (!id || !title) return null;
+
+  const genresArr = parseTagsServer(d.genres, d.genre);
+  const categoriesArr = parseTagsServer(d.categories, d.category);
+  const effectiveGenres = genresArr.length > 0 ? genresArr : categoriesArr;
+  const effectiveCategories = categoriesArr.length > 0 ? categoriesArr : genresArr;
+  const parsedCreated = Number(d.createdAt);
+  const createdMs =
+    Number.isFinite(parsedCreated) && parsedCreated > 0
+      ? parsedCreated
+      : typeof row.created_at === 'string' && Number.isFinite(Date.parse(row.created_at))
+        ? Date.parse(row.created_at)
+        : Date.now();
+
+  return {
+    id,
+    title,
+    year: d.year !== undefined && d.year !== null ? String(d.year) : '',
+    duration: typeof d.duration === 'string' ? d.duration : '',
+    rating: d.rating !== undefined && d.rating !== null ? String(d.rating) : '',
+    category: effectiveCategories.join(', '),
+    categories: effectiveCategories,
+    genre: effectiveGenres.join(', '),
+    genres: effectiveGenres,
+    actors: typeof d.actors === 'string' ? d.actors : '',
+    label: typeof d.label === 'string' ? d.label : typeof d.badge === 'string' ? d.badge : '',
+    description: typeof d.description === 'string' ? d.description : '',
+    poster: (() => {
+      const p = sanitizeAssetUrlServer(d.poster || d.posterUrl);
+      if (p === '/assets/poster-1-2uyeHf5b.jpg' || (id === 'grace-abounding' && !p)) {
+        return '/posters/grace-abounding.jpg';
+      }
+      if (id === 'blood-river' && !p) return '/posters/blood-river.jpg';
+      if (id === 'god-of-war' && !p) return '/posters/god-of-war.jpg';
+      return p;
+    })(),
+    video: sanitizeAssetUrlServer(d.video || d.videoUrl || d.downloadUrl),
+    createdAt: createdMs,
+  };
+}
+
+async function upsertMovieRow(
+  db: SqlStore,
+  meta: MoviesTableMeta,
+  movie: Record<string, unknown>
+): Promise<void> {
+  const id = String(movie.id || '').trim();
+  if (!id) return;
+  const nowIso = new Date().toISOString();
+  const genresArr = parseTagsServer(movie.genres, movie.genre);
+  const categoriesArr = parseTagsServer(movie.categories, movie.category);
+  const cleanPoster = sanitizeAssetUrlServer(movie.poster);
+  const cleanVideo = sanitizeAssetUrlServer(movie.video);
+
+  const parsedCreatedMs = Number(movie.createdAt);
+  const createdMs =
+    Number.isFinite(parsedCreatedMs) && parsedCreatedMs > 0 ? parsedCreatedMs : Date.now();
+  const createdIso = new Date(Math.min(createdMs, Date.now() + 86400000 * 3650)).toISOString();
+
+  const normalizedDoc = {
+    id,
+    title: String(movie.title || '').trim(),
+    year: String(movie.year || ''),
+    duration: String(movie.duration || ''),
+    rating: String(movie.rating || ''),
+    category: categoriesArr.join(', '),
+    categories: categoriesArr,
+    genre: genresArr.join(', '),
+    genres: genresArr,
+    actors: String(movie.actors || ''),
+    label: String(movie.label || ''),
+    description: String(movie.description || ''),
+    poster: cleanPoster,
+    posterUrl: cleanPoster,
+    video: cleanVideo,
+    videoUrl: cleanVideo,
+    createdAt: createdMs,
+  };
+
+  if (meta.hasDataJsonCol) {
+    const cols = ['id', 'data'];
+    const vals: unknown[] = [id, JSON.stringify(normalizedDoc)];
+    const updateParts = ['data = excluded.data'];
+    if (meta.columns.has('category')) {
+      cols.push('category');
+      vals.push(normalizedDoc.category);
+      updateParts.push('category = excluded.category');
+    }
+    if (meta.columns.has('genre')) {
+      cols.push('genre');
+      vals.push(normalizedDoc.genre);
+      updateParts.push('genre = excluded.genre');
+    }
+    if (meta.columns.has('created_at')) {
+      cols.push('created_at');
+      vals.push(createdIso);
+    }
+    if (meta.columns.has('updated_at')) {
+      cols.push('updated_at');
+      vals.push(nowIso);
+      updateParts.push('updated_at = excluded.updated_at');
+    }
+    const placeholders = cols.map(() => '?').join(', ');
+    await db
+      .prepare(
+        `INSERT INTO movies (${cols.join(', ')})
+         VALUES (${placeholders})
+         ON CONFLICT(id) DO UPDATE SET ${updateParts.join(', ')}`
+      )
+      .bind(...vals)
+      .run();
+    return;
+  }
+}
+
+async function readR2JsonDocOptional<T>(r2WorkerBase: string, key: string): Promise<T | null> {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 3000) : null;
+  try {
+    const url = `${r2WorkerBase}/file/${encodeURIComponent(key)}?t=${Date.now()}`;
+    const res = await fetch(url, {
+      method: 'GET',
+      signal: controller ? controller.signal : undefined,
+    });
+    if (!res.ok) return null;
+    const raw = await res.text();
+    if (!raw || raw.trim().startsWith('<')) return null;
+    const parsed = JSON.parse(raw) as T;
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function loadCatalogFromR2AndStore(
+  db: SqlStore,
+  options: { forceSeed?: boolean } = {}
+): Promise<{
+  movies: Record<string, unknown>[];
+  seasons: unknown[];
+  episodes: unknown[];
+  settings: Record<string, unknown> | null;
+  banners: unknown[];
+  liveTvChannels: unknown[];
+  likes: Record<string, unknown>;
+  comments: Record<string, unknown>;
+  didSeed: boolean;
+}> {
+  const [moviesRes, batchDocs, seedMarker] = await Promise.all([
+    db.prepare('SELECT * FROM movies').all(),
+    readSiteSettingsBatch(db, ['series_v1', 'settings_v1', 'media_v1', 'social_v1']),
+    readSiteSettingJson<{ seeded?: boolean }>(db, 'catalog_seed_v1'),
+  ]);
+
+  let movies = moviesRes.results
+    .map((r) => normalizeMovieRow(r))
+    .filter((x): x is Record<string, unknown> => Boolean(x));
+
+  const seriesDoc = batchDocs.series_v1 as { seasons?: unknown[]; episodes?: unknown[] } | undefined;
+  const settingsDoc = batchDocs.settings_v1 as Record<string, unknown> | undefined;
+  const mediaDoc = batchDocs.media_v1 as
+    | { banners?: unknown[]; liveTvChannels?: unknown[] }
+    | undefined;
+  const socialDoc = batchDocs.social_v1 as
+    | { likes?: Record<string, unknown>; comments?: Record<string, unknown> }
+    | undefined;
+
+  let seasons = Array.isArray(seriesDoc?.seasons) ? seriesDoc!.seasons : [];
+  let episodes = Array.isArray(seriesDoc?.episodes) ? seriesDoc!.episodes : [];
+  let settings = settingsDoc && typeof settingsDoc === 'object' ? settingsDoc : null;
+  let banners = Array.isArray(mediaDoc?.banners) ? mediaDoc!.banners : [];
+  let liveTvChannels = Array.isArray(mediaDoc?.liveTvChannels) ? mediaDoc!.liveTvChannels : [];
+  let likes = socialDoc?.likes && typeof socialDoc.likes === 'object' ? socialDoc.likes : {};
+  let comments =
+    socialDoc?.comments && typeof socialDoc.comments === 'object' ? socialDoc.comments : {};
+
+  let didSeed = false;
+  if ((movies.length === 0 && !seedMarker?.seeded) || options.forceSeed) {
+    const r2Base = resolveR2WorkerBaseUrl();
+    const [r2Movies, r2Series, r2Settings, r2Media, r2Social] = await Promise.all([
+      readR2JsonDocOptional<{ items?: Record<string, unknown>[] }>(r2Base, 'vjemma_db_movies_v1.json'),
+      readR2JsonDocOptional<{ seasons?: unknown[]; episodes?: unknown[] }>(
+        r2Base,
+        'vjemma_db_series_v1.json'
+      ),
+      readR2JsonDocOptional<{ settings?: Record<string, unknown> }>(
+        r2Base,
+        'vjemma_db_settings_v1.json'
+      ),
+      readR2JsonDocOptional<{ banners?: unknown[]; liveTvChannels?: unknown[] }>(
+        r2Base,
+        'vjemma_db_media_v1.json'
+      ),
+      readR2JsonDocOptional<{
+        likes?: Record<string, unknown>;
+        comments?: Record<string, unknown>;
+      }>(r2Base, 'vjemma_db_social_v1.json'),
+    ]);
+
+    const mMeta = await inspectMoviesTable(db);
+    const existingIds = new Set(movies.map((m) => String(m.id || '').trim()));
+    const seedById = new Map<string, Record<string, unknown>>(
+      SEED_MOVIES.map((m) => [m.id, { ...m }])
+    );
+    const rawSourceMovies =
+      Array.isArray(r2Movies?.items) && r2Movies!.items.length > 0
+        ? r2Movies!.items
+        : SEED_MOVIES.map((m) => ({ ...m }));
+
+    for (const rawItem of rawSourceMovies) {
+      const itemId = String(rawItem.id || '').trim();
+      if (!itemId || existingIds.has(itemId)) continue;
+      const staticSeed = seedById.get(itemId);
+      const itemToSave: Record<string, unknown> = { ...rawItem };
+      if (staticSeed) {
+        const curPoster = String(itemToSave.poster || '').trim();
+        if (!curPoster || curPoster === '/assets/poster-1-2uyeHf5b.jpg') {
+          itemToSave.poster = staticSeed.poster;
+          itemToSave.posterUrl = staticSeed.poster;
+        }
+      }
+      await upsertMovieRow(db, mMeta, itemToSave);
+      existingIds.add(itemId);
+      didSeed = true;
+    }
+
+    for (const staticMovie of SEED_MOVIES) {
+      if (!existingIds.has(staticMovie.id)) {
+        await upsertMovieRow(db, mMeta, { ...staticMovie });
+        existingIds.add(staticMovie.id);
+        didSeed = true;
+      }
+    }
+
+    const seededRes = await db.prepare('SELECT * FROM movies').all();
+    movies = seededRes.results
+      .map((r) => normalizeMovieRow(r))
+      .filter((x): x is Record<string, unknown> => Boolean(x));
+
+    if (seasons.length === 0 && episodes.length === 0) {
+      const r2Seasons = Array.isArray(r2Series?.seasons) ? r2Series!.seasons : [];
+      const r2Episodes = Array.isArray(r2Series?.episodes) ? r2Series!.episodes : [];
+      seasons = r2Seasons.length > 0 ? r2Seasons : SEED_SERIES.seasons.map((s) => ({ ...s }));
+      episodes = r2Episodes.length > 0 ? r2Episodes : SEED_SERIES.episodes.map((e) => ({ ...e }));
+      await writeSiteSettingJson(db, 'series_v1', { seasons, episodes });
+      didSeed = true;
+    }
+
+    if (!settings || Object.keys(settings).length === 0) {
+      settings =
+        r2Settings?.settings && typeof r2Settings.settings === 'object'
+          ? r2Settings.settings
+          : { ...SEED_SETTINGS };
+      await writeSiteSettingJson(db, 'settings_v1', settings);
+      didSeed = true;
+    }
+
+    if (banners.length === 0 && liveTvChannels.length === 0) {
+      const r2Banners = Array.isArray(r2Media?.banners) ? r2Media!.banners : [];
+      const r2Channels = Array.isArray(r2Media?.liveTvChannels) ? r2Media!.liveTvChannels : [];
+      banners = r2Banners.length > 0 ? r2Banners : SEED_MEDIA.banners.map((b) => ({ ...b }));
+      liveTvChannels = r2Channels;
+      await writeSiteSettingJson(db, 'media_v1', { banners, liveTvChannels });
+      didSeed = true;
+    }
+
+    if (Object.keys(likes).length === 0 && Object.keys(comments).length === 0) {
+      likes = r2Social?.likes || { ...SEED_SOCIAL.likes };
+      comments = r2Social?.comments || { ...SEED_SOCIAL.comments };
+      await writeSiteSettingJson(db, 'social_v1', { likes, comments });
+      didSeed = true;
+    }
+
+    if (movies.length > 0) {
+      await writeSiteSettingJson(db, 'catalog_seed_v1', {
+        seeded: true,
+        version: 1,
+        seededAt: new Date().toISOString(),
+      });
+    }
+  }
+
+  movies.sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+
+  return {
+    movies,
+    seasons,
+    episodes,
+    settings,
+    banners,
+    liveTvChannels,
+    likes,
+    comments,
+    didSeed,
+  };
+}
+
+function buildCategoriesAndGenresFromSettings(settings: Record<string, unknown> | null) {
+  const genreLine =
+    settings && typeof settings.genreLine === 'string' && settings.genreLine.trim()
+      ? settings.genreLine
+      : SEED_SETTINGS.genreLine;
+  const categoryLine =
+    settings && typeof settings.categoryLine === 'string' && settings.categoryLine.trim()
+      ? settings.categoryLine
+      : SEED_SETTINGS.categoryLine;
+
+  const genres = parseTagsServer(genreLine).map((name, idx) => ({ id: `gen_${idx}`, name }));
+  const categories = parseTagsServer(categoryLine).map((name, idx) => ({ id: `cat_${idx}`, name }));
+  return { categories, genres };
+}
+
+export function createApiRouter(): express.Router {
+  const router = express.Router();
+
+  router.use((req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+    const cors = getCorsHeaders(req);
+    for (const [k, v] of Object.entries(cors)) {
+      res.setHeader(k, v);
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
+  router.use(express.json({ limit: '6mb' }));
+
+  router.get('/health', async (req: ExpressRequest, res: ExpressResponse) => {
+    try {
+      const db = getSqlStore();
+      await ensureTables(db);
+      sendJson(req, res, {
+        ok: true,
+        platform: process.env.VERCEL ? 'vercel' : 'node',
+        r2WorkerUrl: resolveR2WorkerBaseUrl(),
+      });
+    } catch (err) {
+      sendJson(
+        req,
+        res,
+        {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Server health check failed',
+        },
+        500
+      );
+    }
+  });
+
+  router.get('/admin/status', async (req: ExpressRequest, res: ExpressResponse) => {
+    try {
+      const db = getSqlStore();
+      await ensureTables(db);
+      const envPwd = String(process.env.ADMIN_PASSWORD || '').trim();
+      const adminRows = await listUsersByRole(db, 'admin');
+      const adminRow = adminRows[0] || null;
+      const storedAuth = await readSiteSettingJson<{ hash?: string }>(db, 'admin_auth');
+      const authCheck = await verifyAdminToken(req, db);
+      sendJson(req, res, {
+        ok: true,
+        configured: Boolean(envPwd || adminRow?.passwordHash || storedAuth?.hash),
+        envLocked: Boolean(envPwd),
+        authenticated: authCheck.ok,
+        email: authCheck.email || null,
+        phoneConfigured: Boolean(adminRow?.phone),
+      });
+    } catch (err) {
+      sendJson(
+        req,
+        res,
+        { ok: false, error: err instanceof Error ? err.message : 'Admin status error' },
+        500
+      );
+    }
+  });
+
+  router.post('/admin/login', async (req: ExpressRequest, res: ExpressResponse) => {
+    try {
+      const db = getSqlStore();
+      await ensureTables(db);
+      const body = (req.body || {}) as {
+        identifier?: string;
+        email?: string;
+        phone?: string;
+        password?: string;
+      };
+      const rawIdentifier = String(body.identifier || body.email || body.phone || '').trim();
+      const identifierLower = rawIdentifier.toLowerCase();
+      const providedEmail = String(body.email || '').trim().toLowerCase();
+      const providedPhone = String(body.phone || '').trim();
+      const password = String(body.password || '');
+
+      if (!rawIdentifier || !password) {
+        sendJson(req, res, { error: 'Enter Admin Email or Phone Number and Password.' }, 400);
+        return;
+      }
+
+      const adminRows = await listUsersByRole(db, 'admin');
+      const adminRow = adminRows[0] || null;
+      const allowedAdminEmail = (adminRow?.email || LOCKED_ADMIN_EMAIL).toLowerCase();
+      const allowedAdminPhone =
+        adminRow?.phone || String(process.env.ADMIN_PHONE || DEFAULT_ADMIN_PHONE).trim();
+      const allowedPhoneKey = normalizePhoneKey(allowedAdminPhone);
+      const idPhoneKey = normalizePhoneKey(rawIdentifier);
+      const bodyPhoneKey = normalizePhoneKey(providedPhone);
+
+      const idMatchesAdmin =
+        identifierLower === 'admin' ||
+        identifierLower === LOCKED_ADMIN_EMAIL.toLowerCase() ||
+        identifierLower === allowedAdminEmail ||
+        (Boolean(idPhoneKey) &&
+          (idPhoneKey === allowedPhoneKey ||
+            idPhoneKey === normalizePhoneKey(DEFAULT_ADMIN_PHONE)));
+
+      if (!idMatchesAdmin) {
+        sendJson(req, res, { error: 'Access denied: Invalid Admin credentials.' }, 401);
+        return;
+      }
+      if (
+        providedEmail &&
+        providedEmail !== LOCKED_ADMIN_EMAIL.toLowerCase() &&
+        providedEmail !== allowedAdminEmail
+      ) {
+        sendJson(req, res, { error: 'Access denied: Admin email mismatch.' }, 401);
+        return;
+      }
+      if (
+        adminRow?.phone &&
+        bodyPhoneKey &&
+        bodyPhoneKey !== normalizePhoneKey(adminRow.phone) &&
+        bodyPhoneKey !== normalizePhoneKey(DEFAULT_ADMIN_PHONE)
+      ) {
+        sendJson(req, res, { error: 'Access denied: Admin phone mismatch.' }, 401);
+        return;
+      }
+
+      const envPwd = String(process.env.ADMIN_PASSWORD || '').trim();
+      const effectivePhone =
+        providedPhone || adminRow?.phone || (idPhoneKey ? rawIdentifier : DEFAULT_ADMIN_PHONE);
+      const effectiveEmail =
+        adminRow?.email ||
+        (providedEmail && providedEmail.includes('@') ? providedEmail : LOCKED_ADMIN_EMAIL);
+
+      if (envPwd) {
+        if (!timingSafeEqualStrings(password, envPwd)) {
+          sendJson(req, res, { error: 'Incorrect Admin Password.' }, 401);
+          return;
+        }
+        if (!adminRow || !adminRow.passwordHash) {
+          const hash = hashPasswordPbkdf2(envPwd);
+          await upsertUserRow(db, {
+            id: adminRow?.id || 'admin_primary',
+            role: 'admin',
+            name: 'Admin',
+            email: effectiveEmail,
+            phone: effectivePhone,
+            passwordHash: hash,
+            status: 'approved',
+          });
+        }
+      } else if (adminRow?.passwordHash) {
+        if (!verifyPasswordPbkdf2(password, adminRow.passwordHash)) {
+          sendJson(req, res, { error: 'Incorrect Admin Password.' }, 401);
+          return;
+        }
+      } else {
+        const storedAuth = await readSiteSettingJson<{ hash?: string }>(db, 'admin_auth');
+        if (storedAuth?.hash) {
+          if (!verifyPasswordPbkdf2(password, storedAuth.hash)) {
+            sendJson(req, res, { error: 'Incorrect Admin Password.' }, 401);
+            return;
+          }
+          await upsertUserRow(db, {
+            id: adminRow?.id || 'admin_primary',
+            role: 'admin',
+            name: 'Admin',
+            email: effectiveEmail,
+            phone: effectivePhone,
+            passwordHash: storedAuth.hash,
+            status: 'approved',
+          });
+        } else {
+          if (password.length < 4) {
+            sendJson(req, res, { error: 'Admin password must be at least 4 characters.' }, 400);
+            return;
+          }
+          const hash = hashPasswordPbkdf2(password);
+          await upsertUserRow(db, {
+            id: 'admin_primary',
+            role: 'admin',
+            name: 'Admin',
+            email: effectiveEmail,
+            phone: effectivePhone,
+            passwordHash: hash,
+            status: 'approved',
+          });
+          await writeSiteSettingJson(db, 'admin_auth', {
+            hash,
+            claimedAt: new Date().toISOString(),
+          });
+        }
+      }
+
+      const token = await signAdminToken(db, effectiveEmail);
+      sendJson(req, res, {
+        ok: true,
+        token,
+        email: effectiveEmail,
+        phone: effectivePhone,
+      });
+    } catch (err) {
+      sendJson(
+        req,
+        res,
+        { error: err instanceof Error ? err.message : 'Admin login failed.' },
+        500
+      );
+    }
+  });
+
+  router.post('/admin/password', async (req: ExpressRequest, res: ExpressResponse) => {
+    try {
+      const db = getSqlStore();
+      await ensureTables(db);
+      const auth = await verifyAdminToken(req, db);
+      if (!auth.ok) {
+        sendJson(req, res, { error: 'Admin authentication required.' }, 401);
+        return;
+      }
+      if (String(process.env.ADMIN_PASSWORD || '').trim()) {
+        sendJson(
+          req,
+          res,
+          { error: 'Admin password is managed by server ADMIN_PASSWORD environment secret.' },
+          400
+        );
+        return;
+      }
+      const body = (req.body || {}) as { newPassword?: string };
+      const nextPwd = String(body.newPassword || '').trim();
+      if (nextPwd.length < 6) {
+        sendJson(req, res, { error: 'Admin password must be at least 6 characters.' }, 400);
+        return;
+      }
+      const hash = hashPasswordPbkdf2(nextPwd);
+      const adminRows = await listUsersByRole(db, 'admin');
+      const adminRow = adminRows[0];
+      await upsertUserRow(db, {
+        id: adminRow?.id || 'admin_primary',
+        role: 'admin',
+        name: adminRow?.name || 'Admin',
+        email: adminRow?.email || LOCKED_ADMIN_EMAIL,
+        phone: adminRow?.phone || DEFAULT_ADMIN_PHONE,
+        passwordHash: hash,
+        status: 'approved',
+      });
+      await writeSiteSettingJson(db, 'admin_auth', {
+        hash,
+        updatedAt: new Date().toISOString(),
+      });
+      sendJson(req, res, { ok: true });
+    } catch (err) {
+      sendJson(
+        req,
+        res,
+        { error: err instanceof Error ? err.message : 'Could not update Admin password.' },
+        500
+      );
+    }
+  });
+
+  const handleCustomerLogin = async (req: ExpressRequest, res: ExpressResponse) => {
+    try {
+      const db = getSqlStore();
+      await ensureTables(db);
+      const body = (req.body || {}) as {
+        phone?: string;
+        email?: string;
+        password?: string;
+        name?: string;
+      };
+      const cleanPhone = String(body.phone || '').trim();
+      const cleanEmail = String(body.email || '').trim().toLowerCase();
+      const password = String(body.password || '');
+      const cleanName = String(body.name || '').trim();
+      const phoneKey = normalizePhoneKey(cleanPhone);
+
+      if (!cleanPhone || phoneKey.length < 7) {
+        sendJson(req, res, { ok: false, error: 'Enter a valid Phone Number.' }, 400);
+        return;
+      }
+      if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        sendJson(req, res, { ok: false, error: 'Enter a valid Email Address.' }, 400);
+        return;
+      }
+      if (!password || password.length < 4) {
+        sendJson(
+          req,
+          res,
+          { ok: false, error: 'Password must be at least 4 characters.' },
+          400
+        );
+        return;
+      }
+
+      const customerRows = await listUsersByRole(db, 'customer');
+      const emailMatches = customerRows.filter((u) => u.email.toLowerCase() === cleanEmail);
+      const phoneMatches = customerRows.filter(
+        (u) => u.phone === cleanPhone || (phoneKey && normalizePhoneKey(u.phone) === phoneKey)
+      );
+
+      const matchedMap = new Map<string, StoredUserRow>();
+      for (const row of [...emailMatches, ...phoneMatches]) {
+        if (row.id) matchedMap.set(row.id, row);
+      }
+      const matchedUsers = Array.from(matchedMap.values());
+
+      if (matchedUsers.some((u) => u.status === 'blocked')) {
+        sendJson(req, res, { ok: false, error: 'Your account has been blocked by Admin.' }, 403);
+        return;
+      }
+
+      let activeUser: StoredUserRow | null = null;
+      if (matchedUsers.length > 0) {
+        for (const candidate of matchedUsers) {
+          let passwordMatches = false;
+          if (candidate.passwordHash) {
+            passwordMatches = verifyPasswordPbkdf2(password, candidate.passwordHash);
+          } else if (candidate.legacyPlainPassword) {
+            passwordMatches = timingSafeEqualStrings(password, candidate.legacyPlainPassword);
+          }
+          if (passwordMatches) {
+            activeUser = candidate;
+            break;
+          }
+        }
+        if (!activeUser) {
+          sendJson(
+            req,
+            res,
+            { ok: false, error: 'Incorrect password for this Email or Phone Number.' },
+            401
+          );
+          return;
+        }
+      } else {
+        const passwordHash = hashPasswordPbkdf2(password);
+        const newId = `cust_${crypto.randomUUID()}`;
+        const newName = cleanName || cleanEmail.split('@')[0];
+        await upsertUserRow(db, {
+          id: newId,
+          role: 'customer',
+          name: newName,
+          email: cleanEmail,
+          phone: cleanPhone,
+          passwordHash,
+          status: 'approved',
+        });
+        activeUser = {
+          id: newId,
+          role: 'customer',
+          name: newName,
+          email: cleanEmail,
+          phone: cleanPhone,
+          passwordHash,
+          legacyPlainPassword: '',
+          status: 'approved',
+        };
+      }
+
+      const prRes = await db.prepare('SELECT * FROM payment_requests').all();
+      const prRows = prRes.results
+        .map((r) => normalizePaymentRow(r))
+        .filter(
+          (r) =>
+            (r.email && r.email.toLowerCase() === activeUser!.email.toLowerCase()) ||
+            (r.client_phone &&
+              (r.client_phone === activeUser!.phone ||
+                (phoneKey && normalizePhoneKey(r.client_phone) === phoneKey)))
+        );
+
+      const now = Date.now();
+      if (prRows.some((r) => r.status === 'blocked')) {
+        sendJson(req, res, { ok: false, error: 'Your account has been blocked by Admin.' }, 403);
+        return;
+      }
+      const activePr = prRows.find((r) => r.status === 'approved' && r.expiry > now);
+      const pendingPr = prRows.find((r) => r.status === 'pending');
+
+      const token = await signCustomerToken(db, {
+        id: activeUser.id,
+        email: activeUser.email,
+        phone: activeUser.phone,
+      });
+
+      sendJson(req, res, {
+        ok: true,
+        token,
+        user: {
+          id: activeUser.id,
+          name: activeUser.name,
+          email: activeUser.email,
+          phone: activeUser.phone,
+          role: 'customer',
+          subscribed: Boolean(activePr),
+          plan: activePr ? activePr.plan : null,
+          status: activePr ? 'approved' : pendingPr ? 'pending' : 'approved',
+          expiry: activePr ? activePr.expiry : 0,
+        },
+      });
+    } catch (err) {
+      sendJson(
+        req,
+        res,
+        { ok: false, error: err instanceof Error ? err.message : 'Customer sign-in failed.' },
+        500
+      );
+    }
+  };
+
+  router.post('/customer/login', handleCustomerLogin);
+  router.post('/auth/login', handleCustomerLogin);
+
+  router.get('/payment-requests', async (req: ExpressRequest, res: ExpressResponse) => {
+    try {
+      const db = getSqlStore();
+      await ensureTables(db);
+      const auth = await verifyAdminToken(req, db);
+      const qPhone = String(req.query.phone || '').trim();
+      const qEmail = String(req.query.email || '').trim().toLowerCase();
+      const reqLimit = Math.max(1, Math.min(100, Number(req.query.limit || 50) || 50));
+      const reqOffset = Math.max(0, Number(req.query.offset || 0) || 0);
+
+      if (!auth.ok && !qPhone && !qEmail) {
+        sendJson(
+          req,
+          res,
+          { ok: false, error: 'Admin authentication required to list all payment requests.' },
+          401
+        );
+        return;
+      }
+
+      const pMeta = await inspectPaymentTable(db);
+      const orderCol = pMeta.columns.has('created_at') ? 'created_at DESC, rowid DESC' : 'rowid DESC';
+      let rawRows: Record<string, unknown>[] = [];
+      if (!auth.ok && (qPhone || qEmail)) {
+        const conditions: string[] = [];
+        const bindings: unknown[] = [];
+        const qPhoneKey = normalizePhoneKey(qPhone);
+        if (qPhone) {
+          if (pMeta.columns.has('client_phone')) {
+            conditions.push('client_phone = ?');
+            bindings.push(qPhone);
+            if (qPhoneKey) {
+              conditions.push('client_phone LIKE ?');
+              bindings.push(`%${qPhoneKey}`);
+            }
+          }
+          if (pMeta.columns.has('phone')) {
+            conditions.push('phone = ?');
+            bindings.push(qPhone);
+          }
+        }
+        if (qEmail && pMeta.columns.has('email')) {
+          conditions.push('LOWER(email) = ?');
+          bindings.push(qEmail);
+        }
+        const whereClause = conditions.length > 0 ? `WHERE (${conditions.join(' OR ')})` : '';
+        const result = await db
+          .prepare(`SELECT * FROM payment_requests ${whereClause} ORDER BY ${orderCol} LIMIT 20`)
+          .bind(...bindings)
+          .all();
+        rawRows = result.results;
+      } else {
+        const result = await db
+          .prepare(`SELECT * FROM payment_requests ORDER BY ${orderCol} LIMIT ? OFFSET ?`)
+          .bind(reqLimit, reqOffset)
+          .all();
+        rawRows = result.results;
+      }
+
+      let rows = rawRows.map((r) => normalizePaymentRow(r));
+      if (!auth.ok) {
+        const qPhoneKey = normalizePhoneKey(qPhone);
+        rows = rows.filter(
+          (r) =>
+            (qPhone &&
+              (r.client_phone === qPhone ||
+                (qPhoneKey && normalizePhoneKey(r.client_phone) === qPhoneKey))) ||
+            (qEmail && r.email.toLowerCase() === qEmail)
+        );
+      }
+      rows.sort((a, b) => {
+        const ta = Date.parse(a.created_at);
+        const tb = Date.parse(b.created_at);
+        return (Number.isFinite(tb) ? tb : 0) - (Number.isFinite(ta) ? ta : 0);
+      });
+
+      sendJson(req, res, { ok: true, rows });
+    } catch (err) {
+      sendJson(
+        req,
+        res,
+        { ok: false, error: err instanceof Error ? err.message : 'Failed to load payment requests.' },
+        500
+      );
+    }
+  });
+
+  router.post('/payment-requests', async (req: ExpressRequest, res: ExpressResponse) => {
+    try {
+      const db = getSqlStore();
+      await ensureTables(db);
+      const body = (req.body || {}) as Record<string, unknown>;
+      const clientNameRaw = String(body.client_name ?? body.name ?? '').trim();
+      const clientPhone = String(body.client_phone ?? body.phone ?? '').trim();
+      const email = String(body.email ?? '').trim();
+      const plan = String(body.plan ?? '').trim();
+      const amount = Number(body.amount ?? 0);
+      const days = Math.max(1, Number(body.days || inferDaysFromPlan(plan || 'Subscription')));
+      const rawMethod = String(body.method ?? body.paymentMethod ?? 'momo_pay').trim();
+
+      if (!clientPhone) {
+        sendJson(req, res, { ok: false, error: 'client_phone is required.' }, 400);
+        return;
+      }
+      if (!plan) {
+        sendJson(req, res, { ok: false, error: 'plan is required.' }, 400);
+        return;
+      }
+      if (!Number.isFinite(amount) || amount < 0) {
+        sendJson(req, res, { ok: false, error: 'amount must be a valid number.' }, 400);
+        return;
+      }
+
+      const auth = await verifyAdminToken(req, db);
+      const requestedStatus = String(body.status || 'pending').trim().toLowerCase();
+      const finalStatus: 'pending' | 'approved' | 'blocked' =
+        auth.ok && requestedStatus === 'approved' ? 'approved' : 'pending';
+      const finalExpiry =
+        finalStatus === 'approved'
+          ? Math.max(Date.now() + days * 86400000, Number(body.expiry || 0))
+          : 0;
+      const finalMethod = rawMethod || (auth.ok ? 'manual' : 'momo_pay');
+
+      const pMeta = await inspectPaymentTable(db);
+      const row = await insertPaymentRow(db, pMeta, {
+        client_name: clientNameRaw || null,
+        client_phone: clientPhone,
+        email: email || `${clientPhone.replace(/[^a-zA-Z0-9]/g, '') || 'client'}@vjemma.site`,
+        plan,
+        amount,
+        days,
+        method: finalMethod,
+        status: finalStatus,
+        expiry: finalExpiry,
+      });
+
+      const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https')
+        .split(',')[0]
+        .trim();
+      const host = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+        .split(',')[0]
+        .trim();
+      const origin = (
+        host ? `${proto}://${host}` : process.env.APP_URL || 'https://vjemma.site'
+      )
+        .trim()
+        .replace(/\/+$/, '');
+
+      const [approveToken, rejectToken] = await Promise.all([
+        signPaymentActionToken(db, { id: String(row.id), action: 'approve', days: row.days }),
+        signPaymentActionToken(db, { id: String(row.id), action: 'reject', days: row.days }),
+      ]);
+      const approveUrl = `${origin}/api/payment-requests/action?token=${encodeURIComponent(approveToken)}`;
+      const rejectUrl = `${origin}/api/payment-requests/action?token=${encodeURIComponent(rejectToken)}`;
+
+      sendJson(req, res, { ok: true, row, approveUrl, rejectUrl }, 201);
+    } catch (err) {
+      sendJson(
+        req,
+        res,
+        { ok: false, error: err instanceof Error ? err.message : 'Failed to save payment request.' },
+        500
+      );
+    }
+  });
+
+  router.get('/payment-requests/action', async (req: ExpressRequest, res: ExpressResponse) => {
+    const db = getSqlStore();
+    await ensureTables(db);
+    const ua = String(req.headers['user-agent'] || '').toLowerCase();
+    const purpose = String(req.headers.purpose || req.headers['sec-purpose'] || '').toLowerCase();
+    const isPreviewBot =
+      /whatsapp|facebookexternalhit|twitterbot|slackbot|telegrambot|discordbot|googlebot|bingbot|crawler|spider|preview/i.test(
+        ua
+      ) || purpose.includes('prefetch');
+
+    if (isPreviewBot) {
+      renderPaymentActionHtml(res, {
+        title: 'Payment Approval Link',
+        heading: 'VJ EMMA Payment Verification',
+        accentColor: '#d4af37',
+        message: 'Tap the link in WhatsApp to approve or reject this MTN MoMo subscription.',
+      });
+      return;
+    }
+
+    const token = String(req.query.token || '').trim();
+    const verified = await verifyPaymentActionToken(db, token);
+    if (!verified.ok || !verified.pid || !verified.action) {
+      renderPaymentActionHtml(res, {
+        title: 'Invalid Link',
+        heading: 'Invalid or Expired Link',
+        accentColor: '#f43f5e',
+        message: 'This approval link is invalid or expired. Use the Admin Panel as backup.',
+      });
+      return;
+    }
+
+    const pMeta = await inspectPaymentTable(db);
+    const idParam: string | number =
+      pMeta.idIsIntegerPk && /^\d+$/.test(verified.pid) ? Number(verified.pid) : verified.pid;
+    const existingRaw = await db
+      .prepare('SELECT * FROM payment_requests WHERE id = ?')
+      .bind(idParam)
+      .first();
+
+    if (!existingRaw) {
+      renderPaymentActionHtml(res, {
+        title: 'Not Found',
+        heading: 'Payment Request Not Found',
+        accentColor: '#f43f5e',
+        message: 'This payment request could not be found.',
+      });
+      return;
+    }
+
+    const existing = normalizePaymentRow(existingRaw);
+    const days = Math.max(
+      1,
+      Number(existing.days || verified.days || inferDaysFromPlan(existing.plan) || 1)
+    );
+
+    if (verified.action === 'approve') {
+      const nextExpiry =
+        existing.status === 'approved' && existing.expiry > Date.now()
+          ? existing.expiry
+          : Date.now() + days * 86400000;
+      await db
+        .prepare('UPDATE payment_requests SET status = ?, expiry = ?, days = ? WHERE id = ?')
+        .bind('approved', nextExpiry, days, idParam)
+        .run();
+      renderPaymentActionHtml(res, {
+        title: 'Payment Approved',
+        heading: 'PAYMENT APPROVED',
+        accentColor: '#10b981',
+        message: 'Customer now has full access to vjemma.site immediately.',
+        details: [
+          { label: 'Phone', value: existing.client_phone },
+          { label: 'Plan', value: `${existing.plan} (${days} ${days === 1 ? 'Day' : 'Days'})` },
+          { label: 'Amount', value: `UGX ${Number(existing.amount || 0).toLocaleString()}` },
+          { label: 'Expires', value: new Date(nextExpiry).toLocaleString() },
+        ],
+      });
+      return;
+    }
+
+    await db
+      .prepare('UPDATE payment_requests SET status = ?, expiry = ? WHERE id = ?')
+      .bind('blocked', 0, idParam)
+      .run();
+    renderPaymentActionHtml(res, {
+      title: 'Payment Rejected',
+      heading: 'PAYMENT REJECTED',
+      accentColor: '#f43f5e',
+      message: 'Payment request was rejected and access remains blocked.',
+      details: [
+        { label: 'Phone', value: existing.client_phone },
+        { label: 'Plan', value: existing.plan },
+        { label: 'Amount', value: `UGX ${Number(existing.amount || 0).toLocaleString()}` },
+      ],
+    });
+  });
+
+  router.patch('/payment-requests/:id', async (req: ExpressRequest, res: ExpressResponse) => {
+    try {
+      const db = getSqlStore();
+      await ensureTables(db);
+      const auth = await verifyAdminToken(req, db);
+      if (!auth.ok) {
+        sendJson(req, res, { ok: false, error: 'Admin login required to modify payment requests.' }, 401);
+        return;
+      }
+
+      const rawId = String(req.params.id || '').trim();
+      if (!rawId) {
+        sendJson(req, res, { ok: false, error: 'Missing payment request id.' }, 400);
+        return;
+      }
+      const pMeta = await inspectPaymentTable(db);
+      const idParam: string | number =
+        pMeta.idIsIntegerPk && /^\d+$/.test(rawId) ? Number(rawId) : rawId;
+
+      const body = (req.body || {}) as Record<string, unknown>;
+      const setClauses: string[] = [];
+      const setValues: unknown[] = [];
+
+      if (body.status !== undefined && pMeta.columns.has('status')) {
+        const nextStatus =
+          body.status === 'approved' || body.status === 'blocked' ? body.status : 'pending';
+        setClauses.push('status = ?');
+        setValues.push(nextStatus);
+      }
+      if (body.plan !== undefined && pMeta.columns.has('plan')) {
+        setClauses.push('plan = ?');
+        setValues.push(String(body.plan));
+      }
+      if (body.amount !== undefined && pMeta.columns.has('amount')) {
+        setClauses.push('amount = ?');
+        setValues.push(Number(body.amount || 0));
+      }
+      if (body.days !== undefined && pMeta.columns.has('days')) {
+        setClauses.push('days = ?');
+        setValues.push(Math.max(1, Number(body.days || 1)));
+      }
+      if (body.expiry !== undefined && pMeta.columns.has('expiry')) {
+        setClauses.push('expiry = ?');
+        setValues.push(Number(body.expiry || 0));
+      }
+      if (body.method !== undefined && pMeta.columns.has('method')) {
+        setClauses.push('method = ?');
+        setValues.push(String(body.method));
+      }
+
+      if (setClauses.length === 0) {
+        sendJson(req, res, { ok: false, error: 'No updatable columns provided.' }, 400);
+        return;
+      }
+
+      await db
+        .prepare(`UPDATE payment_requests SET ${setClauses.join(', ')} WHERE id = ?`)
+        .bind(...setValues, idParam)
+        .run();
+
+      const updated = await db
+        .prepare('SELECT * FROM payment_requests WHERE id = ?')
+        .bind(idParam)
+        .first();
+      if (!updated) {
+        sendJson(req, res, { ok: false, error: 'Payment request not found.' }, 404);
+        return;
+      }
+      sendJson(req, res, { ok: true, row: normalizePaymentRow(updated) });
+    } catch (err) {
+      sendJson(
+        req,
+        res,
+        { ok: false, error: err instanceof Error ? err.message : 'Failed to update payment request.' },
+        500
+      );
+    }
+  });
+
+  router.delete('/payment-requests/:id', async (req: ExpressRequest, res: ExpressResponse) => {
+    try {
+      const db = getSqlStore();
+      await ensureTables(db);
+      const auth = await verifyAdminToken(req, db);
+      if (!auth.ok) {
+        sendJson(req, res, { ok: false, error: 'Admin login required to delete payment requests.' }, 401);
+        return;
+      }
+
+      const rawId = String(req.params.id || '').trim();
+      if (!rawId) {
+        sendJson(req, res, { ok: false, error: 'Missing payment request id.' }, 400);
+        return;
+      }
+      const pMeta = await inspectPaymentTable(db);
+      const idParam: string | number =
+        pMeta.idIsIntegerPk && /^\d+$/.test(rawId) ? Number(rawId) : rawId;
+      await db.prepare('DELETE FROM payment_requests WHERE id = ?').bind(idParam).run();
+      sendJson(req, res, { ok: true });
+    } catch (err) {
+      sendJson(
+        req,
+        res,
+        { ok: false, error: err instanceof Error ? err.message : 'Failed to delete payment request.' },
+        500
+      );
+    }
+  });
+
+  const handleSeed = async (req: ExpressRequest, res: ExpressResponse) => {
+    try {
+      const db = getSqlStore();
+      await ensureTables(db);
+      const seedSecret = String(process.env.SEED_SECRET || '').trim();
+      if (seedSecret) {
+        const providedKey = String(req.query.key || '').trim();
+        const adminAuth = await verifyAdminToken(req, db);
+        if (!adminAuth.ok && !timingSafeEqualStrings(providedKey, seedSecret)) {
+          sendJson(req, res, { ok: false, error: 'Unauthorized seed key.' }, 401);
+          return;
+        }
+      }
+      const seeded = await loadCatalogFromR2AndStore(db, { forceSeed: true });
+      sendJson(req, res, {
+        ok: true,
+        didSeed: seeded.didSeed,
+        moviesCount: seeded.movies.length,
+        seasonsCount: seeded.seasons.length,
+        episodesCount: seeded.episodes.length,
+        bannersCount: seeded.banners.length,
+      });
+    } catch (err) {
+      sendJson(
+        req,
+        res,
+        { ok: false, error: err instanceof Error ? err.message : 'Failed to seed catalog.' },
+        500
+      );
+    }
+  };
+
+  router.get('/seed', handleSeed);
+  router.post('/seed', handleSeed);
+
+  router.get('/catalog', async (req: ExpressRequest, res: ExpressResponse) => {
+    try {
+      const db = getSqlStore();
+      await ensureTables(db);
+      const limitParam = Number(req.query.limit || 20);
+      const offsetParam = Number(req.query.offset || 0);
+      const limit = Number.isFinite(limitParam) && limitParam > 0 ? Math.min(50, Math.floor(limitParam)) : 20;
+      const offset = Number.isFinite(offsetParam) && offsetParam >= 0 ? Math.floor(offsetParam) : 0;
+      const includeMeta = req.query.includeMeta !== '0' && offset === 0;
+
+      const catalog = await loadCatalogFromR2AndStore(db);
+      const sliced = catalog.movies.slice(offset, offset + limit);
+      const resolvedSettings = catalog.settings || { ...SEED_SETTINGS };
+      const { categories, genres } = buildCategoriesAndGenresFromSettings(resolvedSettings);
+
+      sendJson(req, res, {
+        ok: true,
+        movies: sliced,
+        pagination: {
+          limit,
+          offset,
+          total: catalog.movies.length,
+          hasMore: offset + sliced.length < catalog.movies.length,
+          nextOffset: offset + sliced.length,
+        },
+        ...(includeMeta
+          ? {
+              seasons: catalog.seasons,
+              episodes: catalog.episodes,
+              settings: resolvedSettings,
+              banners: catalog.banners,
+              liveTvChannels: catalog.liveTvChannels,
+              likes: catalog.likes,
+              comments: catalog.comments,
+              categories,
+              genres,
+            }
+          : {}),
+      });
+    } catch (err) {
+      sendJson(
+        req,
+        res,
+        { ok: false, error: err instanceof Error ? err.message : 'Failed to load catalog.' },
+        500
+      );
+    }
+  });
+
+  router.post('/catalog/sync', async (req: ExpressRequest, res: ExpressResponse) => {
+    try {
+      const db = getSqlStore();
+      await ensureTables(db);
+      const body = (req.body || {}) as {
+        changedMovies?: Record<string, unknown>[];
+        deletedMovieIds?: string[];
+        seasons?: unknown[];
+        episodes?: unknown[];
+        settingsPatch?: Record<string, unknown>;
+        banners?: unknown[];
+        liveTvChannels?: unknown[];
+        likesPatch?: Record<string, unknown>;
+        commentsPatch?: Record<string, unknown>;
+      };
+
+      const hasAdminMutations =
+        (Array.isArray(body.changedMovies) && body.changedMovies.length > 0) ||
+        (Array.isArray(body.deletedMovieIds) && body.deletedMovieIds.length > 0) ||
+        Array.isArray(body.seasons) ||
+        Array.isArray(body.episodes) ||
+        (body.settingsPatch && Object.keys(body.settingsPatch).length > 0) ||
+        Array.isArray(body.banners) ||
+        Array.isArray(body.liveTvChannels);
+
+      if (hasAdminMutations) {
+        const auth = await verifyAdminToken(req, db);
+        if (!auth.ok) {
+          sendJson(
+            req,
+            res,
+            { ok: false, error: 'Admin authentication required to save catalog or settings.' },
+            401
+          );
+          return;
+        }
+      }
+
+      if (
+        (Array.isArray(body.changedMovies) && body.changedMovies.length > 0) ||
+        (Array.isArray(body.deletedMovieIds) && body.deletedMovieIds.length > 0)
+      ) {
+        const mMeta = await inspectMoviesTable(db);
+        if (Array.isArray(body.changedMovies)) {
+          for (const m of body.changedMovies) {
+            await upsertMovieRow(db, mMeta, m);
+          }
+        }
+        if (Array.isArray(body.deletedMovieIds)) {
+          for (const delId of body.deletedMovieIds) {
+            await db.prepare('DELETE FROM movies WHERE id = ?').bind(String(delId)).run();
+          }
+        }
+      }
+
+      if (Array.isArray(body.seasons) || Array.isArray(body.episodes)) {
+        const existing =
+          (await readSiteSettingJson<{ seasons?: unknown[]; episodes?: unknown[] }>(
+            db,
+            'series_v1'
+          )) || {};
+        await writeSiteSettingJson(db, 'series_v1', {
+          seasons: Array.isArray(body.seasons) ? body.seasons : existing.seasons || [],
+          episodes: Array.isArray(body.episodes) ? body.episodes : existing.episodes || [],
+        });
+      }
+
+      if (body.settingsPatch && typeof body.settingsPatch === 'object') {
+        const existingSettings =
+          (await readSiteSettingJson<Record<string, unknown>>(db, 'settings_v1')) || {};
+        await writeSiteSettingJson(db, 'settings_v1', {
+          ...existingSettings,
+          ...body.settingsPatch,
+        });
+      }
+
+      if (Array.isArray(body.banners) || Array.isArray(body.liveTvChannels)) {
+        const existingMedia =
+          (await readSiteSettingJson<{ banners?: unknown[]; liveTvChannels?: unknown[] }>(
+            db,
+            'media_v1'
+          )) || {};
+        await writeSiteSettingJson(db, 'media_v1', {
+          banners: Array.isArray(body.banners) ? body.banners : existingMedia.banners || [],
+          liveTvChannels: Array.isArray(body.liveTvChannels)
+            ? body.liveTvChannels
+            : existingMedia.liveTvChannels || [],
+        });
+      }
+
+      if (body.likesPatch || body.commentsPatch) {
+        const existingSocial =
+          (await readSiteSettingJson<{
+            likes?: Record<string, unknown>;
+            comments?: Record<string, unknown>;
+          }>(db, 'social_v1')) || {};
+        await writeSiteSettingJson(db, 'social_v1', {
+          likes: { ...(existingSocial.likes || {}), ...(body.likesPatch || {}) },
+          comments: { ...(existingSocial.comments || {}), ...(body.commentsPatch || {}) },
+        });
+      }
+
+      sendJson(req, res, { ok: true });
+    } catch (err) {
+      sendJson(
+        req,
+        res,
+        { ok: false, error: err instanceof Error ? err.message : 'Failed to save catalog changes.' },
+        500
+      );
+    }
+  });
+
+  router.use((req: ExpressRequest, res: ExpressResponse) => {
+    sendJson(req, res, { error: `Unknown API route: ${req.originalUrl}` }, 404);
+  });
+
+  return router;
+}

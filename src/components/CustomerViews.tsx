@@ -874,7 +874,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
     [state.movies]
   );
 
-  // Split in memory from the same single LIMIT 20 fetch (never a second D1 request)
+  // Split in memory from the same single LIMIT 20 fetch (never a second request)
   const newReleasesMovies = useMemo(() => {
     const taggedNew = state.movies.filter((m) => {
       const tags = parseMovieGenres(m.genres, m.genre, m.categories, m.category).map((t) =>

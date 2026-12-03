@@ -25,19 +25,19 @@ import {
 } from './storage';
 import { clearOldCachesAndCheckUpdates } from './cacheSync';
 import {
-  deletePaymentRequestInD1,
-  fetchD1PublicState,
-  fetchMoreMoviesFromD1,
-  fetchPaymentRequestsFromD1,
-  insertPaymentRequestToD1,
-  loginAdminToD1,
-  loginCustomerToD1,
+  deletePaymentRequest,
+  fetchMoreMovies,
+  fetchPaymentRequests,
+  fetchPublicCatalog,
+  insertPaymentRequest,
+  loginAdmin,
+  loginCustomer,
   readCachedCatalogPatch,
   setAdminBearerToken,
   setCustomerBearerToken,
-  syncStateChangesToD1,
-  updatePaymentRequestInD1,
-} from './d1Client';
+  syncStateChangesToServer,
+  updatePaymentRequest,
+} from './apiClient';
 import type { AppState, AppView, InfoModalType, LiveTvChannel, PendingPlan, PlayerMedia, Season } from './types';
 
 function normalizePhoneMatchKey(phone?: string): string {
@@ -98,7 +98,7 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [retryCooldownSeconds]);
 
-  const refreshFromD1 = useCallback(
+  const refreshCatalog = useCallback(
     async (options?: {
       bypassCache?: boolean;
       preferCacheFirst?: boolean;
@@ -108,7 +108,7 @@ export default function App() {
       if (isFetchingCatalogRef.current && !options?.bypassCache) return false;
       isFetchingCatalogRef.current = true;
       try {
-        const res = await fetchD1PublicState(latestStateRef.current, {
+        const res = await fetchPublicCatalog(latestStateRef.current, {
           bypassCache: Boolean(options?.bypassCache),
           preferCacheFirst: Boolean(options?.preferCacheFirst),
           isHomepage: Boolean(options?.isHomepage),
@@ -119,7 +119,7 @@ export default function App() {
           setIsOfflineMode(false);
           setCatalogError(
             res.overloaded
-              ? 'Database is busy right now. Please tap Retry.'
+              ? 'Catalog service is busy right now. Please tap Retry.'
               : res.error || null
           );
           return false;
@@ -157,7 +157,7 @@ export default function App() {
     isLoadingMoreRef.current = true;
     setIsLoadingMoreMovies(true);
     try {
-      const res = await fetchMoreMoviesFromD1(
+      const res = await fetchMoreMovies(
         latestStateRef.current.movies,
         nextMoviesOffset,
         20
@@ -190,7 +190,7 @@ export default function App() {
           (curUser && curUser.role !== 'admin'
             ? { phone: curUser.phone, email: curUser.email }
             : undefined);
-      const res = await fetchPaymentRequestsFromD1(lookup);
+      const res = await fetchPaymentRequests(lookup);
       if (!res.ok) {
         if (res.status === 401 && latestStateRef.current.isAdminLoggedIn) {
           setAdminBearerToken(null);
@@ -200,7 +200,7 @@ export default function App() {
             currentUser: null,
           }));
         }
-        setPaymentRequestsError(res.error || 'Could not load payment_requests from D1.');
+        setPaymentRequestsError(res.error || 'Could not load payment requests.');
         return false;
       }
     setPaymentRequestsError(null);
@@ -283,7 +283,7 @@ export default function App() {
 
     setIsCatalogLoading(true);
     let paymentTimer: number | undefined;
-    refreshFromD1({ limit: 20, isHomepage: true }).finally(() => {
+    refreshCatalog({ limit: 20, isHomepage: true }).finally(() => {
       setIsCatalogLoading(false);
       const curUser = latestStateRef.current.currentUser;
       if (curUser && curUser.role !== 'admin') {
@@ -295,7 +295,7 @@ export default function App() {
     return () => {
       if (paymentTimer) window.clearTimeout(paymentTimer);
     };
-  }, [isAdminRoute, refreshFromD1, refreshPaymentRequests]);
+  }, [isAdminRoute, refreshCatalog, refreshPaymentRequests]);
 
   useEffect(() => {
     const onPopState = () => {
@@ -317,7 +317,7 @@ export default function App() {
     if (retryCooldownSeconds > 0) return;
     setRetryCooldownSeconds(30);
 
-    // Retry uses cached data first before hitting D1
+    // Retry uses cached data first before hitting network
     const cached = readCachedCatalogPatch(latestStateRef.current);
     if (cached) {
       setCatalogError(null);
@@ -348,17 +348,17 @@ export default function App() {
 
     setIsCatalogLoading(true);
     try {
-      await refreshFromD1({ bypassCache: true, preferCacheFirst: true, limit: 20 });
+      await refreshCatalog({ bypassCache: true, preferCacheFirst: true, limit: 20 });
     } finally {
       setIsCatalogLoading(false);
     }
-  }, [retryCooldownSeconds, refreshFromD1, showToast]);
+  }, [retryCooldownSeconds, refreshCatalog, showToast]);
 
   const handleManualRefresh = useCallback(async () => {
     await clearOldCachesAndCheckUpdates();
     setIsCatalogLoading(true);
     try {
-      const tasks: Promise<unknown>[] = [refreshFromD1({ bypassCache: true, limit: 20 })];
+      const tasks: Promise<unknown>[] = [refreshCatalog({ bypassCache: true, limit: 20 })];
       if (latestStateRef.current.isAdminLoggedIn || latestStateRef.current.currentUser) {
         tasks.push(refreshPaymentRequests());
       }
@@ -367,7 +367,7 @@ export default function App() {
     } finally {
       setIsCatalogLoading(false);
     }
-  }, [refreshFromD1, refreshPaymentRequests, showToast]);
+  }, [refreshCatalog, refreshPaymentRequests, showToast]);
 
   useEffect(() => {
     if (!toastMessage) return;
@@ -382,9 +382,9 @@ export default function App() {
       latestStateRef.current = next;
       saveState(next);
       setState(next);
-      syncStateChangesToD1(prev, next).then((res) => {
+      syncStateChangesToServer(prev, next).then((res) => {
         if (!res.ok && next.isAdminLoggedIn) {
-          showToast(`D1 sync warning: ${res.error || 'Could not sync'}`);
+          showToast(`Sync warning: ${res.error || 'Could not sync'}`);
         }
       });
     },
@@ -519,8 +519,8 @@ export default function App() {
       return;
     }
 
-    // 1. Login ONLY checks email/phone + password in D1 users table
-    const res = await loginAdminToD1(cleanEmail, password, phone);
+    // 1. Login ONLY checks email/phone + password in users table
+    const res = await loginAdmin(cleanEmail, password, phone);
     if (!res.ok) {
       showToast(res.error || 'Invalid Admin credentials.');
       return;
@@ -551,7 +551,7 @@ export default function App() {
     // 2. Load dashboard catalog (with LIMIT) AFTER login succeeds
     if (latestStateRef.current.movies.length === 0) {
       initialMountFetchedRef.current = true;
-      refreshFromD1({ limit: 20 });
+      refreshCatalog({ limit: 20 });
     }
   };
 
@@ -563,7 +563,7 @@ export default function App() {
       return;
     }
 
-    const authRes = await loginCustomerToD1(cleanPhone, cleanEmail, password);
+    const authRes = await loginCustomer(cleanPhone, cleanEmail, password);
     if (!authRes.ok || !authRes.user) {
       showToast(authRes.error || 'Customer sign-in failed.');
       return;
@@ -658,7 +658,7 @@ export default function App() {
       return { ok: false, error: msg };
     }
 
-    const insertRes = await insertPaymentRequestToD1({
+    const insertRes = await insertPaymentRequest({
       client_name: name?.trim() || undefined,
       client_phone: cleanPhone,
       email: cleanEmail,
@@ -671,7 +671,7 @@ export default function App() {
     });
 
     if (!insertRes.ok || !insertRes.user) {
-      const errMsg = insertRes.error || 'Could not save payment request to Cloudflare D1.';
+      const errMsg = insertRes.error || 'Could not save payment request.';
       setPaymentRequestsError(errMsg);
       showToast(`Payment submit failed: ${errMsg}`);
       return { ok: false, error: errMsg };
@@ -769,7 +769,7 @@ export default function App() {
       const amount = Number(target.pendingAmount || matched?.price || 0);
       const expiry = Date.now() + days * 86400000;
 
-      const res = await updatePaymentRequestInD1(userId, {
+      const res = await updatePaymentRequest(userId, {
         status: 'approved',
         plan: chosenPlan,
         amount,
@@ -785,7 +785,7 @@ export default function App() {
 
   const handleBlockPaymentRequest = useCallback(
     async (userId: string): Promise<{ ok: boolean; error?: string }> => {
-      const res = await updatePaymentRequestInD1(userId, {
+      const res = await updatePaymentRequest(userId, {
         status: 'blocked',
         expiry: 0,
       });
@@ -798,7 +798,7 @@ export default function App() {
 
   const handleDeletePaymentRequest = useCallback(
     async (userId: string): Promise<{ ok: boolean; error?: string }> => {
-      const res = await deletePaymentRequestInD1(userId);
+      const res = await deletePaymentRequest(userId);
       if (!res.ok) return { ok: false, error: res.error };
       await refreshPaymentRequests();
       return { ok: true };
@@ -816,7 +816,7 @@ export default function App() {
       days: number;
     }): Promise<{ ok: boolean; error?: string }> => {
       const days = Math.max(1, Number(input.days || 1));
-      const res = await insertPaymentRequestToD1({
+      const res = await insertPaymentRequest({
         client_name: input.name,
         client_phone: input.phone,
         email: input.email,

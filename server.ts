@@ -4,9 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
-import { handleD1ApiRequest } from './functions/_shared/d1Api';
-import type { D1Env } from './functions/_shared/d1Types';
-import { createNodeSqliteD1Adapter } from './server/nodeD1Adapter';
+import { createApiRouter } from './server/apiApp';
 
 dotenv.config();
 
@@ -18,62 +16,7 @@ async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
 
-  const localD1 = createNodeSqliteD1Adapter(path.resolve(__dirname, '.data', 'vjemmadb.sqlite'));
-
-  const d1Env: D1Env = {
-    DB: localD1,
-    vjemmadb: localD1,
-    APP_URL: process.env.APP_URL,
-    ADMIN_PASSWORD: process.env.ADMIN_PASSWORD,
-    ADMIN_SESSION_SECRET: process.env.ADMIN_SESSION_SECRET,
-    VITE_R2_UPLOAD_WORKER_URL: process.env.VITE_R2_UPLOAD_WORKER_URL,
-  };
-
-  app.use('/api', express.raw({ type: '*/*', limit: '6mb' }), async (req: ExpressRequest, res: ExpressResponse) => {
-    try {
-      const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http')
-        .split(',')[0]
-        .trim();
-      const host = String(req.headers['x-forwarded-host'] || req.headers.host || `localhost:${PORT}`)
-        .split(',')[0]
-        .trim();
-      const fullUrl = `${proto}://${host}${req.originalUrl}`;
-
-      const headers = new Headers();
-      for (const [k, v] of Object.entries(req.headers)) {
-        if (typeof v === 'string') {
-          headers.set(k, v);
-        } else if (Array.isArray(v)) {
-          headers.set(k, v.join(', '));
-        }
-      }
-
-      const hasBody =
-        req.method !== 'GET' &&
-        req.method !== 'HEAD' &&
-        req.method !== 'OPTIONS' &&
-        Buffer.isBuffer(req.body) &&
-        req.body.length > 0;
-
-      const webRequest = new Request(fullUrl, {
-        method: req.method,
-        headers,
-        body: hasBody ? new Uint8Array(req.body) : undefined,
-      });
-
-      const webResponse = await handleD1ApiRequest(webRequest, d1Env);
-      res.status(webResponse.status);
-      webResponse.headers.forEach((val, key) => {
-        res.setHeader(key, val);
-      });
-      const outBuf = Buffer.from(await webResponse.arrayBuffer());
-      res.send(outBuf);
-    } catch (err) {
-      res.status(500).json({
-        error: err instanceof Error ? err.message : 'Internal API server error',
-      });
-    }
-  });
+  app.use('/api', createApiRouter());
 
   const isProd = process.env.NODE_ENV === 'production';
   const distDir = path.resolve(__dirname, 'dist');

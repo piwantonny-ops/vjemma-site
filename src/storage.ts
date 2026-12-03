@@ -308,7 +308,7 @@ export function loadState(): AppState {
 
 export function saveState(state: AppState): void {
   try {
-    // Only persist non-privileged customer session in browser; Admin auth lives in memory and all data lives in Cloudflare D1 (vjemmadb)
+    // Persist non-privileged customer session locally; Admin auth stays in memory and movies load from the R2 Worker
     const sessionPayload = {
       currentUser: state.currentUser && state.currentUser.role !== 'admin' ? state.currentUser : null,
     };
