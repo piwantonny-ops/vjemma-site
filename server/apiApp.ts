@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { Readable } from 'stream';
 import express from 'express';
 import type { Request as ExpressRequest, Response as ExpressResponse, NextFunction } from 'express';
 import {
@@ -31,6 +32,7 @@ const R2_KEYS = {
   payments: 'vjemma_db_payments_v1.json',
   adminAuth: 'vjemma_db_admin_auth_v1.json',
   sessions: 'vjemma_db_sessions_v1.json',
+  sessionKey: 'vjemma_db_session_key_v1.json',
 } as const;
 
 const ALLOWED_ORIGINS = new Set([
@@ -42,6 +44,11 @@ const ALLOWED_ORIGINS = new Set([
 
 let ephemeralSessionSecret: Buffer | null = null;
 let cachedSessionSecretBytes: Buffer | null = null;
+
+interface SessionKeyDoc {
+  secret: string;
+  updatedAt: string;
+}
 
 interface StoredUser {
   id: string;
@@ -185,17 +192,38 @@ function fromBase64Url(str: string): Buffer | null {
   }
 }
 
-function getSessionSecretBytes(): Buffer {
+async function getSharedSessionSecretBytes(): Promise<Buffer> {
   if (cachedSessionSecretBytes) return cachedSessionSecretBytes;
   const configured = String(process.env.ADMIN_SESSION_SECRET || '').trim();
   if (configured.length >= 16) {
     cachedSessionSecretBytes = Buffer.from(configured, 'utf8');
     return cachedSessionSecretBytes;
   }
-  if (!ephemeralSessionSecret) {
-    ephemeralSessionSecret = crypto.randomBytes(32);
+
+  try {
+    const stored = await readPrivateDoc<SessionKeyDoc>(
+      R2_KEYS.sessionKey,
+      'session_key_v1.json',
+      true
+    );
+    if (stored?.secret && /^[0-9a-f]{64}$/i.test(stored.secret)) {
+      cachedSessionSecretBytes = Buffer.from(stored.secret, 'hex');
+      return cachedSessionSecretBytes;
+    }
+
+    const generatedHex = crypto.randomBytes(32).toString('hex');
+    await writePrivateDoc<SessionKeyDoc>(R2_KEYS.sessionKey, 'session_key_v1.json', {
+      secret: generatedHex,
+      updatedAt: new Date().toISOString(),
+    });
+    cachedSessionSecretBytes = Buffer.from(generatedHex, 'hex');
+    return cachedSessionSecretBytes;
+  } catch {
+    if (!ephemeralSessionSecret) {
+      ephemeralSessionSecret = crypto.randomBytes(32);
+    }
+    return ephemeralSessionSecret;
   }
-  return ephemeralSessionSecret;
 }
 
 function hashPasswordPbkdf2(password: string, existingSaltHex?: string): string {
@@ -215,7 +243,7 @@ function verifyPasswordPbkdf2(password: string, stored: string): boolean {
 async function saveSessionDigest(rec: SessionRecord): Promise<void> {
   try {
     const now = Date.now();
-    const doc = await readPrivateDoc<SessionsDoc>(R2_KEYS.sessions, 'sessions_v1.json', false);
+    const doc = await readPrivateDoc<SessionsDoc>(R2_KEYS.sessions, 'sessions_v1.json', true);
     const active = (Array.isArray(doc?.sessions) ? doc!.sessions : [])
       .filter((s) => s.exp > now)
       .slice(0, 60);
@@ -225,13 +253,13 @@ async function saveSessionDigest(rec: SessionRecord): Promise<void> {
       sessions: active,
     });
   } catch {
-    // Non-fatal: signed token verification remains valid
+    // Non-fatal: shared HMAC verification remains valid
   }
 }
 
 async function issueAdminToken(email: string): Promise<string> {
   const exp = Date.now() + 12 * 60 * 60 * 1000;
-  const secret = getSessionSecretBytes();
+  const secret = await getSharedSessionSecretBytes();
   const payloadObj = {
     sub: email,
     role: 'admin',
@@ -256,7 +284,7 @@ async function issueCustomerToken(input: {
   phone: string;
 }): Promise<string> {
   const exp = Date.now() + 30 * 24 * 60 * 60 * 1000;
-  const secret = getSessionSecretBytes();
+  const secret = await getSharedSessionSecretBytes();
   const payloadObj = {
     sub: input.id,
     email: input.email,
@@ -291,7 +319,7 @@ async function verifyAdminToken(req: ExpressRequest): Promise<{ ok: boolean; ema
     const payloadBytes = fromBase64Url(payloadB64);
     if (sigBytes && payloadBytes) {
       try {
-        const secret = getSessionSecretBytes();
+        const secret = await getSharedSessionSecretBytes();
         const expectedSig = crypto.createHmac('sha256', secret).update(payloadB64).digest();
         if (sigBytes.length === expectedSig.length && crypto.timingSafeEqual(sigBytes, expectedSig)) {
           const parsed = JSON.parse(payloadBytes.toString('utf8')) as {
@@ -1849,6 +1877,135 @@ export function createApiRouter(): express.Router {
         { ok: false, error: err instanceof Error ? err.message : 'Failed to save catalog changes.' },
         400
       );
+    }
+  });
+
+  router.get('/download', async (req: ExpressRequest, res: ExpressResponse) => {
+    const rawTarget = String(req.query.url || '').trim();
+    const rawFile = String(req.query.filename || '')
+      .split(/[\\/]/)
+      .pop()
+      ?.trim()
+      .replace(/[^a-zA-Z0-9._-]/g, '_')
+      .replace(/_+/g, '_')
+      .slice(0, 140);
+    const safeName =
+      !rawFile || rawFile === '.' || rawFile === '..'
+        ? 'vj-emma-video.mp4'
+        : /\.[a-z0-9]{2,5}$/i.test(rawFile)
+          ? rawFile
+          : `${rawFile}.mp4`;
+
+    let parsedTarget: URL | null = null;
+    try {
+      const candidate = new URL(rawTarget);
+      const host = candidate.hostname.trim().toLowerCase();
+      const disallowed =
+        !host ||
+        host === 'localhost' ||
+        host.endsWith('.localhost') ||
+        host.endsWith('.local') ||
+        host.endsWith('.internal') ||
+        host.endsWith('.arpa') ||
+        /^\d{1,3}(\.\d{1,3}){3}$/.test(host) ||
+        host.includes(':');
+      if (candidate.protocol === 'https:' && !candidate.username && !candidate.password && !disallowed) {
+        parsedTarget = candidate;
+      }
+    } catch {
+      parsedTarget = null;
+    }
+
+    if (!parsedTarget) {
+      sendJson(req, res, { ok: false, error: 'Invalid video download URL.' }, 400);
+      return;
+    }
+
+    const hostLower = parsedTarget.hostname.trim().toLowerCase();
+    const trustedR2 =
+      hostLower === 'vjemma-upload.piwantonny.workers.dev' ||
+      hostLower.endsWith('.r2.dev') ||
+      hostLower.endsWith('.r2.cloudflarestorage.com');
+
+    if (!trustedR2) {
+      const catalog = await loadCatalogAll();
+      const targetStr = parsedTarget.toString();
+      const inMovies = catalog.movies.some((m) =>
+        ['video', 'videoUrl', 'downloadUrl'].some((k) => String(m[k] || '').trim() === targetStr)
+      );
+      const inEpisodes = catalog.episodes.some((ep) => {
+        if (!ep || typeof ep !== 'object') return false;
+        const rec = ep as Record<string, unknown>;
+        return ['video', 'videoUrl', 'downloadUrl'].some(
+          (k) => String(rec[k] || '').trim() === targetStr
+        );
+      });
+      if (!inMovies && !inEpisodes) {
+        sendJson(req, res, { ok: false, error: 'Download URL not authorized.' }, 403);
+        return;
+      }
+    }
+
+    try {
+      const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined;
+      const upstreamHeaders: Record<string, string> = rangeHeader ? { Range: rangeHeader } : {};
+      let upstream = await fetch(parsedTarget.toString(), {
+        headers: upstreamHeaders,
+      });
+
+      const firstType = (upstream.headers.get('content-type') || '').toLowerCase();
+      if (
+        hostLower === 'vjemma-upload.piwantonny.workers.dev' &&
+        !parsedTarget.pathname.startsWith('/file/') &&
+        firstType.includes('application/json')
+      ) {
+        const cleanKey = decodeURIComponent(parsedTarget.pathname.replace(/^\/+/, ''));
+        upstream = await fetch(
+          `${parsedTarget.origin}/file/${encodeURIComponent(cleanKey)}${parsedTarget.search}`,
+          { headers: upstreamHeaders }
+        );
+      }
+
+      const finalType = (upstream.headers.get('content-type') || '').toLowerCase();
+      if (
+        (!upstream.ok && upstream.status !== 206) ||
+        !upstream.body ||
+        finalType.includes('text/html') ||
+        finalType.includes('application/json')
+      ) {
+        sendJson(req, res, { ok: false, error: 'Video file is currently unavailable for download.' }, 404);
+        return;
+      }
+
+      res.status(upstream.status);
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="${safeName}"; filename*=UTF-8''${encodeURIComponent(safeName)}`
+      );
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, no-store');
+      const contentLength = upstream.headers.get('content-length');
+      if (contentLength) res.setHeader('Content-Length', contentLength);
+      const contentRange = upstream.headers.get('content-range');
+      if (contentRange) res.setHeader('Content-Range', contentRange);
+      const acceptRanges = upstream.headers.get('accept-ranges');
+      if (acceptRanges) res.setHeader('Accept-Ranges', acceptRanges);
+
+      const nodeStream = Readable.fromWeb(upstream.body as never);
+      res.on('close', () => {
+        nodeStream.destroy();
+      });
+      nodeStream.pipe(res);
+    } catch (err) {
+      if (!res.headersSent) {
+        sendJson(
+          req,
+          res,
+          { ok: false, error: err instanceof Error ? err.message : 'Download stream failed.' },
+          502
+        );
+      }
     }
   });
 

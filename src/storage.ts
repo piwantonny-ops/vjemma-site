@@ -420,3 +420,45 @@ export function getSocialPlatformItems(settings?: Partial<AppSettings>): SocialP
   ];
 }
 
+export function sanitizeDownloadFileName(raw?: string): string {
+  const clean = (raw || 'vj-emma-video.mp4')
+    .split(/[\\/]/)
+    .pop()
+    ?.trim()
+    .replace(/[^a-zA-Z0-9._-]/g, '_')
+    .replace(/_+/g, '_')
+    .slice(0, 140);
+  if (!clean || clean === '.' || clean === '..') return 'vj-emma-video.mp4';
+  return /\.[a-z0-9]{2,5}$/i.test(clean) ? clean : `${clean}.mp4`;
+}
+
+export function triggerDirectFileDownload(videoUrl: string, fileName: string): void {
+  const trimmed = (videoUrl || '').trim();
+  if (!trimmed || typeof document === 'undefined' || typeof window === 'undefined') return;
+
+  const safeName = sanitizeDownloadFileName(fileName);
+  let href = trimmed;
+
+  if (!trimmed.startsWith('blob:') && !trimmed.startsWith('data:')) {
+    try {
+      const parsed = new URL(trimmed, window.location.href);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return;
+      if (parsed.origin !== window.location.origin) {
+        href = `/api/download?url=${encodeURIComponent(parsed.toString())}&filename=${encodeURIComponent(safeName)}`;
+      } else {
+        href = parsed.toString();
+      }
+    } catch {
+      return;
+    }
+  }
+
+  const a = document.createElement('a');
+  a.href = href;
+  a.download = safeName;
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+}
+

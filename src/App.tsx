@@ -22,6 +22,7 @@ import {
   openMediaDB,
   resolveMediaUrl,
   saveState,
+  triggerDirectFileDownload,
 } from './storage';
 import { clearOldCachesAndCheckUpdates } from './cacheSync';
 import {
@@ -203,7 +204,11 @@ export default function App() {
           (curUser && curUser.role !== 'admin'
             ? { phone: curUser.phone, email: curUser.email }
             : undefined);
-      const res = await fetchPaymentRequests(lookup);
+      let res = await fetchPaymentRequests(lookup);
+      if (!res.ok && res.status === 401 && isAdminSession) {
+        await new Promise((resolve) => window.setTimeout(resolve, 350));
+        res = await fetchPaymentRequests(lookup);
+      }
       if (!res.ok) {
         if (res.status === 401 && latestStateRef.current.isAdminLoggedIn) {
           setAdminBearerToken(null);
@@ -212,6 +217,7 @@ export default function App() {
             isAdminLoggedIn: false,
             currentUser: null,
           }));
+          setToastMessage('Admin session expired. Please sign in again.');
         }
         setPaymentRequestsError(res.error || 'Could not load payment requests.');
         return false;
@@ -826,13 +832,7 @@ export default function App() {
   };
 
   const triggerDirectDownload = (videoUrl: string, fileName: string) => {
-    const a = document.createElement('a');
-    a.href = videoUrl;
-    a.download = fileName;
-    a.target = '_blank';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
+    triggerDirectFileDownload(videoUrl, fileName);
     showToast('Starting download...');
   };
 
@@ -888,7 +888,7 @@ export default function App() {
     if (!m) return;
     const isVipPoster = isVipLabel(m.label);
     if (!guardPlaybackAccess('movies', isVipPoster, m.title)) return;
-    const url = await resolveMediaUrl(m.video);
+    const url = m.video?.startsWith('idb://') ? await resolveMediaUrl(m.video) : (m.video || '');
     if (!url) {
       showToast('No downloadable video source attached to this title.');
       return;
@@ -924,7 +924,7 @@ export default function App() {
     const isVipSeason = isVipLabel(season?.label);
     const titleLabel = season ? `${season.seriesTitle} · Ep ${ep.episodeNumber}` : ep.title;
     if (!guardPlaybackAccess('episodes', isVipSeason, titleLabel)) return;
-    const url = await resolveMediaUrl(ep.video);
+    const url = ep.video?.startsWith('idb://') ? await resolveMediaUrl(ep.video) : (ep.video || '');
     if (!url) {
       showToast('No downloadable video source attached to this episode.');
       return;

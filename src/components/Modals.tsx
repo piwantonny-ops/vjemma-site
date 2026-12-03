@@ -30,6 +30,7 @@ import {
   isVipLabel,
   normalizeSocialUrl,
   parseMovieGenres,
+  triggerDirectFileDownload,
   useResolvedMedia,
   WHATSAPP_ADMIN_PHONE,
   WHATSAPP_DISPLAY_PHONE,
@@ -1041,13 +1042,11 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
       onNotify('Download unavailable.');
       return;
     }
-    const a = document.createElement('a');
-    a.href = media.videoUrl;
-    a.download = media.fileName || 'vj-emma-video.mp4';
-    a.target = '_blank';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
+    if (getYouTubeEmbedUrl(media.videoUrl)) {
+      onNotify('Direct download is only available for uploaded video files.');
+      return;
+    }
+    triggerDirectFileDownload(media.videoUrl, media.fileName || 'vj-emma-video.mp4');
     onNotify('Starting download...');
   };
 

@@ -126,28 +126,36 @@ function decryptFromR2<T>(rawObj: unknown, key: Buffer): T | null {
 
 async function fetchR2Json<T>(key: string): Promise<T | null> {
   const base = resolveR2WorkerUrl();
-  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => controller.abort(), 2000) : null;
-  try {
-    const res = await fetch(`${base}/file/${encodeURIComponent(key)}?t=${Date.now()}`, {
-      method: 'GET',
-      signal: controller ? controller.signal : undefined,
-    });
-    if (!res.ok) return null;
-    const text = await res.text();
-    if (!text || text.trimStart().startsWith('<')) return null;
-    return JSON.parse(text) as T;
-  } catch {
-    return null;
-  } finally {
-    if (timer) clearTimeout(timer);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 5000) : null;
+    try {
+      const res = await fetch(`${base}/file/${encodeURIComponent(key)}?t=${Date.now()}`, {
+        method: 'GET',
+        signal: controller ? controller.signal : undefined,
+      });
+      if (res.status === 404) return null;
+      if (!res.ok) {
+        if (attempt === 0) continue;
+        return null;
+      }
+      const text = await res.text();
+      if (!text || text.trimStart().startsWith('<')) return null;
+      return JSON.parse(text) as T;
+    } catch {
+      if (attempt === 0) continue;
+      return null;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
+  return null;
 }
 
 async function uploadR2Json(key: string, payload: unknown): Promise<boolean> {
   const base = resolveR2WorkerUrl();
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => controller.abort(), 4000) : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 6000) : null;
   try {
     const jsonText = JSON.stringify(payload);
     const form = new FormData();
