@@ -23,6 +23,7 @@ import {
   Phone,
   Copy,
   Check,
+  CreditCard,
 } from 'lucide-react';
 import { checkAdminServerStatus } from '../apiClient';
 import {
@@ -308,9 +309,10 @@ export const PlansModal: React.FC<PlansModalProps> = ({
       maxWidthClass="max-w-[760px]"
     >
       <p className="mb-4 text-sm text-white/85">
-        One subscription unlocks the <span className="font-bold text-[#f0cf65]">WHOLE site</span> (all movies, series &amp; Live TV). Pay in seconds with{' '}
+        One subscription unlocks the <span className="font-bold text-[#f0cf65]">WHOLE site</span> (all movies, series &amp; Live TV). Pay with{' '}
         <span className="font-bold text-[#ffcc00]">MTN MoMo Pay</span> (Merchant Code{' '}
-        <span className="font-bold text-white">68724749</span> · VJ EMMA).
+        <span className="font-bold text-white">68724749</span> · VJ EMMA) or{' '}
+        <span className="font-bold text-emerald-300">Pesapal</span> (Card / Visa / Mastercard / Airtel Money · instant auto-unlock).
       </p>
       <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
         {plans.map((planItem, idx) => {
@@ -366,12 +368,18 @@ interface WhatsappCheckoutModalProps {
   onClose: () => void;
   plan: PendingPlan | null;
   currentUser: SessionUser | null;
+  initialMethod?: 'momo' | 'pesapal';
   onManualWhatsappPayment: (
     phone: string,
     email?: string,
     method?: string,
     name?: string
   ) => Promise<{ ok: boolean; approveUrl?: string; rejectUrl?: string; error?: string }>;
+  onPesapalPayment?: (
+    phone: string,
+    email?: string,
+    name?: string
+  ) => Promise<{ ok: boolean; error?: string }>;
   onNotify: (msg: string) => void;
 }
 
@@ -380,26 +388,36 @@ export const WhatsappCheckoutModal: React.FC<WhatsappCheckoutModalProps> = ({
   onClose,
   plan,
   currentUser,
+  initialMethod = 'momo',
   onManualWhatsappPayment,
+  onPesapalPayment,
   onNotify,
 }) => {
+  const [selectedMethod, setSelectedMethod] = useState<'momo' | 'pesapal'>(initialMethod);
   const [phone, setPhone] = useState('');
+  const [email, setEmail] = useState('');
+  const [customerName, setCustomerName] = useState('');
   const [copiedCode, setCopiedCode] = useState(false);
   const [manualSubmitted, setManualSubmitted] = useState(false);
   const [manualSubmitting, setManualSubmitting] = useState(false);
+  const [pesapalSubmitting, setPesapalSubmitting] = useState(false);
   const [whatsappHref, setWhatsappHref] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (open) {
+      setSelectedMethod(initialMethod);
       setPhone(currentUser?.phone || '');
+      setEmail(currentUser?.email || '');
+      setCustomerName(currentUser?.name || '');
       setCopiedCode(false);
       setManualSubmitted(false);
       setManualSubmitting(false);
+      setPesapalSubmitting(false);
       setWhatsappHref('');
       setErrorMsg(null);
     }
-  }, [open, currentUser]);
+  }, [open, currentUser, initialMethod]);
 
   const handleCopyCode = () => {
     if (navigator.clipboard) {
@@ -430,7 +448,12 @@ export const WhatsappCheckoutModal: React.FC<WhatsappCheckoutModalProps> = ({
     setErrorMsg(null);
     setManualSubmitted(false);
     try {
-      const res = await onManualWhatsappPayment(cleanPhone, currentUser?.email || '', 'momo_pay');
+      const res = await onManualWhatsappPayment(
+        cleanPhone,
+        email.trim() || currentUser?.email || '',
+        'momo_pay',
+        customerName.trim() || undefined
+      );
       if (res.ok) {
         const approveLink = res.approveUrl || `${window.location.origin}/admin`;
         const rejectLink = res.rejectUrl || `${window.location.origin}/admin`;
@@ -455,9 +478,81 @@ export const WhatsappCheckoutModal: React.FC<WhatsappCheckoutModalProps> = ({
     }
   };
 
+  const handlePesapalSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!plan) return;
+    const cleanPhone = phone.trim();
+    const digitsCount = cleanPhone.replace(/\D+/g, '').length;
+    if (!cleanPhone || digitsCount < 9) {
+      const msg = 'Enter your valid phone number (e.g. 0750XXXXXX / 0776XXXXXX).';
+      setErrorMsg(msg);
+      onNotify(msg);
+      return;
+    }
+    if (!onPesapalPayment) {
+      setErrorMsg('Pesapal checkout is unavailable right now.');
+      return;
+    }
+
+    setPesapalSubmitting(true);
+    setErrorMsg(null);
+    try {
+      const res = await onPesapalPayment(
+        cleanPhone,
+        email.trim() || currentUser?.email || '',
+        customerName.trim() || undefined
+      );
+      if (!res.ok) {
+        setErrorMsg(res.error || 'Could not start Pesapal payment.');
+      }
+    } finally {
+      setPesapalSubmitting(false);
+    }
+  };
+
   return (
-    <ModalShell open={open} onClose={onClose} title="Pay with MTN MoMo Pay">
-      {plan && (
+    <ModalShell
+      open={open}
+      onClose={onClose}
+      title={selectedMethod === 'pesapal' ? 'Pay with Pesapal (Auto Unlock)' : 'Pay with MTN MoMo Pay'}
+      maxWidthClass="max-w-[540px]"
+    >
+      {/* TWO CLEAR PAYMENT METHOD BUTTONS: MoMo 1st, Pesapal 2nd */}
+      <div className="mb-4 grid grid-cols-1 gap-2 sm:grid-cols-2">
+        <button
+          type="button"
+          onClick={() => {
+            setSelectedMethod('momo');
+            setErrorMsg(null);
+          }}
+          className={`flex min-h-[48px] items-center justify-center gap-2 rounded-xl border-2 px-3 py-2 text-xs font-black uppercase tracking-wide transition-all ${
+            selectedMethod === 'momo'
+              ? 'border-[#ffcc00] bg-[#ffcc00] text-black shadow-lg'
+              : 'border-[#ffcc00]/45 bg-[#191408] text-[#ffcc00] hover:border-[#ffcc00]'
+          }`}
+        >
+          <Phone className="h-4 w-4 shrink-0" />
+          <span>PAY WITH MTN MoMo</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setSelectedMethod('pesapal');
+            setErrorMsg(null);
+          }}
+          className={`flex min-h-[48px] items-center justify-center gap-2 rounded-xl border-2 px-3 py-2 text-center text-[11px] font-black uppercase leading-tight tracking-wide transition-all ${
+            selectedMethod === 'pesapal'
+              ? 'border-emerald-400 bg-emerald-500 text-black shadow-lg'
+              : 'border-emerald-500/45 bg-[#091c15] text-emerald-300 hover:border-emerald-400'
+          }`}
+        >
+          <CreditCard className="h-4 w-4 shrink-0" />
+          <span>PAY WITH PESAPAL (Card / Visa / Mastercard / Airtel Money)</span>
+        </button>
+      </div>
+
+      {plan && selectedMethod === 'momo' && (
         <div className="mb-3.5 rounded-xl border-2 border-[#ffcc00]/70 bg-gradient-to-br from-[#1d1404] via-[#140e21] to-[#0b0912] p-4">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-extrabold uppercase tracking-wider text-[#ffcc00]">
@@ -506,67 +601,151 @@ export const WhatsappCheckoutModal: React.FC<WhatsappCheckoutModalProps> = ({
         </div>
       )}
 
+      {plan && selectedMethod === 'pesapal' && (
+        <div className="mb-3.5 rounded-xl border-2 border-emerald-500/70 bg-gradient-to-br from-[#071f17] via-[#100d1f] to-[#0b0912] p-4">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-extrabold uppercase tracking-wider text-emerald-300">
+              Pesapal · Instant 24/7 Auto-Unlock
+            </span>
+            <span className="rounded bg-emerald-600/35 px-2 py-0.5 text-[11px] font-bold text-emerald-200">
+              {plan.planName} ({plan.days} {plan.days === 1 ? 'Day' : 'Days'})
+            </span>
+          </div>
+          <div className="mt-2.5 flex items-center justify-between gap-2 text-sm">
+            <span className="text-white/75">Total to Pay:</span>
+            <span className="font-black text-xl text-emerald-300 tabular-nums">
+              UGX {Number(plan.amount).toLocaleString()}
+            </span>
+          </div>
+          <p className="mt-2 text-xs leading-relaxed text-emerald-100/85">
+            Supports Visa, Mastercard, Airtel Money, and Mobile Money. Your account unlocks automatically as soon as payment completes — 24/7 even at night.
+          </p>
+        </div>
+      )}
+
       {errorMsg && (
         <div className="mb-3 rounded-lg border border-rose-500/60 bg-rose-950/60 px-3 py-2 text-xs font-semibold text-rose-200">
           {errorMsg}
         </div>
       )}
 
-      <form onSubmit={handlePaidSubmit} className="space-y-3">
-        <div>
-          <label className="mb-1.5 block text-xs font-bold text-[#f0cf65]">
-            Your Phone Number
-          </label>
-          <input
-            type="tel"
-            value={phone}
-            onChange={(e) => {
-              setPhone(e.target.value);
-              setManualSubmitted(false);
-            }}
-            placeholder="0776XXXXXX"
-            required
-            className="w-full min-h-[46px] rounded-lg border border-[#6a0dad]/60 bg-[#08070c] px-3 py-2.5 text-base font-semibold text-white placeholder-white/40 focus:border-[#ffcc00] focus:outline-none"
-          />
-        </div>
+      {selectedMethod === 'momo' ? (
+        <form onSubmit={handlePaidSubmit} className="space-y-3">
+          <div>
+            <label className="mb-1.5 block text-xs font-bold text-[#f0cf65]">
+              Your Phone Number
+            </label>
+            <input
+              type="tel"
+              value={phone}
+              onChange={(e) => {
+                setPhone(e.target.value);
+                setManualSubmitted(false);
+              }}
+              placeholder="0776XXXXXX"
+              required
+              className="w-full min-h-[46px] rounded-lg border border-[#6a0dad]/60 bg-[#08070c] px-3 py-2.5 text-base font-semibold text-white placeholder-white/40 focus:border-[#ffcc00] focus:outline-none"
+            />
+          </div>
 
-        {!manualSubmitted ? (
+          {!manualSubmitted ? (
+            <button
+              type="submit"
+              disabled={manualSubmitting}
+              className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-lg border border-emerald-400/70 bg-emerald-600 px-4 py-2.5 text-sm font-black uppercase tracking-wide text-white shadow transition-transform active:scale-[0.98] disabled:opacity-65"
+            >
+              {manualSubmitting ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <span>Sending...</span>
+                </>
+              ) : (
+                <>
+                  <CheckCircle2 className="h-4 w-4" />
+                  <span>I Have Paid</span>
+                </>
+              )}
+            </button>
+          ) : (
+            <div className="space-y-2.5 pt-1">
+              <div className="rounded-lg border border-emerald-500/40 bg-emerald-950/50 p-3 text-xs font-semibold leading-relaxed text-emerald-200">
+                WhatsApp opened! Tap <span className="font-extrabold text-white">Send</span> to notify Admin (+{WHATSAPP_ADMIN_PHONE}). Your access across the whole site unlocks immediately once Admin taps Approve.
+              </div>
+              {whatsappHref && (
+                <a
+                  href={whatsappHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-extrabold text-white"
+                >
+                  <MessageCircle className="h-4 w-4" />
+                  <span>Open WhatsApp ({WHATSAPP_DISPLAY_PHONE})</span>
+                </a>
+              )}
+            </div>
+          )}
+        </form>
+      ) : (
+        <form onSubmit={handlePesapalSubmit} className="space-y-3">
+          <div>
+            <label className="mb-1.5 block text-xs font-bold text-emerald-300">
+              Your Phone Number (Required)
+            </label>
+            <input
+              type="tel"
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              placeholder="0750XXXXXX or 0776XXXXXX"
+              required
+              className="w-full min-h-[46px] rounded-lg border border-emerald-500/60 bg-[#08070c] px-3 py-2.5 text-base font-semibold text-white placeholder-white/40 focus:border-emerald-400 focus:outline-none"
+            />
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1.5 block text-xs font-bold text-white/80">
+                Email Address (Optional)
+              </label>
+              <input
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="you@example.com"
+                className="w-full min-h-[44px] rounded-lg border border-[#6a0dad]/60 bg-[#08070c] px-3 py-2 text-sm text-white placeholder-white/40 focus:border-emerald-400 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="mb-1.5 block text-xs font-bold text-white/80">
+                Your Name (Optional)
+              </label>
+              <input
+                type="text"
+                value={customerName}
+                onChange={(e) => setCustomerName(e.target.value)}
+                placeholder="John Doe"
+                className="w-full min-h-[44px] rounded-lg border border-[#6a0dad]/60 bg-[#08070c] px-3 py-2 text-sm text-white placeholder-white/40 focus:border-emerald-400 focus:outline-none"
+              />
+            </div>
+          </div>
+
           <button
             type="submit"
-            disabled={manualSubmitting}
-            className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-lg border border-emerald-400/70 bg-emerald-600 px-4 py-2.5 text-sm font-black uppercase tracking-wide text-white shadow transition-transform active:scale-[0.98] disabled:opacity-65"
+            disabled={pesapalSubmitting}
+            className="flex min-h-[50px] w-full items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-emerald-500 to-emerald-400 px-4 py-2.5 text-xs font-black uppercase tracking-wide text-black shadow-lg transition-transform active:scale-[0.98] disabled:opacity-65"
           >
-            {manualSubmitting ? (
+            {pesapalSubmitting ? (
               <>
                 <Loader2 className="h-4 w-4 animate-spin" />
-                <span>Sending...</span>
+                <span>Connecting to Pesapal...</span>
               </>
             ) : (
               <>
-                <CheckCircle2 className="h-4 w-4" />
-                <span>I Have Paid</span>
+                <CreditCard className="h-4 w-4 shrink-0" />
+                <span>PAY WITH PESAPAL (Card / Visa / Mastercard / Airtel Money)</span>
               </>
             )}
           </button>
-        ) : (
-          <div className="space-y-2.5 pt-1">
-            <div className="rounded-lg border border-emerald-500/40 bg-emerald-950/50 p-3 text-xs font-semibold leading-relaxed text-emerald-200">
-              WhatsApp opened! Tap <span className="font-extrabold text-white">Send</span> to notify Admin (+{WHATSAPP_ADMIN_PHONE}). Your access across the whole site unlocks immediately once Admin taps Approve.
-            </div>
-            {whatsappHref && (
-              <a
-                href={whatsappHref}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-extrabold text-white"
-              >
-                <MessageCircle className="h-4 w-4" />
-                <span>Open WhatsApp ({WHATSAPP_DISPLAY_PHONE})</span>
-              </a>
-            )}
-          </div>
-        )}
-      </form>
+        </form>
+      )}
     </ModalShell>
   );
 };
@@ -577,6 +756,7 @@ interface VipPaymentPopupModalProps {
   plans: PaymentPlan[];
   onClose: () => void;
   onSelectPlanForMomo: (plan: PendingPlan) => void;
+  onSelectPlanForPesapal?: (plan: PendingPlan) => void;
 }
 
 export const VipPaymentPopupModal: React.FC<VipPaymentPopupModalProps> = ({
@@ -584,6 +764,7 @@ export const VipPaymentPopupModal: React.FC<VipPaymentPopupModalProps> = ({
   plans,
   onClose,
   onSelectPlanForMomo,
+  onSelectPlanForPesapal,
 }) => {
   const [selectedPlanId, setSelectedPlanId] = useState<string>('');
 
@@ -619,7 +800,7 @@ export const VipPaymentPopupModal: React.FC<VipPaymentPopupModalProps> = ({
               Subscribe to unlock the WHOLE site
             </div>
             <p className="mt-1 text-xs font-medium text-white/85">
-              One plan gives you unlimited access to all movies, series &amp; Live TV. Pay fast with MTN MoMo Pay (68724749).
+              One plan gives you unlimited access to all movies, series &amp; Live TV. Pay fast with MTN MoMo Pay (68724749) or Pesapal (auto-unlock 24/7).
             </p>
           </div>
         </div>
@@ -662,7 +843,7 @@ export const VipPaymentPopupModal: React.FC<VipPaymentPopupModalProps> = ({
           </div>
         </div>
 
-        <div>
+        <div className="space-y-2.5">
           <button
             type="button"
             disabled={!pendingSelected}
@@ -673,8 +854,26 @@ export const VipPaymentPopupModal: React.FC<VipPaymentPopupModalProps> = ({
             }}
             className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-[#d4af37] to-[#f0cf65] px-4 py-2.5 text-sm font-black uppercase tracking-wide text-black shadow transition-transform active:scale-[0.98] disabled:opacity-65"
           >
-            <Phone className="h-4 w-4" />
-            <span>Pay with MTN MoMo Pay</span>
+            <Phone className="h-4 w-4 shrink-0" />
+            <span>PAY WITH MTN MoMo</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={!pendingSelected}
+            onClick={() => {
+              if (!pendingSelected) return;
+              onClose();
+              if (onSelectPlanForPesapal) {
+                onSelectPlanForPesapal(pendingSelected);
+              } else {
+                onSelectPlanForMomo(pendingSelected);
+              }
+            }}
+            className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-lg border-2 border-emerald-400/80 bg-emerald-600 px-4 py-2.5 text-xs font-black uppercase tracking-wide text-white shadow transition-transform active:scale-[0.98] disabled:opacity-65"
+          >
+            <CreditCard className="h-4 w-4 shrink-0" />
+            <span>PAY WITH PESAPAL (Card / Visa / Mastercard / Airtel Money)</span>
           </button>
         </div>
       </div>

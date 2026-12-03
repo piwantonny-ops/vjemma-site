@@ -1,7 +1,27 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Film } from 'lucide-react';
-import { updateAdminPassword } from '../apiClient';
-import { formatBytesShort, uploadFileToR2 } from '../r2Upload';
+import {
+  AlertCircle,
+  Check,
+  CheckCircle2,
+  Copy,
+  Eye,
+  EyeOff,
+  Film,
+  Link2,
+  Loader2,
+  Save,
+  Upload,
+  X,
+} from 'lucide-react';
+import {
+  fetchAdminIntegrations,
+  savePesapalSettings,
+  saveR2S3Settings,
+  testPesapalSettings,
+  testR2S3Settings,
+  updateAdminPassword,
+} from '../apiClient';
+import { formatBytesShort, formatUploadProgressBanner, uploadFileToR2 } from '../r2Upload';
 import {
   DEFAULT_CATEGORY_LINE,
   DEFAULT_GENRE_LINE,
@@ -110,6 +130,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [selectedVideoFile, setSelectedVideoFile] = useState<File | null>(null);
   const posterFileRef = useRef<HTMLInputElement | null>(null);
   const videoFileRef = useRef<HTMLInputElement | null>(null);
+  const movieVideoLinkRef = useRef<HTMLInputElement | null>(null);
+  const movieUploadAbortRef = useRef<AbortController | null>(null);
   const settingsPosterFileRef = useRef<HTMLInputElement | null>(null);
   const settingsVideoFileRef = useRef<HTMLInputElement | null>(null);
 
@@ -158,6 +180,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [episodeUploadTransferText, setEpisodeUploadTransferText] = useState('');
   const [episodeUploadError, setEpisodeUploadError] = useState('');
   const episodeVideoFileRef = useRef<HTMLInputElement | null>(null);
+  const episodeVideoLinkRef = useRef<HTMLInputElement | null>(null);
+  const episodeUploadAbortRef = useRef<AbortController | null>(null);
 
   /* --- LIVE TV STATE --- */
   const [editTvId, setEditTvId] = useState('');
@@ -187,6 +211,34 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const arr = Array.isArray(state.settings.r2Links) ? state.settings.r2Links : [];
     return [0, 1, 2, 3, 4].map((i) => arr[i] ?? (i === 0 ? state.settings.r2Endpoint || '' : ''));
   });
+
+  /* --- R2 S3 CREDENTIALS (5 CLEAR NUMBERED FIELDS) --- */
+  const [r2AccountId, setR2AccountId] = useState('');
+  const [r2AccessKeyId, setR2AccessKeyId] = useState('');
+  const [r2SecretKey, setR2SecretKey] = useState('');
+  const [r2HasSecretKey, setR2HasSecretKey] = useState(false);
+  const [r2SecretMasked, setR2SecretMasked] = useState('');
+  const [r2BucketName, setR2BucketName] = useState('vj-emma-movies');
+  const [r2PublicUrl, setR2PublicUrl] = useState(state.settings.r2Endpoint || '');
+  const [showR2Secret, setShowR2Secret] = useState(false);
+  const [r2Saving, setR2Saving] = useState(false);
+  const [r2Testing, setR2Testing] = useState(false);
+  const [r2StatusMsg, setR2StatusMsg] = useState('');
+  const [r2StatusOk, setR2StatusOk] = useState<boolean | null>(null);
+
+  /* --- PESAPAL GATEWAY SETTINGS (4 CLEAR NUMBERED FIELDS) --- */
+  const [ppConsumerKey, setPpConsumerKey] = useState('');
+  const [ppConsumerSecret, setPpConsumerSecret] = useState('');
+  const [ppHasSecret, setPpHasSecret] = useState(false);
+  const [ppSecretMasked, setPpSecretMasked] = useState('');
+  const [ppIpnId, setPpIpnId] = useState('');
+  const [ppEnv, setPpEnv] = useState<'sandbox' | 'live'>('sandbox');
+  const [showPpSecret, setShowPpSecret] = useState(false);
+  const [ppSaving, setPpSaving] = useState(false);
+  const [ppTesting, setPpTesting] = useState(false);
+  const [ppStatusMsg, setPpStatusMsg] = useState('');
+  const [ppStatusOk, setPpStatusOk] = useState<boolean | null>(null);
+  const [copiedKeyId, setCopiedKeyId] = useState('');
   const [setWhatsappKey, setSetWhatsappKey] = useState(state.settings.whatsappKey);
   const [setSocialLinks, setSetSocialLinks] = useState(state.settings.socialLinks);
   const [setWhatsappUrl, setSetWhatsappUrl] = useState(state.settings.whatsappUrl || '');
@@ -260,6 +312,39 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setIsRefreshingClients(true);
     Promise.resolve(onRefreshPaymentRequests()).finally(() => setIsRefreshingClients(false));
   }, [onRefreshPaymentRequests]);
+
+  const loadIntegrationsIntoForm = async () => {
+    const res = await fetchAdminIntegrations();
+    if (!res.ok || !res.data) return;
+    const { r2, pesapal } = res.data;
+    setR2AccountId(r2.accountId || '');
+    setR2AccessKeyId(r2.accessKeyId || '');
+    setR2HasSecretKey(Boolean(r2.hasSecretKey));
+    setR2SecretMasked(r2.secretKeyMasked || '');
+    setR2BucketName(r2.bucketName || 'vj-emma-movies');
+    setR2PublicUrl(r2.publicUrl || '');
+    if (r2.configured) {
+      setR2StatusOk(true);
+      setR2StatusMsg(`Connected to bucket ${r2.bucketName || 'vj-emma-movies'}`);
+    }
+    setPpConsumerKey(pesapal.consumerKey || '');
+    setPpHasSecret(Boolean(pesapal.hasConsumerSecret));
+    setPpSecretMasked(pesapal.consumerSecretMasked || '');
+    setPpIpnId(pesapal.ipnId || '');
+    setPpEnv(pesapal.environment === 'live' ? 'live' : 'sandbox');
+    if (pesapal.configured) {
+      setPpStatusOk(true);
+      setPpStatusMsg(
+        `Pesapal (${pesapal.environment === 'live' ? 'Live' : 'Sandbox'}) saved & ready.`
+      );
+    }
+  };
+
+  useEffect(() => {
+    if (state.isAdminLoggedIn) {
+      loadIntegrationsIntoForm();
+    }
+  }, [state.isAdminLoggedIn]);
 
   const mediaTotal =
     state.movies.length +
@@ -359,10 +444,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setUploadErrorText('');
       const sizeStr = formatBytesShort(file.size);
       setUploadPct(0);
-      setUploadTransferText(sizeStr ? `0 B / ${sizeStr}` : '');
-      setUploadStatus(`Selected ${file.name} — tap Upload Movie to R2`);
+      setUploadTransferText(formatUploadProgressBanner(0, 0, file.size));
+      setUploadStatus(sizeStr ? `Uploading ${file.name} (${sizeStr})...` : `Uploading ${file.name}...`);
+      refreshUploadFileLabel(undefined, file);
+      void startMovieVideoFileUpload(file);
+    } else {
+      refreshUploadFileLabel(undefined, null);
     }
-    refreshUploadFileLabel(undefined, file);
   };
 
   const removeMoviePoster = () => {
@@ -374,7 +462,84 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     if (posterFileRef.current) posterFileRef.current.value = '';
     if (settingsPosterFileRef.current) settingsPosterFileRef.current.value = '';
     refreshUploadFileLabel(null, undefined);
-    onNotify('Poster removed. Tap SAVE POSTER / MOVIE to apply.');
+    onNotify('Poster removed. Tap SAVE MOVIE to apply.');
+  };
+
+  const cancelMovieUpload = () => {
+    movieUploadAbortRef.current?.abort();
+    movieUploadAbortRef.current = null;
+  };
+
+  const startMovieVideoFileUpload = async (fileToUpload: File) => {
+    if (uploadInProgress) return;
+    if (!state.isAdminLoggedIn) {
+      onNotify('Admin login required to upload media.');
+      return;
+    }
+
+    const controller = new AbortController();
+    movieUploadAbortRef.current = controller;
+
+    setUploadInProgress(true);
+    setMovieUploadReady(false);
+    setUploadErrorText('');
+    setUploadPct(1);
+    setUploadTransferText(formatUploadProgressBanner(1, 0, fileToUpload.size));
+    setUploadStatus(formatUploadProgressBanner(1, 0, fileToUpload.size));
+
+    try {
+      const uploadedUrl = await uploadFileToR2(
+        fileToUpload,
+        'movies',
+        (pct, loaded, total) => {
+          const safeTotal = total || fileToUpload.size;
+          const banner = formatUploadProgressBanner(pct, loaded ?? 0, safeTotal);
+          setUploadPct(pct);
+          setUploadTransferText(banner);
+          setUploadStatus(banner);
+        },
+        { signal: controller.signal }
+      );
+      setUploadedVideoRef(uploadedUrl);
+      setMovieVideoLink(uploadedUrl);
+      setSelectedVideoFile(null);
+      if (videoFileRef.current) videoFileRef.current.value = '';
+      if (settingsVideoFileRef.current) settingsVideoFileRef.current.value = '';
+      setUploadPct(100);
+      setMovieUploadReady(true);
+      setUploadTransferText(formatUploadProgressBanner(100, fileToUpload.size, fileToUpload.size));
+      setUploadStatus('Video uploaded directly to Cloudflare R2! Click SAVE MOVIE.');
+      onNotify('Video uploaded to Cloudflare R2! Click SAVE MOVIE to publish.');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'R2 upload failed.';
+      setUploadErrorText(msg);
+      setUploadStatus(msg);
+      onNotify(msg);
+    } finally {
+      movieUploadAbortRef.current = null;
+      setUploadInProgress(false);
+    }
+  };
+
+  const handlePasteMovieLink = async () => {
+    try {
+      if (navigator.clipboard?.readText) {
+        const clip = (await navigator.clipboard.readText()).trim();
+        if (clip && /^https?:\/\//i.test(clip)) {
+          setMovieVideoLink(clip);
+          setUploadedVideoRef(clip);
+          setSelectedVideoFile(null);
+          setMovieUploadReady(true);
+          setUploadErrorText('');
+          onNotify('Video link pasted! Now click SAVE MOVIE.');
+          return;
+        }
+      }
+    } catch {
+      // Clipboard read not granted — focus input box cleanly
+    }
+    movieVideoLinkRef.current?.focus();
+    onNotify('Paste your pub-...r2.dev link into the Video Link box below.');
   };
 
   const startMovieUpload = async () => {
@@ -392,32 +557,34 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const vLink = movieVideoLink.trim();
 
     if (!pFile && !pLink && !vFile && !vLink && !uploadedPosterRef && !uploadedVideoRef) {
-      onNotify('Select a Poster/Movie file or enter links first.');
+      videoFileRef.current?.click();
       return;
     }
+
+    const controller = new AbortController();
+    movieUploadAbortRef.current = controller;
 
     setUploadInProgress(true);
     setMovieUploadReady(false);
     setUploadErrorText('');
     setUploadTransferText('');
     refreshUploadFileLabel(pFile || null, vFile || null);
-    setUploadPct(2);
+    setUploadPct(1);
     setUploadStatus('Connecting to Cloudflare R2...');
-
-    let nextPosterUrl = uploadedPosterRef || pLink;
-    let nextVideoUrl = uploadedVideoRef || vLink;
 
     try {
       if (pFile) {
-        const pTotalStr = formatBytesShort(pFile.size);
         setUploadStatus(`Uploading Poster (${pFile.name}) to R2...`);
-        nextPosterUrl = await uploadFileToR2(pFile, 'posters', (pct, loaded, total) => {
-          const scaled = vFile ? Math.round(pct * 0.25) : pct;
-          setUploadPct(scaled);
-          const lStr = formatBytesShort(loaded);
-          const tStr = formatBytesShort(total) || pTotalStr;
-          if (lStr && tStr) setUploadTransferText(`Poster: ${lStr} / ${tStr}`);
-        });
+        const nextPosterUrl = await uploadFileToR2(
+          pFile,
+          'posters',
+          (pct, loaded, total) => {
+            const scaled = vFile ? Math.round(pct * 0.2) : pct;
+            setUploadPct(scaled);
+            setUploadTransferText(formatUploadProgressBanner(scaled, loaded ?? 0, total || pFile.size));
+          },
+          { signal: controller.signal }
+        );
         setUploadedPosterRef(nextPosterUrl);
         setMoviePosterLink(nextPosterUrl);
         setMoviePosterPreview(nextPosterUrl);
@@ -428,16 +595,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       }
 
       if (vFile) {
-        const vTotalStr = formatBytesShort(vFile.size);
-        setUploadStatus(`Uploading Movie (${vFile.name}) to Cloudflare R2...`);
-        const baseOffset = pFile ? 25 : 0;
-        const span = pFile ? 75 : 100;
-        nextVideoUrl = await uploadFileToR2(vFile, 'movies', (pct, loaded, total) => {
-          setUploadPct(Math.min(99, Math.round(baseOffset + (pct / 100) * span)));
-          const lStr = formatBytesShort(loaded);
-          const tStr = formatBytesShort(total) || vTotalStr;
-          if (lStr && tStr) setUploadTransferText(`${lStr} / ${tStr}`);
-        });
+        const nextVideoUrl = await uploadFileToR2(
+          vFile,
+          'movies',
+          (pct, loaded, total) => {
+            const banner = formatUploadProgressBanner(pct, loaded ?? 0, total || vFile.size);
+            setUploadPct(pct);
+            setUploadTransferText(banner);
+            setUploadStatus(banner);
+          },
+          { signal: controller.signal }
+        );
         setUploadedVideoRef(nextVideoUrl);
         setMovieVideoLink(nextVideoUrl);
         setSelectedVideoFile(null);
@@ -447,21 +615,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
       setUploadPct(100);
       setMovieUploadReady(true);
-
-      if (movieTitle.trim()) {
-        setUploadStatus('Uploaded to R2! Saving movie...');
-        await commitMovieToState(nextPosterUrl, nextVideoUrl);
-        onNotify('Uploaded to R2 & saved automatically!');
-      } else {
-        setUploadStatus('R2 Upload Complete! Enter Title & tap 2. Save Movie to Cloud.');
-        onNotify('R2 Upload Complete! Public URL saved automatically — enter Title & click SAVE MOVIE.');
-      }
+      setUploadStatus('Uploaded to R2! Click SAVE MOVIE.');
+      onNotify('Upload complete! Click SAVE MOVIE to save.');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'R2 upload failed.';
       setUploadErrorText(msg);
-      setUploadStatus(`Upload error: ${msg}`);
+      setUploadStatus(msg);
       onNotify(`R2 Upload Error: ${msg}`);
     } finally {
+      movieUploadAbortRef.current = null;
       setUploadInProgress(false);
     }
   };
@@ -961,14 +1123,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setEpisodeUploadReady(false);
       setEpisodeUploadError('');
       setEpisodeFileName(file.name);
-      const sizeStr = formatBytesShort(file.size);
       setEpisodeUploadPct(0);
-      setEpisodeUploadTransferText(sizeStr ? `0 B / ${sizeStr}` : '');
-      setEpisodeUploadStatus(`Selected ${file.name} — tap Upload Episode to R2`);
+      const initialBanner = formatUploadProgressBanner(0, 0, file.size);
+      setEpisodeUploadTransferText(initialBanner);
+      setEpisodeUploadStatus(initialBanner);
+      void startEpisodeVideoFileUpload(file);
     } else {
       setSelectedEpisodeFile(null);
       setEpisodeFileName('');
     }
+  };
+
+  const cancelEpisodeUpload = () => {
+    episodeUploadAbortRef.current?.abort();
+    episodeUploadAbortRef.current = null;
   };
 
   const commitEpisodeToState = (videoRef: string) => {
@@ -1008,66 +1176,86 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     resetEpisodeForm();
   };
 
-  const startEpisodeUpload = async () => {
+  const startEpisodeVideoFileUpload = async (file: File) => {
     if (episodeUploadInProgress) return;
     if (!state.isAdminLoggedIn) {
       onNotify('Admin login required to upload episode video.');
       return;
     }
 
-    const file = selectedEpisodeFile || episodeVideoFileRef.current?.files?.[0] || null;
-    const link = episodeVideoLink.trim();
-
-    if (!file && !link && !uploadedEpisodeVideoRef) {
-      onNotify('Select an Episode video file or paste a video link first.');
-      return;
-    }
+    const controller = new AbortController();
+    episodeUploadAbortRef.current = controller;
 
     setEpisodeUploadInProgress(true);
     setEpisodeUploadReady(false);
     setEpisodeUploadError('');
-    setEpisodeUploadPct(2);
-    setEpisodeUploadStatus('Connecting to Cloudflare R2...');
+    setEpisodeFileName(file.name);
+    setEpisodeUploadPct(1);
+    const startBanner = formatUploadProgressBanner(1, 0, file.size);
+    setEpisodeUploadTransferText(startBanner);
+    setEpisodeUploadStatus(startBanner);
 
-    let nextVideoUrl = uploadedEpisodeVideoRef || link;
     try {
-      if (file) {
-        const totalStr = formatBytesShort(file.size);
-        setEpisodeFileName(file.name);
-        setEpisodeUploadStatus(`Uploading Episode (${file.name}) to Cloudflare R2...`);
-        nextVideoUrl = await uploadFileToR2(file, 'episodes', (pct, loaded, total) => {
+      const nextVideoUrl = await uploadFileToR2(
+        file,
+        'episodes',
+        (pct, loaded, total) => {
+          const banner = formatUploadProgressBanner(pct, loaded ?? 0, total || file.size);
           setEpisodeUploadPct(pct);
-          const lStr = formatBytesShort(loaded);
-          const tStr = formatBytesShort(total) || totalStr;
-          if (lStr && tStr) setEpisodeUploadTransferText(`${lStr} / ${tStr}`);
-        });
-        setUploadedEpisodeVideoRef(nextVideoUrl);
-        setEpisodeVideoLink(nextVideoUrl);
-        setSelectedEpisodeFile(null);
-        if (episodeVideoFileRef.current) episodeVideoFileRef.current.value = '';
-      }
-
+          setEpisodeUploadTransferText(banner);
+          setEpisodeUploadStatus(banner);
+        },
+        { signal: controller.signal }
+      );
+      setUploadedEpisodeVideoRef(nextVideoUrl);
+      setEpisodeVideoLink(nextVideoUrl);
+      setSelectedEpisodeFile(null);
+      if (episodeVideoFileRef.current) episodeVideoFileRef.current.value = '';
       setEpisodeUploadPct(100);
       setEpisodeUploadReady(true);
-
-      if (episodeSeasonId && episodeNumber.trim() && episodeTitle.trim()) {
-        setEpisodeUploadStatus('Uploaded to R2! Saving episode...');
-        commitEpisodeToState(nextVideoUrl);
-        onNotify('Episode uploaded to R2 & saved automatically!');
-      } else {
-        setEpisodeUploadStatus(
-          'R2 Upload Complete! Select Season, enter Ep # & Title, then tap 2. Save Episode.'
-        );
-        onNotify('Episode uploaded to Cloudflare R2! Public URL filled in — tap Save Episode.');
-      }
+      setEpisodeUploadTransferText(formatUploadProgressBanner(100, file.size, file.size));
+      setEpisodeUploadStatus('Uploaded to R2! Now click SAVE EPISODE.');
+      onNotify('Episode uploaded to R2! Now click SAVE EPISODE.');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Episode R2 upload failed.';
       setEpisodeUploadError(msg);
-      setEpisodeUploadStatus(`Upload error: ${msg}`);
+      setEpisodeUploadStatus(msg);
       onNotify(`Episode R2 Upload Error: ${msg}`);
     } finally {
+      episodeUploadAbortRef.current = null;
       setEpisodeUploadInProgress(false);
     }
+  };
+
+  const handlePasteEpisodeLink = async () => {
+    try {
+      if (navigator.clipboard?.readText) {
+        const clip = (await navigator.clipboard.readText()).trim();
+        if (clip && /^https?:\/\//i.test(clip)) {
+          setEpisodeVideoLink(clip);
+          setUploadedEpisodeVideoRef(clip);
+          setSelectedEpisodeFile(null);
+          setEpisodeUploadReady(true);
+          setEpisodeUploadError('');
+          onNotify('Episode link pasted! Now click SAVE EPISODE.');
+          return;
+        }
+      }
+    } catch {
+      // Clipboard read not granted — focus input cleanly
+    }
+    episodeVideoLinkRef.current?.focus();
+    onNotify('Paste your pub-...r2.dev link into the Episode Link box.');
+  };
+
+  const startEpisodeUpload = async () => {
+    if (episodeUploadInProgress) return;
+    const file = selectedEpisodeFile || episodeVideoFileRef.current?.files?.[0] || null;
+    if (!file) {
+      episodeVideoFileRef.current?.click();
+      return;
+    }
+    await startEpisodeVideoFileUpload(file);
   };
 
   const saveEpisodeRecord = async () => {
@@ -1347,6 +1535,160 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   /* --- SETTINGS HANDLERS --- */
+  const copyAdminText = (id: string, val: string, label: string) => {
+    const clean = (val || '').trim();
+    if (!clean) {
+      onNotify(`${label} is empty.`);
+      return;
+    }
+    navigator.clipboard
+      ?.writeText(clean)
+      .then(() => {
+        setCopiedKeyId(id);
+        onNotify(`${label} copied!`);
+        window.setTimeout(() => setCopiedKeyId((prev) => (prev === id ? '' : prev)), 2000);
+      })
+      .catch(() => onNotify('Could not copy to clipboard.'));
+  };
+
+  const handleSaveR2Credentials = async () => {
+    if (r2Saving || r2Testing) return;
+    setR2Saving(true);
+    setR2StatusMsg('');
+    try {
+      const res = await saveR2S3Settings({
+        accountId: r2AccountId,
+        accessKeyId: r2AccessKeyId,
+        secretAccessKey: r2SecretKey,
+        bucketName: r2BucketName,
+        publicUrl: r2PublicUrl,
+      });
+      if (!res.ok) {
+        setR2StatusOk(false);
+        setR2StatusMsg(res.error || 'Could not save R2 settings.');
+        onNotify(res.error || 'Could not save R2 settings.');
+        return;
+      }
+      if (res.data?.r2) {
+        setR2HasSecretKey(res.data.r2.hasSecretKey);
+        setR2SecretMasked(res.data.r2.secretKeyMasked);
+        setR2PublicUrl(res.data.r2.publicUrl);
+        setR2SecretKey('');
+        updateState((prev) => ({
+          ...prev,
+          settings: {
+            ...prev.settings,
+            r2Endpoint: res.data!.r2.publicUrl || prev.settings.r2Endpoint,
+          },
+        }));
+      }
+      setR2StatusOk(true);
+      setR2StatusMsg(res.message || `Saved R2 settings for bucket ${r2BucketName}`);
+      onNotify(res.message || 'R2 settings saved!');
+    } finally {
+      setR2Saving(false);
+    }
+  };
+
+  const handleTestR2Credentials = async () => {
+    if (r2Testing || r2Saving) return;
+    setR2Testing(true);
+    setR2StatusMsg('Testing connection to Cloudflare R2...');
+    try {
+      const res = await testR2S3Settings({
+        accountId: r2AccountId,
+        accessKeyId: r2AccessKeyId,
+        secretAccessKey: r2SecretKey,
+        bucketName: r2BucketName,
+        publicUrl: r2PublicUrl,
+      });
+      if (!res.ok) {
+        setR2StatusOk(false);
+        setR2StatusMsg(res.error || 'R2 connection test failed.');
+        onNotify(res.error || 'R2 connection test failed.');
+        return;
+      }
+      if (res.data?.r2) {
+        setR2HasSecretKey(res.data.r2.hasSecretKey);
+        setR2SecretMasked(res.data.r2.secretKeyMasked);
+        setR2PublicUrl(res.data.r2.publicUrl);
+        setR2SecretKey('');
+      }
+      const okMsg = res.message || `Connected to bucket ${r2BucketName || 'vj-emma-movies'}`;
+      setR2StatusOk(true);
+      setR2StatusMsg(okMsg);
+      onNotify(okMsg);
+    } finally {
+      setR2Testing(false);
+    }
+  };
+
+  const handleSavePesapalCredentials = async () => {
+    if (ppSaving || ppTesting) return;
+    setPpSaving(true);
+    setPpStatusMsg('');
+    try {
+      const res = await savePesapalSettings({
+        consumerKey: ppConsumerKey,
+        consumerSecret: ppConsumerSecret,
+        ipnId: ppIpnId,
+        environment: ppEnv,
+      });
+      if (!res.ok) {
+        setPpStatusOk(false);
+        setPpStatusMsg(res.error || 'Could not save Pesapal settings.');
+        onNotify(res.error || 'Could not save Pesapal settings.');
+        return;
+      }
+      if (res.data?.pesapal) {
+        setPpHasSecret(res.data.pesapal.hasConsumerSecret);
+        setPpSecretMasked(res.data.pesapal.consumerSecretMasked);
+        setPpIpnId(res.data.pesapal.ipnId);
+        setPpEnv(res.data.pesapal.environment);
+        setPpConsumerSecret('');
+      }
+      setPpStatusOk(true);
+      setPpStatusMsg(res.message || 'Pesapal settings saved!');
+      onNotify(res.message || 'Pesapal settings saved!');
+    } finally {
+      setPpSaving(false);
+    }
+  };
+
+  const handleTestPesapalCredentials = async () => {
+    if (ppTesting || ppSaving) return;
+    setPpTesting(true);
+    setPpStatusMsg('Testing connection to Pesapal...');
+    try {
+      const res = await testPesapalSettings({
+        consumerKey: ppConsumerKey,
+        consumerSecret: ppConsumerSecret,
+        ipnId: ppIpnId,
+        environment: ppEnv,
+      });
+      if (!res.ok) {
+        setPpStatusOk(false);
+        setPpStatusMsg(res.error || 'Pesapal connection failed.');
+        onNotify(res.error || 'Pesapal connection failed.');
+        return;
+      }
+      if (res.ipnId) setPpIpnId(res.ipnId);
+      if (res.data?.pesapal) {
+        setPpHasSecret(res.data.pesapal.hasConsumerSecret);
+        setPpSecretMasked(res.data.pesapal.consumerSecretMasked);
+        setPpIpnId(res.data.pesapal.ipnId);
+        setPpEnv(res.data.pesapal.environment);
+        setPpConsumerSecret('');
+      }
+      const msg = res.message || 'Connected to Pesapal successfully!';
+      setPpStatusOk(true);
+      setPpStatusMsg(msg);
+      onNotify(msg);
+    } finally {
+      setPpTesting(false);
+    }
+  };
+
   const saveR2Settings = () => {
     const cleanLinks = setR2Links.map((x) => x.trim());
     updateState((prev) => ({
@@ -2580,16 +2922,35 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 )}
               </div>
 
-              <div>
-                <label className={labelCls}>Single Movie Video: Direct Upload Button + Video Link</label>
-                <div className="flex flex-wrap items-center gap-2">
+              <div className="space-y-3 rounded-xl border border-[#d4af37]/35 bg-[#0a0812] p-3.5">
+                <div className="text-xs font-extrabold uppercase tracking-wider text-[#f0cf65]">
+                  Single Movie Video (Direct Browser → Cloudflare R2)
+                </div>
+
+                {/* BUTTON 1: UPLOAD VIDEO FILE FROM PHONE / COMPUTER */}
+                <div>
                   <button
                     type="button"
-                    onClick={() => videoFileRef.current?.click()}
-                    className="min-h-[42px] rounded-lg border border-[#d4af37] bg-[#6a0dad] px-4 py-2 text-xs font-extrabold text-white"
+                    disabled={uploadInProgress}
+                    onClick={() => {
+                      if (selectedVideoFile && uploadErrorText) {
+                        void startMovieVideoFileUpload(selectedVideoFile);
+                      } else {
+                        videoFileRef.current?.click();
+                      }
+                    }}
+                    className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-lg border-2 border-[#d4af37] bg-gradient-to-br from-[#6a0dad] to-[#4b077e] px-4 py-2.5 text-xs font-black uppercase tracking-wide text-white shadow disabled:opacity-60"
                   >
-                    Direct Upload Movie Video
+                    <Upload className="h-4 w-4 shrink-0" />
+                    <span>
+                      {selectedVideoFile && uploadErrorText
+                        ? 'RETRY UPLOAD VIDEO FILE FROM PHONE / COMPUTER'
+                        : 'UPLOAD VIDEO FILE FROM PHONE / COMPUTER'}
+                    </span>
                   </button>
+                  <p className="mt-1 text-[11px] text-[#c7bfdc]">
+                    Use if video is on your phone. Goes direct to R2.
+                  </p>
                   <input
                     ref={videoFileRef}
                     type="file"
@@ -2597,119 +2958,139 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     onChange={(e) => handleVideoFileChange(e.target.files?.[0] || null)}
                     className="hidden"
                   />
-                  <span className="text-xs text-[#b0aab8]">
-                    {selectedVideoFile?.name || videoFileRef.current?.files?.[0]?.name || 'Any format (MP4, MKV, AVI, MOV, WEBM) or paste link'}
-                  </span>
                 </div>
-                <input
-                  type="url"
-                  value={movieVideoLink}
-                  onChange={(e) => {
-                    setMovieVideoLink(e.target.value);
-                    setUploadedVideoRef('');
-                  }}
-                  placeholder="Paste Single Movie video link (https://...)"
-                  className={`${inputCls} mt-2`}
-                />
-              </div>
 
-              {/* UPLOAD PROGRESS BAR */}
-              <div
-                className={`rounded-xl border p-3 transition-colors ${
-                  uploadInProgress
-                    ? 'border-[#d4af37] bg-[#140d22] shadow-md shadow-[#6a0dad]/30'
-                    : uploadErrorText
-                      ? 'border-red-500/70 bg-red-950/30'
-                      : movieUploadReady
-                        ? 'border-emerald-500/60 bg-emerald-950/20'
-                        : 'border-[#6a0dad]/45 bg-[#08070d]'
-                }`}
-              >
-                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <div className="flex items-center gap-2 font-bold text-white">
-                    <span
-                      className={`inline-block h-2.5 w-2.5 rounded-full ${
-                        uploadInProgress
-                          ? 'bg-[#d4af37] animate-pulse'
-                          : uploadErrorText
-                            ? 'bg-red-500'
-                            : movieUploadReady
-                              ? 'bg-emerald-400'
-                              : 'bg-white/30'
-                      }`}
-                    />
-                    <span>
-                      {uploadInProgress
-                        ? 'UPLOADING MOVIE TO CLOUDFLARE R2...'
-                        : uploadErrorText
-                          ? 'R2 UPLOAD FAILED'
-                          : movieUploadReady
-                            ? 'UPLOADED TO CLOUDFLARE R2'
-                            : 'CLOUDFLARE R2 UPLOADER'}
-                    </span>
-                  </div>
-                  <span className="font-semibold text-[#f0cf65]">R2 Bucket: vj-emma-movies</span>
-                </div>
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#b0aab8]">
-                  <span className="truncate">{uploadFileNameText}</span>
-                  {uploadTransferText && (
-                    <span className="font-bold text-[#f0cf65] tabular-nums">{uploadTransferText}</span>
-                  )}
-                </div>
-                <div className="my-2 h-3.5 w-full overflow-hidden rounded-lg border border-[#d4af37]/40 bg-[#1a1824]">
-                  <div
-                    className={`h-full transition-all duration-300 ${
-                      uploadErrorText
-                        ? 'bg-red-500'
-                        : movieUploadReady
-                          ? 'bg-gradient-to-r from-emerald-500 to-[#d4af37]'
-                          : 'bg-gradient-to-r from-[#6a0dad] to-[#d4af37]'
-                    }`}
-                    style={{ width: `${uploadPct}%` }}
-                  />
-                </div>
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <span className="font-extrabold text-[#d4af37] tabular-nums">{uploadPct}%</span>
-                  <span
-                    className={`font-bold ${
-                      uploadErrorText
-                        ? 'text-red-300'
-                        : movieUploadReady
-                          ? 'text-emerald-400'
-                          : 'text-white'
-                    }`}
-                  >
-                    {uploadStatus}
-                  </span>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  disabled={uploadInProgress}
-                  onClick={startMovieUpload}
-                  className="min-h-[44px] rounded-lg border border-[#d4af37] bg-gradient-to-br from-[#6a0dad] to-[#4b077e] px-4 py-2 text-xs font-bold text-white disabled:opacity-60"
-                >
-                  {uploadInProgress ? `Uploading ${uploadPct}%...` : '1. Upload Movie to R2'}
-                </button>
-                <button
-                  type="button"
-                  disabled={uploadInProgress}
-                  onClick={saveMovieRecord}
-                  className="min-h-[44px] rounded-lg bg-gradient-to-br from-[#d4af37] to-[#b58d1e] px-4 py-2 text-xs font-extrabold text-black disabled:opacity-60"
-                >
-                  2. Save Movie to Cloud
-                </button>
-                {editMovieId && (
+                {/* BUTTON 2: PASTE VIDEO LINK HERE */}
+                <div>
                   <button
                     type="button"
-                    onClick={resetMovieForm}
-                    className="min-h-[44px] rounded-lg bg-[#b71c1c] px-4 py-2 text-xs font-bold text-white"
+                    disabled={uploadInProgress}
+                    onClick={handlePasteMovieLink}
+                    className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg border border-[#d4af37]/70 bg-[#181028] px-4 py-2 text-xs font-extrabold uppercase tracking-wide text-[#f0cf65] hover:bg-[#23163b] disabled:opacity-60"
                   >
-                    Cancel Edit
+                    <Link2 className="h-4 w-4 shrink-0" />
+                    <span>PASTE VIDEO LINK HERE</span>
                   </button>
-                )}
+                  <p className="mt-1 text-[11px] text-[#c7bfdc]">
+                    Use if you already uploaded to R2. Paste pub-...r2.dev link.
+                  </p>
+                  <input
+                    ref={movieVideoLinkRef}
+                    type="url"
+                    value={movieVideoLink}
+                    onChange={(e) => {
+                      setMovieVideoLink(e.target.value);
+                      setUploadedVideoRef('');
+                    }}
+                    placeholder="https://pub-...r2.dev/..."
+                    className={`${inputCls} mt-1.5`}
+                  />
+                </div>
+
+                {/* UPLOAD PROGRESS BAR */}
+                <div
+                  className={`rounded-xl border p-3 transition-colors ${
+                    uploadInProgress
+                      ? 'border-[#d4af37] bg-[#140d22] shadow-md shadow-[#6a0dad]/30'
+                      : uploadErrorText
+                        ? 'border-red-500/70 bg-red-950/30'
+                        : movieUploadReady
+                          ? 'border-emerald-500/60 bg-emerald-950/20'
+                          : 'border-[#6a0dad]/45 bg-[#08070d]'
+                  }`}
+                >
+                  <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2 font-bold text-white">
+                      <span
+                        className={`inline-block h-2.5 w-2.5 rounded-full ${
+                          uploadInProgress
+                            ? 'bg-[#d4af37] animate-pulse'
+                            : uploadErrorText
+                              ? 'bg-red-500'
+                              : movieUploadReady
+                                ? 'bg-emerald-400'
+                                : 'bg-white/30'
+                        }`}
+                      />
+                      <span>
+                        {uploadInProgress
+                          ? uploadTransferText || formatUploadProgressBanner(uploadPct)
+                          : uploadErrorText
+                            ? 'R2 UPLOAD FAILED'
+                            : movieUploadReady
+                              ? 'VIDEO READY IN R2 — CLICK SAVE MOVIE'
+                              : 'DIRECT 5MB CHUNKED R2 UPLOADER'}
+                      </span>
+                    </div>
+                    {uploadInProgress ? (
+                      <button
+                        type="button"
+                        onClick={cancelMovieUpload}
+                        className="inline-flex items-center gap-1 rounded bg-red-900/80 px-2 py-0.5 text-[11px] font-bold text-white"
+                      >
+                        <X className="h-3 w-3" />
+                        <span>Cancel</span>
+                      </button>
+                    ) : (
+                      <span className="font-semibold text-[#f0cf65]">
+                        R2 Bucket: {r2BucketName || 'vj-emma-movies'}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#b0aab8]">
+                    <span className="truncate">{uploadFileNameText}</span>
+                    <span className="font-extrabold text-[#d4af37] tabular-nums">{uploadPct}%</span>
+                  </div>
+                  <div className="my-2 h-3.5 w-full overflow-hidden rounded-lg border border-[#d4af37]/40 bg-[#1a1824]">
+                    <div
+                      className={`h-full transition-all duration-300 ${
+                        uploadErrorText
+                          ? 'bg-red-500'
+                          : movieUploadReady
+                            ? 'bg-gradient-to-r from-emerald-500 to-[#d4af37]'
+                            : 'bg-gradient-to-r from-[#6a0dad] to-[#d4af37]'
+                      }`}
+                      style={{ width: `${uploadPct}%` }}
+                    />
+                  </div>
+                  {uploadErrorText && (
+                    <div className="text-xs font-bold text-red-300">{uploadErrorText}</div>
+                  )}
+                </div>
+
+                {/* BUTTON 3: SAVE MOVIE */}
+                <div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={uploadInProgress}
+                      onClick={saveMovieRecord}
+                      className="flex min-h-[46px] flex-1 items-center justify-center gap-2 rounded-lg bg-gradient-to-br from-[#d4af37] to-[#b58d1e] px-5 py-2.5 text-xs font-black uppercase tracking-wide text-black disabled:opacity-60"
+                    >
+                      <Save className="h-4 w-4 shrink-0" />
+                      <span>
+                        {uploadInProgress
+                          ? `Uploading ${uploadPct}%...`
+                          : editMovieId
+                            ? 'SAVE MOVIE CHANGES'
+                            : 'SAVE MOVIE'}
+                      </span>
+                    </button>
+                    {editMovieId && (
+                      <button
+                        type="button"
+                        disabled={uploadInProgress}
+                        onClick={resetMovieForm}
+                        className="min-h-[46px] rounded-lg bg-[#b71c1c] px-4 py-2 text-xs font-bold text-white disabled:opacity-60"
+                      >
+                        Cancel Edit
+                      </button>
+                    )}
+                  </div>
+                  <p className="mt-1 text-[11px] text-[#c7bfdc]">
+                    Click ONLY after video uploaded or link pasted.
+                  </p>
+                </div>
               </div>
             </div>
           </div>
@@ -3316,17 +3697,35 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   />
                 </div>
               </div>
-              <div>
-                <label className={labelCls}>Episode Video (Direct Upload Button + Video Link)</label>
-                <div className="flex flex-wrap items-center gap-2">
+              <div className="space-y-3 rounded-xl border border-[#d4af37]/35 bg-[#0a0812] p-3.5">
+                <div className="text-xs font-extrabold uppercase tracking-wider text-[#f0cf65]">
+                  Episode Video (3 Clear Steps · Direct Browser → R2)
+                </div>
+
+                {/* BUTTON 1: UPLOAD VIDEO FILE FROM PHONE / COMPUTER */}
+                <div>
                   <button
                     type="button"
                     disabled={episodeUploadInProgress}
-                    onClick={() => episodeVideoFileRef.current?.click()}
-                    className="min-h-[42px] rounded-lg border border-[#d4af37] bg-[#6a0dad] px-4 py-2 text-xs font-extrabold text-white disabled:opacity-60"
+                    onClick={() => {
+                      if (selectedEpisodeFile && episodeUploadError) {
+                        void startEpisodeVideoFileUpload(selectedEpisodeFile);
+                      } else {
+                        episodeVideoFileRef.current?.click();
+                      }
+                    }}
+                    className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-lg border-2 border-[#d4af37] bg-gradient-to-br from-[#6a0dad] to-[#4b077e] px-4 py-2.5 text-xs font-black uppercase tracking-wide text-white shadow disabled:opacity-60"
                   >
-                    Direct Upload Episode Video
+                    <Upload className="h-4 w-4 shrink-0" />
+                    <span>
+                      {selectedEpisodeFile && episodeUploadError
+                        ? 'RETRY UPLOAD VIDEO FILE FROM PHONE / COMPUTER'
+                        : 'UPLOAD VIDEO FILE FROM PHONE / COMPUTER'}
+                    </span>
                   </button>
+                  <p className="mt-1 text-[11px] text-[#c7bfdc]">
+                    Use if video is on your phone. Goes direct to R2.
+                  </p>
                   <input
                     ref={episodeVideoFileRef}
                     type="file"
@@ -3334,126 +3733,137 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     onChange={(e) => handleEpisodeVideoFileChange(e.target.files?.[0] || null)}
                     className="hidden"
                   />
-                  <span className="text-xs text-[#b0aab8]">
-                    {selectedEpisodeFile?.name || episodeFileName || 'Any format (MP4, MKV, AVI, MOV, WEBM) or paste link'}
-                  </span>
                 </div>
-                <input
-                  type="url"
-                  value={episodeVideoLink}
-                  onChange={(e) => {
-                    setEpisodeVideoLink(e.target.value);
-                    setUploadedEpisodeVideoRef('');
-                  }}
-                  placeholder="Paste Episode video link (https://...)"
-                  className={`${inputCls} mt-2`}
-                />
-              </div>
 
-              {/* EPISODE R2 UPLOAD PROGRESS BAR */}
-              <div
-                className={`rounded-xl border p-3 transition-colors ${
-                  episodeUploadInProgress
-                    ? 'border-[#d4af37] bg-[#140d22] shadow-md shadow-[#6a0dad]/30'
-                    : episodeUploadError
-                      ? 'border-red-500/70 bg-red-950/30'
-                      : episodeUploadReady
-                        ? 'border-emerald-500/60 bg-emerald-950/20'
-                        : 'border-[#6a0dad]/45 bg-[#08070d]'
-                }`}
-              >
-                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <div className="flex items-center gap-2 font-bold text-white">
-                    <span
-                      className={`inline-block h-2.5 w-2.5 rounded-full ${
-                        episodeUploadInProgress
-                          ? 'bg-[#d4af37] animate-pulse'
-                          : episodeUploadError
-                            ? 'bg-red-500'
-                            : episodeUploadReady
-                              ? 'bg-emerald-400'
-                              : 'bg-white/30'
-                      }`}
-                    />
-                    <span>
-                      {episodeUploadInProgress
-                        ? 'UPLOADING EPISODE TO CLOUDFLARE R2...'
-                        : episodeUploadError
-                          ? 'R2 UPLOAD FAILED'
-                          : episodeUploadReady
-                            ? 'EPISODE UPLOADED TO CLOUDFLARE R2'
-                            : 'SERIES EPISODE R2 UPLOADER'}
-                    </span>
-                  </div>
-                  <span className="font-semibold text-[#f0cf65]">R2 Bucket: vj-emma-movies</span>
-                </div>
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#b0aab8]">
-                  <span className="truncate">
-                    {selectedEpisodeFile?.name || episodeFileName || 'No episode file selected'}
-                  </span>
-                  {episodeUploadTransferText && (
-                    <span className="font-bold text-[#f0cf65] tabular-nums">
-                      {episodeUploadTransferText}
-                    </span>
-                  )}
-                </div>
-                <div className="my-2 h-3.5 w-full overflow-hidden rounded-lg border border-[#d4af37]/40 bg-[#1a1824]">
-                  <div
-                    className={`h-full transition-all duration-300 ${
-                      episodeUploadError
-                        ? 'bg-red-500'
-                        : episodeUploadReady
-                          ? 'bg-gradient-to-r from-emerald-500 to-[#d4af37]'
-                          : 'bg-gradient-to-r from-[#6a0dad] to-[#d4af37]'
-                    }`}
-                    style={{ width: `${episodeUploadPct}%` }}
+                {/* BUTTON 2: PASTE VIDEO LINK HERE */}
+                <div>
+                  <button
+                    type="button"
+                    disabled={episodeUploadInProgress}
+                    onClick={handlePasteEpisodeLink}
+                    className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg border border-[#d4af37]/70 bg-[#181028] px-4 py-2 text-xs font-extrabold uppercase tracking-wide text-[#f0cf65] hover:bg-[#23163b] disabled:opacity-60"
+                  >
+                    <Link2 className="h-4 w-4 shrink-0" />
+                    <span>PASTE VIDEO LINK HERE</span>
+                  </button>
+                  <p className="mt-1 text-[11px] text-[#c7bfdc]">
+                    Use if you already uploaded to R2. Paste pub-...r2.dev link.
+                  </p>
+                  <input
+                    ref={episodeVideoLinkRef}
+                    type="url"
+                    value={episodeVideoLink}
+                    onChange={(e) => {
+                      setEpisodeVideoLink(e.target.value);
+                      setUploadedEpisodeVideoRef('');
+                    }}
+                    placeholder="https://pub-...r2.dev/..."
+                    className={`${inputCls} mt-1.5`}
                   />
                 </div>
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <span className="font-extrabold text-[#d4af37] tabular-nums">{episodeUploadPct}%</span>
-                  <span
-                    className={`font-bold ${
-                      episodeUploadError
-                        ? 'text-red-300'
-                        : episodeUploadReady
-                          ? 'text-emerald-400'
-                          : 'text-white'
-                    }`}
-                  >
-                    {episodeUploadStatus}
-                  </span>
-                </div>
-              </div>
 
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  disabled={episodeUploadInProgress}
-                  onClick={startEpisodeUpload}
-                  className="min-h-[44px] rounded-lg border border-[#d4af37] bg-gradient-to-br from-[#6a0dad] to-[#4b077e] px-4 py-2 text-xs font-bold text-white disabled:opacity-60"
+                {/* EPISODE R2 UPLOAD PROGRESS BAR */}
+                <div
+                  className={`rounded-xl border p-3 transition-colors ${
+                    episodeUploadInProgress
+                      ? 'border-[#d4af37] bg-[#140d22] shadow-md shadow-[#6a0dad]/30'
+                      : episodeUploadError
+                        ? 'border-red-500/70 bg-red-950/30'
+                        : episodeUploadReady
+                          ? 'border-emerald-500/60 bg-emerald-950/20'
+                          : 'border-[#6a0dad]/45 bg-[#08070d]'
+                  }`}
                 >
-                  {episodeUploadInProgress
-                    ? `Uploading ${episodeUploadPct}%...`
-                    : '1. Upload Episode to R2'}
-                </button>
-                <button
-                  type="button"
-                  disabled={episodeUploadInProgress}
-                  onClick={saveEpisodeRecord}
-                  className="min-h-[44px] rounded-lg bg-gradient-to-br from-[#d4af37] to-[#b58d1e] px-4 py-2 text-xs font-extrabold text-black disabled:opacity-60"
-                >
-                  {episodeUploadInProgress
-                    ? `Uploading ${episodeUploadPct}%...`
-                    : '2. Save Episode to Cloud'}
-                </button>
-                <button
-                  type="button"
-                  disabled={episodeUploadInProgress}
-                  onClick={resetEpisodeForm}
-                  className="min-h-[44px] rounded-lg border border-white/25 bg-[#1b152a] px-4 py-2 text-xs font-bold text-white disabled:opacity-60"
-                >
-                  {editEpisodeId ? 'Cancel Edit' : '+ Clear / New'}
-                </button>
+                  <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2 font-bold text-white">
+                      <span
+                        className={`inline-block h-2.5 w-2.5 rounded-full ${
+                          episodeUploadInProgress
+                            ? 'bg-[#d4af37] animate-pulse'
+                            : episodeUploadError
+                              ? 'bg-red-500'
+                              : episodeUploadReady
+                                ? 'bg-emerald-400'
+                                : 'bg-white/30'
+                        }`}
+                      />
+                      <span>
+                        {episodeUploadInProgress
+                          ? episodeUploadTransferText || formatUploadProgressBanner(episodeUploadPct)
+                          : episodeUploadError
+                            ? 'R2 UPLOAD FAILED'
+                            : episodeUploadReady
+                              ? 'EPISODE READY IN R2 — CLICK SAVE EPISODE'
+                              : 'SERIES EPISODE DIRECT 5MB R2 UPLOADER'}
+                      </span>
+                    </div>
+                    {episodeUploadInProgress ? (
+                      <button
+                        type="button"
+                        onClick={cancelEpisodeUpload}
+                        className="inline-flex items-center gap-1 rounded bg-red-900/80 px-2 py-0.5 text-[11px] font-bold text-white"
+                      >
+                        <X className="h-3 w-3" />
+                        <span>Cancel</span>
+                      </button>
+                    ) : (
+                      <span className="font-semibold text-[#f0cf65]">
+                        R2 Bucket: {r2BucketName || 'vj-emma-movies'}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#b0aab8]">
+                    <span className="truncate">
+                      {selectedEpisodeFile?.name || episodeFileName || 'No episode file selected'}
+                    </span>
+                    <span className="font-extrabold text-[#d4af37] tabular-nums">{episodeUploadPct}%</span>
+                  </div>
+                  <div className="my-2 h-3.5 w-full overflow-hidden rounded-lg border border-[#d4af37]/40 bg-[#1a1824]">
+                    <div
+                      className={`h-full transition-all duration-300 ${
+                        episodeUploadError
+                          ? 'bg-red-500'
+                          : episodeUploadReady
+                            ? 'bg-gradient-to-r from-emerald-500 to-[#d4af37]'
+                            : 'bg-gradient-to-r from-[#6a0dad] to-[#d4af37]'
+                      }`}
+                      style={{ width: `${episodeUploadPct}%` }}
+                    />
+                  </div>
+                  {episodeUploadError && (
+                    <div className="text-xs font-bold text-red-300">{episodeUploadError}</div>
+                  )}
+                </div>
+
+                {/* BUTTON 3: SAVE EPISODE */}
+                <div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={episodeUploadInProgress}
+                      onClick={saveEpisodeRecord}
+                      className="flex min-h-[46px] flex-1 items-center justify-center gap-2 rounded-lg bg-gradient-to-br from-[#d4af37] to-[#b58d1e] px-5 py-2.5 text-xs font-black uppercase tracking-wide text-black disabled:opacity-60"
+                    >
+                      <Save className="h-4 w-4 shrink-0" />
+                      <span>
+                        {episodeUploadInProgress
+                          ? `Uploading ${episodeUploadPct}%...`
+                          : 'SAVE EPISODE'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={episodeUploadInProgress}
+                      onClick={resetEpisodeForm}
+                      className="min-h-[46px] rounded-lg border border-white/25 bg-[#1b152a] px-4 py-2 text-xs font-bold text-white disabled:opacity-60"
+                    >
+                      {editEpisodeId ? 'Cancel Edit' : '+ Clear / New'}
+                    </button>
+                  </div>
+                  <p className="mt-1 text-[11px] text-[#c7bfdc]">
+                    Click ONLY after video uploaded or link pasted.
+                  </p>
+                </div>
               </div>
             </div>
 
@@ -4001,12 +4411,410 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </div>
           </div>
 
-          {/* 2. R2 LINKS (5 BOXES WITH TEST AND SAVE BUTTONS) */}
-          <div className="rounded-xl border border-[#d4af37]/30 bg-[#111018] p-4">
-            <h3 className="mb-3 font-display text-base font-extrabold text-[#d4af37]">
-              Cloudflare R2 Links (5 Boxes)
+          {/* 2. CLOUDFLARE R2 SETTINGS (5 CLEAR NUMBERED FIELDS FOR DIRECT 5MB CHUNKED UPLOAD) */}
+          <div className="rounded-xl border-2 border-[#d4af37]/60 bg-[#111018] p-4">
+            <h3 className="mb-1 font-display text-base font-extrabold text-[#d4af37]">
+              R2 SETTINGS (Direct Fast Upload — No Stuck at 5%)
             </h3>
-            <div className="space-y-2.5">
+            <p className="mb-3 text-xs text-[#d3cce0]">
+              Enter each Cloudflare R2 value into its exact box below. Large movies (e.g. 161MB+) upload directly from your phone/PC to Cloudflare R2 in 5MB chunks without passing through Vercel.
+            </p>
+            <div className="space-y-3">
+              {(
+                [
+                  {
+                    id: 'r2-account',
+                    title: '1. Account ID',
+                    value: r2AccountId,
+                    setter: setR2AccountId,
+                    placeholder: 'e.g. e6a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5',
+                    help: 'Where to find: Cloudflare Dashboard > R2 > Overview',
+                    valid: /^[a-f0-9]{32}$/i.test(r2AccountId.trim()),
+                    type: 'text' as const,
+                  },
+                  {
+                    id: 'r2-access',
+                    title: '2. Access Key ID',
+                    value: r2AccessKeyId,
+                    setter: setR2AccessKeyId,
+                    placeholder: 'e.g. a1b2c3d4e5f678901234567890abcdef',
+                    help: 'Where to find: Cloudflare Dashboard > R2 > R2 API Tokens',
+                    valid: r2AccessKeyId.trim().length >= 16,
+                    type: 'text' as const,
+                  },
+                  {
+                    id: 'r2-secret',
+                    title: '3. Secret Access Key',
+                    value: r2SecretKey,
+                    setter: setR2SecretKey,
+                    placeholder: r2HasSecretKey
+                      ? `Saved (${r2SecretMasked || '••••••'}) — leave blank to keep or paste new`
+                      : 'Paste 64-character Secret Access Key from R2 API Tokens',
+                    help: 'Where to find: Cloudflare Dashboard > R2 > R2 API Tokens',
+                    valid: r2SecretKey.trim().length >= 24 || (r2HasSecretKey && !r2SecretKey.trim()),
+                    type: showR2Secret ? ('text' as const) : ('password' as const),
+                    isSecret: true,
+                  },
+                  {
+                    id: 'r2-bucket',
+                    title: '4. Bucket Name',
+                    value: r2BucketName,
+                    setter: setR2BucketName,
+                    placeholder: 'vj-emma-movies',
+                    help: 'Where to find: Cloudflare Dashboard > R2 > Buckets',
+                    valid: /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(r2BucketName.trim()),
+                    type: 'text' as const,
+                  },
+                  {
+                    id: 'r2-public',
+                    title: '5. Public URL',
+                    value: r2PublicUrl,
+                    setter: setR2PublicUrl,
+                    placeholder: 'https://pub-xxxxxxxxxxxx.r2.dev',
+                    help: 'Where to find: Cloudflare Dashboard > R2 > Buckets > Settings > Public Development URL',
+                    valid: /^https?:\/\/[^\s/$.?#].[^\s]*$/i.test(r2PublicUrl.trim()),
+                    type: 'url' as const,
+                  },
+                ] as {
+                  id: string;
+                  title: string;
+                  value: string;
+                  setter: (v: string) => void;
+                  placeholder: string;
+                  help: string;
+                  valid: boolean;
+                  type: 'text' | 'password' | 'url';
+                  isSecret?: boolean;
+                }[]
+              ).map((field) => {
+                const showBad = field.value.trim().length > 0 && !field.valid;
+                return (
+                  <div
+                    key={field.id}
+                    className="rounded-lg border border-[#6a0dad]/55 bg-[#0a0812] p-3"
+                  >
+                    <div className="mb-1.5 flex items-center justify-between gap-2">
+                      <span className="text-sm font-black text-[#f0cf65]">{field.title}</span>
+                      {field.valid ? (
+                        <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-400">
+                          <CheckCircle2 className="h-4 w-4" />
+                          <span>OK</span>
+                        </span>
+                      ) : showBad ? (
+                        <span className="inline-flex items-center gap-1 text-xs font-bold text-rose-400">
+                          <AlertCircle className="h-4 w-4" />
+                          <span>Check format</span>
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-300/80">
+                          <AlertCircle className="h-4 w-4" />
+                          <span>Required</span>
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type={field.type}
+                        value={field.value}
+                        onChange={(e) => {
+                          field.setter(e.target.value);
+                          setR2StatusOk(null);
+                        }}
+                        placeholder={field.placeholder}
+                        className={`${inputCls} min-w-[200px] flex-1 ${
+                          field.valid
+                            ? 'border-emerald-500/60'
+                            : showBad
+                              ? 'border-rose-500/70'
+                              : ''
+                        }`}
+                      />
+                      {field.isSecret && (
+                        <button
+                          type="button"
+                          onClick={() => setShowR2Secret((v) => !v)}
+                          className="inline-flex min-h-[42px] shrink-0 items-center gap-1 rounded-lg border border-[#6a0dad] bg-[#161026] px-3 text-xs font-bold text-white"
+                        >
+                          {showR2Secret ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                          <span>{showR2Secret ? 'Hide' : 'Show'}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => copyAdminText(field.id, field.value, field.title)}
+                        className="inline-flex min-h-[42px] shrink-0 items-center gap-1 rounded-lg border border-[#d4af37]/60 bg-[#1a1328] px-3 text-xs font-bold text-[#f0cf65]"
+                      >
+                        {copiedKeyId === field.id ? (
+                          <Check className="h-3.5 w-3.5" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                        <span>{copiedKeyId === field.id ? 'Copied' : 'Copy'}</span>
+                      </button>
+                    </div>
+                    <p className="mt-1.5 text-[11px] text-[#b8b0cc]">{field.help}</p>
+                  </div>
+                );
+              })}
+
+              {r2StatusMsg && (
+                <div
+                  className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-bold ${
+                    r2StatusOk === true
+                      ? 'border-emerald-500/60 bg-emerald-950/50 text-emerald-200'
+                      : r2StatusOk === false
+                        ? 'border-rose-500/60 bg-rose-950/50 text-rose-200'
+                        : 'border-[#d4af37]/50 bg-[#181226] text-[#f0cf65]'
+                  }`}
+                >
+                  {r2StatusOk === true ? (
+                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+                  ) : r2StatusOk === false ? (
+                    <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
+                  ) : (
+                    <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                  )}
+                  <span>{r2StatusMsg}</span>
+                </div>
+              )}
+
+              <div className="flex flex-wrap gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={r2Testing || r2Saving}
+                  onClick={handleTestR2Credentials}
+                  className="min-h-[44px] rounded-lg border border-[#d4af37] bg-gradient-to-br from-[#6a0dad] to-[#4b077e] px-4 py-2 text-xs font-extrabold text-white disabled:opacity-60"
+                >
+                  {r2Testing ? 'Testing Connection...' : 'Test Connection'}
+                </button>
+                <button
+                  type="button"
+                  disabled={r2Saving || r2Testing}
+                  onClick={handleSaveR2Credentials}
+                  className="min-h-[44px] rounded-lg bg-gradient-to-br from-[#d4af37] to-[#b58d1e] px-5 py-2 text-xs font-black text-black disabled:opacity-60"
+                >
+                  {r2Saving ? 'Saving...' : 'Save R2 Settings'}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* 2B. PESAPAL SETTINGS (AUTOMATIC 24/7 PAYMENT APPROVAL) */}
+          <div className="rounded-xl border-2 border-[#d4af37]/60 bg-[#111018] p-4">
+            <h3 className="mb-1 font-display text-base font-extrabold text-[#d4af37]">
+              PESAPAL SETTINGS (Auto-Approve Payments Even When Asleep)
+            </h3>
+            <p className="mb-3 text-xs text-[#d3cce0]">
+              Customers can pay via Visa / Mastercard / Airtel Money / MTN via Pesapal and unlock the site automatically 24/7.
+            </p>
+            <div className="space-y-3">
+              {/* 1. Consumer Key */}
+              <div className="rounded-lg border border-[#6a0dad]/55 bg-[#0a0812] p-3">
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <span className="text-sm font-black text-[#f0cf65]">1. Pesapal Consumer Key</span>
+                  {ppConsumerKey.trim().length >= 8 ? (
+                    <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-400">
+                      <CheckCircle2 className="h-4 w-4" />
+                      <span>OK</span>
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-300/80">
+                      <AlertCircle className="h-4 w-4" />
+                      <span>Required</span>
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    type="text"
+                    value={ppConsumerKey}
+                    onChange={(e) => {
+                      setPpConsumerKey(e.target.value);
+                      setPpStatusOk(null);
+                    }}
+                    placeholder="e.g. qkio1BGGYAXTu2JOfm7XSXNruoZsrqEW"
+                    className={`${inputCls} min-w-[200px] flex-1`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => copyAdminText('pp-key', ppConsumerKey, '1. Pesapal Consumer Key')}
+                    className="inline-flex min-h-[42px] shrink-0 items-center gap-1 rounded-lg border border-[#d4af37]/60 bg-[#1a1328] px-3 text-xs font-bold text-[#f0cf65]"
+                  >
+                    {copiedKeyId === 'pp-key' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                    <span>{copiedKeyId === 'pp-key' ? 'Copied' : 'Copy'}</span>
+                  </button>
+                </div>
+                <p className="mt-1.5 text-[11px] text-[#b8b0cc]">
+                  Where to find: Pesapal Dashboard &gt; My Apps
+                </p>
+              </div>
+
+              {/* 2. Consumer Secret */}
+              <div className="rounded-lg border border-[#6a0dad]/55 bg-[#0a0812] p-3">
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <span className="text-sm font-black text-[#f0cf65]">2. Pesapal Consumer Secret</span>
+                  {ppConsumerSecret.trim().length >= 8 || (ppHasSecret && !ppConsumerSecret.trim()) ? (
+                    <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-400">
+                      <CheckCircle2 className="h-4 w-4" />
+                      <span>OK</span>
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-300/80">
+                      <AlertCircle className="h-4 w-4" />
+                      <span>Required</span>
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    type={showPpSecret ? 'text' : 'password'}
+                    value={ppConsumerSecret}
+                    onChange={(e) => {
+                      setPpConsumerSecret(e.target.value);
+                      setPpStatusOk(null);
+                    }}
+                    placeholder={
+                      ppHasSecret
+                        ? `Saved (${ppSecretMasked || '••••••'}) — leave blank to keep or paste new`
+                        : 'Paste Consumer Secret from Pesapal Dashboard > My Apps'
+                    }
+                    className={`${inputCls} min-w-[200px] flex-1`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPpSecret((v) => !v)}
+                    className="inline-flex min-h-[42px] shrink-0 items-center gap-1 rounded-lg border border-[#6a0dad] bg-[#161026] px-3 text-xs font-bold text-white"
+                  >
+                    {showPpSecret ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    <span>{showPpSecret ? 'Hide' : 'Show'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      copyAdminText('pp-secret', ppConsumerSecret, '2. Pesapal Consumer Secret')
+                    }
+                    className="inline-flex min-h-[42px] shrink-0 items-center gap-1 rounded-lg border border-[#d4af37]/60 bg-[#1a1328] px-3 text-xs font-bold text-[#f0cf65]"
+                  >
+                    {copiedKeyId === 'pp-secret' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                    <span>{copiedKeyId === 'pp-secret' ? 'Copied' : 'Copy'}</span>
+                  </button>
+                </div>
+                <p className="mt-1.5 text-[11px] text-[#b8b0cc]">
+                  Where to find: Pesapal Dashboard &gt; My Apps
+                </p>
+              </div>
+
+              {/* 3. Pesapal IPN ID */}
+              <div className="rounded-lg border border-[#6a0dad]/55 bg-[#0a0812] p-3">
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <span className="text-sm font-black text-[#f0cf65]">3. Pesapal IPN ID</span>
+                  {ppIpnId.trim().length >= 8 ? (
+                    <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-400">
+                      <CheckCircle2 className="h-4 w-4" />
+                      <span>OK</span>
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-300/80">
+                      <AlertCircle className="h-4 w-4" />
+                      <span>Auto-created on Test if empty</span>
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    type="text"
+                    value={ppIpnId}
+                    onChange={(e) => setPpIpnId(e.target.value)}
+                    placeholder="e.g. fef3491c-8f8b-4a80-... (or click Test Pesapal Connection)"
+                    className={`${inputCls} min-w-[200px] flex-1`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => copyAdminText('pp-ipn', ppIpnId, '3. Pesapal IPN ID')}
+                    className="inline-flex min-h-[42px] shrink-0 items-center gap-1 rounded-lg border border-[#d4af37]/60 bg-[#1a1328] px-3 text-xs font-bold text-[#f0cf65]"
+                  >
+                    {copiedKeyId === 'pp-ipn' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                    <span>{copiedKeyId === 'pp-ipn' ? 'Copied' : 'Copy'}</span>
+                  </button>
+                </div>
+                <p className="mt-1.5 text-[11px] text-[#b8b0cc]">
+                  Where to find: Pesapal Dashboard &gt; IPN Settings (or leave blank and click Test Pesapal Connection to register automatically)
+                </p>
+              </div>
+
+              {/* 4. Pesapal Environment */}
+              <div className="rounded-lg border border-[#6a0dad]/55 bg-[#0a0812] p-3">
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <span className="text-sm font-black text-[#f0cf65]">4. Pesapal Environment</span>
+                  <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-400">
+                    <CheckCircle2 className="h-4 w-4" />
+                    <span>{ppEnv === 'live' ? 'Live' : 'Sandbox'}</span>
+                  </span>
+                </div>
+                <select
+                  value={ppEnv}
+                  onChange={(e) => {
+                    setPpEnv(e.target.value === 'live' ? 'live' : 'sandbox');
+                    setPpStatusOk(null);
+                  }}
+                  className={inputCls}
+                >
+                  <option value="sandbox">Sandbox (Testing)</option>
+                  <option value="live">Live (Real Money)</option>
+                </select>
+                <p className="mt-1.5 text-[11px] text-[#b8b0cc]">
+                  Where to find: Choose Sandbox (Testing) for test keys, or Live (Real Money) for your real Pesapal merchant account.
+                </p>
+              </div>
+
+              {ppStatusMsg && (
+                <div
+                  className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-bold ${
+                    ppStatusOk === true
+                      ? 'border-emerald-500/60 bg-emerald-950/50 text-emerald-200'
+                      : ppStatusOk === false
+                        ? 'border-rose-500/60 bg-rose-950/50 text-rose-200'
+                        : 'border-[#d4af37]/50 bg-[#181226] text-[#f0cf65]'
+                  }`}
+                >
+                  {ppStatusOk === true ? (
+                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+                  ) : ppStatusOk === false ? (
+                    <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
+                  ) : (
+                    <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                  )}
+                  <span>{ppStatusMsg}</span>
+                </div>
+              )}
+
+              <div className="flex flex-wrap gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={ppTesting || ppSaving}
+                  onClick={handleTestPesapalCredentials}
+                  className="min-h-[44px] rounded-lg border border-[#d4af37] bg-gradient-to-br from-[#6a0dad] to-[#4b077e] px-4 py-2 text-xs font-extrabold text-white disabled:opacity-60"
+                >
+                  {ppTesting ? 'Testing Pesapal...' : 'Test Pesapal Connection'}
+                </button>
+                <button
+                  type="button"
+                  disabled={ppSaving || ppTesting}
+                  onClick={handleSavePesapalCredentials}
+                  className="min-h-[44px] rounded-lg bg-gradient-to-br from-[#d4af37] to-[#b58d1e] px-5 py-2 text-xs font-black text-black disabled:opacity-60"
+                >
+                  {ppSaving ? 'Saving...' : 'Save Pesapal Settings'}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* 2C. BACKUP R2 PUBLIC ENDPOINTS (OPTIONAL) */}
+          <div className="rounded-xl border border-[#d4af37]/30 bg-[#111018] p-4">
+            <h3 className="mb-2 font-display text-sm font-extrabold text-[#d4af37]">
+              Backup R2 Public Links (Optional)
+            </h3>
+            <div className="space-y-2">
               {setR2Links.map((linkVal, idx) => (
                 <div key={`r2-box-${idx}`} className="flex flex-wrap items-center gap-2">
                   <input
@@ -4020,45 +4828,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     placeholder={`R2 Link #${idx + 1} (https://...)`}
                     className={`${inputCls} min-w-[200px] flex-1`}
                   />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const val = linkVal.trim();
-                      if (!val) {
-                        onNotify(`Enter R2 Link #${idx + 1} first.`);
-                        return;
-                      }
-                      onNotify(`R2 Link #${idx + 1} OK: ${val}`);
-                    }}
-                    className="min-h-[42px] shrink-0 rounded-lg border border-[#d4af37] bg-[#6a0dad] px-3.5 py-2 text-xs font-bold text-white"
-                  >
-                    Test #{idx + 1}
-                  </button>
                 </div>
               ))}
-              <div className="flex flex-wrap gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const activeCount = setR2Links.filter((x) => x.trim()).length;
-                    if (activeCount === 0) {
-                      onNotify('Enter at least one R2 link to test.');
-                      return;
-                    }
-                    onNotify(`Tested ${activeCount}/5 R2 links: All valid!`);
-                  }}
-                  className="min-h-[44px] rounded-lg border border-[#d4af37] bg-gradient-to-br from-[#6a0dad] to-[#4b077e] px-4 py-2 text-xs font-bold text-white"
-                >
-                  Test All R2 Links
-                </button>
-                <button
-                  type="button"
-                  onClick={saveR2Settings}
-                  className="min-h-[44px] rounded-lg bg-gradient-to-br from-[#d4af37] to-[#b58d1e] px-4 py-2 text-xs font-extrabold text-black"
-                >
-                  Save R2 Links
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={saveR2Settings}
+                className="min-h-[40px] rounded-lg border border-[#d4af37]/60 bg-[#1b122b] px-4 py-2 text-xs font-extrabold text-[#f0cf65]"
+              >
+                Save Backup Links
+              </button>
             </div>
           </div>
 
@@ -4275,10 +5053,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
+                        disabled={uploadInProgress}
                         onClick={() => settingsVideoFileRef.current?.click()}
-                        className="min-h-[38px] rounded-lg border border-[#d4af37] bg-[#6a0dad] px-3 py-1.5 text-xs font-bold text-white"
+                        className="min-h-[40px] w-full rounded-lg border border-[#d4af37] bg-[#6a0dad] px-3 py-1.5 text-xs font-extrabold uppercase text-white disabled:opacity-60"
                       >
-                        Direct Upload Movie Video
+                        UPLOAD VIDEO FILE FROM PHONE / COMPUTER
                       </button>
                       <input
                         ref={settingsVideoFileRef}
@@ -4288,6 +5067,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         className="hidden"
                       />
                     </div>
+                    <p className="text-[11px] text-[#c7bfdc]">
+                      Use if video is on your phone. Goes direct to R2.
+                    </p>
                     <input
                       type="url"
                       value={movieVideoLink}
@@ -4296,7 +5078,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         setUploadedVideoRef('');
                         setSelectedVideoFile(null);
                       }}
-                      placeholder="Or Paste Movie Video Link (https://...)"
+                      placeholder="PASTE VIDEO LINK HERE (https://pub-...r2.dev/...)"
                       className={inputCls}
                     />
                   </div>
@@ -4342,11 +5124,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <div className="rounded-xl border border-[#d4af37]/50 bg-[#08070d] p-3">
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                       <span className="font-bold text-white">
-                        {uploadInProgress ? 'Uploading to Cloudflare R2...' : uploadStatus}
+                        {uploadInProgress
+                          ? uploadTransferText || formatUploadProgressBanner(uploadPct)
+                          : uploadStatus}
                       </span>
-                      <span className="font-semibold text-[#f0cf65]">
-                        {uploadTransferText || `${uploadPct}%`}
-                      </span>
+                      {uploadInProgress ? (
+                        <button
+                          type="button"
+                          onClick={cancelMovieUpload}
+                          className="rounded bg-red-900/80 px-2 py-0.5 text-[11px] font-bold text-white"
+                        >
+                          Cancel
+                        </button>
+                      ) : (
+                        <span className="font-semibold text-[#f0cf65]">{uploadPct}%</span>
+                      )}
                     </div>
                     <div className="mt-2 h-3 w-full overflow-hidden rounded-lg border border-[#d4af37]/40 bg-[#1a1824]">
                       <div
@@ -4362,13 +5154,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     type="button"
                     disabled={uploadInProgress}
                     onClick={saveMovieRecord}
-                    className="min-h-[42px] rounded-lg bg-gradient-to-br from-[#d4af37] to-[#b58d1e] px-4 py-2 text-xs font-extrabold text-black disabled:opacity-60"
+                    className="min-h-[42px] rounded-lg bg-gradient-to-br from-[#d4af37] to-[#b58d1e] px-4 py-2 text-xs font-black uppercase text-black disabled:opacity-60"
                   >
                     {uploadInProgress
-                      ? `Uploading to R2 (${uploadPct}%)...`
+                      ? `Uploading (${uploadPct}%)...`
                       : editMovieId
-                        ? 'Save Poster Changes'
-                        : 'Save New Poster / Movie'}
+                        ? 'SAVE MOVIE CHANGES'
+                        : 'SAVE MOVIE'}
                   </button>
                   {editMovieId && (
                     <button

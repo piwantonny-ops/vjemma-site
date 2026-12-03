@@ -17,6 +17,28 @@ import {
   SEED_SETTINGS,
   SEED_SOCIAL,
 } from './seedCatalog.js';
+import {
+  type R2S3Config,
+  abortR2MultipartUpload,
+  buildR2PublicObjectUrl,
+  completeR2MultipartUpload,
+  createPresignedR2PutUrl,
+  initiateR2MultipartUpload,
+  listR2UploadedParts,
+  normalizeR2PublicUrl,
+  testR2S3Connection,
+  validateR2Config,
+} from './r2S3.js';
+import {
+  type PesapalConfig,
+  type PesapalEnv,
+  getPesapalTransactionStatus,
+  normalizePesapalEnv,
+  registerPesapalIpn,
+  requestPesapalToken,
+  submitPesapalOrder,
+  validatePesapalConfig,
+} from './pesapal.js';
 
 const HARDCODED_APP_URL = 'https://vjemma.site';
 const LOCKED_ADMIN_EMAIL = 'piwantonny@gmail.com';
@@ -33,6 +55,7 @@ const R2_KEYS = {
   adminAuth: 'vjemma_db_admin_auth_v1.json',
   sessions: 'vjemma_db_sessions_v1.json',
   sessionKey: 'vjemma_db_session_key_v1.json',
+  integrations: 'vjemma_db_integrations_v1.json',
 } as const;
 
 const ALLOWED_ORIGINS = new Set([
@@ -85,6 +108,23 @@ interface PaymentRow {
   created_at: string;
   approveTokenHash?: string;
   rejectTokenHash?: string;
+  pesapalOrderTrackingId?: string;
+  pesapalMerchantRef?: string;
+  pesapalConfirmationCode?: string;
+}
+
+interface IntegrationsConfig {
+  r2: R2S3Config;
+  pesapal: PesapalConfig;
+  updatedAt: string;
+}
+
+interface EncryptedIntegrationsEnvelope {
+  v: 1;
+  enc: 'aes-256-gcm';
+  iv: string;
+  tag: string;
+  data: string;
 }
 
 interface PaymentsDoc {
@@ -548,12 +588,167 @@ function normalizePaymentRow(row: Record<string, unknown>): PaymentRow {
     created_at: createdAtStr,
     ...(typeof row.approveTokenHash === 'string' ? { approveTokenHash: row.approveTokenHash } : {}),
     ...(typeof row.rejectTokenHash === 'string' ? { rejectTokenHash: row.rejectTokenHash } : {}),
+    ...(typeof row.pesapalOrderTrackingId === 'string'
+      ? { pesapalOrderTrackingId: row.pesapalOrderTrackingId }
+      : {}),
+    ...(typeof row.pesapalMerchantRef === 'string'
+      ? { pesapalMerchantRef: row.pesapalMerchantRef }
+      : {}),
+    ...(typeof row.pesapalConfirmationCode === 'string'
+      ? { pesapalConfirmationCode: row.pesapalConfirmationCode }
+      : {}),
   };
 }
 
 function stripPublicPaymentFields(row: PaymentRow): Omit<PaymentRow, 'approveTokenHash' | 'rejectTokenHash'> {
   const { approveTokenHash: _a, rejectTokenHash: _r, ...publicRow } = row;
   return publicRow;
+}
+
+function emptyIntegrationsConfig(): IntegrationsConfig {
+  return {
+    r2: {
+      accountId: '',
+      accessKeyId: '',
+      secretAccessKey: '',
+      bucketName: resolveR2BucketName(),
+      publicUrl: '',
+    },
+    pesapal: {
+      consumerKey: '',
+      consumerSecret: '',
+      ipnId: '',
+      environment: 'sandbox',
+    },
+    updatedAt: '',
+  };
+}
+
+function maskSecretHint(secret: string): string {
+  const clean = (secret || '').trim();
+  if (!clean) return '';
+  if (clean.length <= 6) return '••••••';
+  return `${clean.slice(0, 3)}••••••${clean.slice(-3)}`;
+}
+
+async function deriveIntegrationsAesKey(): Promise<Buffer> {
+  const base = await getSharedSessionSecretBytes();
+  return crypto.createHash('sha256').update(Buffer.concat([Buffer.from('vjemma-int:'), base])).digest();
+}
+
+async function readIntegrationsConfig(bypassCache = false): Promise<IntegrationsConfig> {
+  const raw = await readPrivateDoc<unknown>(
+    R2_KEYS.integrations,
+    'integrations_v1.json',
+    bypassCache
+  );
+  const def = emptyIntegrationsConfig();
+  if (!raw || typeof raw !== 'object') return def;
+
+  let parsed: Partial<IntegrationsConfig> | null = null;
+  const envObj = raw as Partial<EncryptedIntegrationsEnvelope>;
+  if (
+    envObj.v === 1 &&
+    envObj.enc === 'aes-256-gcm' &&
+    typeof envObj.iv === 'string' &&
+    typeof envObj.tag === 'string' &&
+    typeof envObj.data === 'string'
+  ) {
+    try {
+      const key = await deriveIntegrationsAesKey();
+      const decipher = crypto.createDecipheriv(
+        'aes-256-gcm',
+        key,
+        Buffer.from(envObj.iv, 'base64')
+      );
+      decipher.setAuthTag(Buffer.from(envObj.tag, 'base64'));
+      const decrypted = Buffer.concat([
+        decipher.update(Buffer.from(envObj.data, 'base64')),
+        decipher.final(),
+      ]);
+      parsed = JSON.parse(decrypted.toString('utf8')) as Partial<IntegrationsConfig>;
+    } catch {
+      parsed = null;
+    }
+  } else if ('r2' in (raw as Record<string, unknown>) || 'pesapal' in (raw as Record<string, unknown>)) {
+    parsed = raw as Partial<IntegrationsConfig>;
+  }
+
+  if (!parsed || typeof parsed !== 'object') return def;
+  const r2 = parsed.r2 && typeof parsed.r2 === 'object' ? parsed.r2 : ({} as Partial<R2S3Config>);
+  const pp =
+    parsed.pesapal && typeof parsed.pesapal === 'object'
+      ? parsed.pesapal
+      : ({} as Partial<PesapalConfig>);
+
+  return {
+    r2: {
+      accountId: String(r2.accountId || '').trim(),
+      accessKeyId: String(r2.accessKeyId || '').trim(),
+      secretAccessKey: String(r2.secretAccessKey || '').trim(),
+      bucketName: String(r2.bucketName || resolveR2BucketName()).trim() || resolveR2BucketName(),
+      publicUrl: normalizeR2PublicUrl(String(r2.publicUrl || '')),
+    },
+    pesapal: {
+      consumerKey: String(pp.consumerKey || '').trim(),
+      consumerSecret: String(pp.consumerSecret || '').trim(),
+      ipnId: String(pp.ipnId || '').trim(),
+      environment: normalizePesapalEnv(pp.environment),
+    },
+    updatedAt: String(parsed.updatedAt || ''),
+  };
+}
+
+async function writeIntegrationsConfig(cfg: IntegrationsConfig): Promise<boolean> {
+  const key = await deriveIntegrationsAesKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const plain = Buffer.from(
+    JSON.stringify({
+      ...cfg,
+      updatedAt: new Date().toISOString(),
+    }),
+    'utf8'
+  );
+  const encrypted = Buffer.concat([cipher.update(plain), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  const envelope: EncryptedIntegrationsEnvelope = {
+    v: 1,
+    enc: 'aes-256-gcm',
+    iv: iv.toString('base64'),
+    tag: tag.toString('base64'),
+    data: encrypted.toString('base64'),
+  };
+  return writePrivateDoc<EncryptedIntegrationsEnvelope>(
+    R2_KEYS.integrations,
+    'integrations_v1.json',
+    envelope
+  );
+}
+
+function getRequestOrigin(req: ExpressRequest): string {
+  const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https')
+    .split(',')[0]
+    .trim();
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+    .split(',')[0]
+    .trim();
+  return (host ? `${proto}://${host}` : process.env.APP_URL || HARDCODED_APP_URL)
+    .trim()
+    .replace(/\/+$/, '');
+}
+
+function sanitizeR2ObjectKey(folder: string, fileName: string): string {
+  const cleanFolder = (folder || 'media').replace(/[^a-zA-Z0-9_-]/g, '') || 'media';
+  const baseName = (fileName || 'video.mp4')
+    .split(/[\\/]/)
+    .pop()!
+    .trim()
+    .replace(/[^a-zA-Z0-9._-]/g, '_')
+    .replace(/_+/g, '_')
+    .slice(0, 120);
+  const rand = crypto.randomBytes(3).toString('hex');
+  return `${cleanFolder}/${Date.now()}_${rand}_${baseName || 'upload.bin'}`;
 }
 
 async function loadUsersList(bypassCache = false): Promise<StoredUser[]> {
@@ -1922,10 +2117,20 @@ export function createApiRouter(): express.Router {
     }
 
     const hostLower = parsedTarget.hostname.trim().toLowerCase();
+    let customR2PublicHost = '';
+    try {
+      const cfg = await readIntegrationsConfig();
+      if (cfg.r2.publicUrl) {
+        customR2PublicHost = new URL(cfg.r2.publicUrl).hostname.trim().toLowerCase();
+      }
+    } catch {
+      customR2PublicHost = '';
+    }
     const trustedR2 =
       hostLower === 'vjemma-upload.piwantonny.workers.dev' ||
       hostLower.endsWith('.r2.dev') ||
-      hostLower.endsWith('.r2.cloudflarestorage.com');
+      hostLower.endsWith('.r2.cloudflarestorage.com') ||
+      Boolean(customR2PublicHost && hostLower === customR2PublicHost);
 
     if (!trustedR2) {
       const catalog = await loadCatalogAll();
@@ -2053,6 +2258,804 @@ export function createApiRouter(): express.Router {
           502
         );
       }
+    }
+  });
+
+  // =========================================================================
+  // ADMIN INTEGRATIONS: CLOUDFLARE R2 S3 & PESAPAL SETTINGS
+  // =========================================================================
+  function buildSafeIntegrationsView(cfg: IntegrationsConfig) {
+    return {
+      r2: {
+        accountId: cfg.r2.accountId,
+        accessKeyId: cfg.r2.accessKeyId,
+        hasSecretKey: Boolean(cfg.r2.secretAccessKey),
+        secretKeyMasked: maskSecretHint(cfg.r2.secretAccessKey),
+        bucketName: cfg.r2.bucketName || resolveR2BucketName(),
+        publicUrl: cfg.r2.publicUrl,
+        configured: !validateR2Config(cfg.r2),
+      },
+      pesapal: {
+        consumerKey: cfg.pesapal.consumerKey,
+        hasConsumerSecret: Boolean(cfg.pesapal.consumerSecret),
+        consumerSecretMasked: maskSecretHint(cfg.pesapal.consumerSecret),
+        ipnId: cfg.pesapal.ipnId,
+        environment: normalizePesapalEnv(cfg.pesapal.environment),
+        configured: !validatePesapalConfig(cfg.pesapal, { requireIpnId: false }),
+      },
+      updatedAt: cfg.updatedAt,
+    };
+  }
+
+  router.get('/admin/integrations', async (req: ExpressRequest, res: ExpressResponse) => {
+    const auth = await verifyAdminToken(req);
+    if (!auth.ok) {
+      sendJson(req, res, { ok: false, error: 'Admin authentication required.' }, 401);
+      return;
+    }
+    const cfg = await readIntegrationsConfig(true);
+    sendJson(req, res, { ok: true, ...buildSafeIntegrationsView(cfg) });
+  });
+
+  router.post('/admin/r2-settings', async (req: ExpressRequest, res: ExpressResponse) => {
+    const auth = await verifyAdminToken(req);
+    if (!auth.ok) {
+      sendJson(req, res, { ok: false, error: 'Admin authentication required.' }, 401);
+      return;
+    }
+    const body = (req.body || {}) as Partial<R2S3Config>;
+    const existing = await readIntegrationsConfig(true);
+
+    const nextR2: R2S3Config = {
+      accountId: String(body.accountId ?? existing.r2.accountId ?? '').trim(),
+      accessKeyId: String(body.accessKeyId ?? existing.r2.accessKeyId ?? '').trim(),
+      secretAccessKey:
+        String(body.secretAccessKey ?? '').trim() || existing.r2.secretAccessKey || '',
+      bucketName:
+        String(body.bucketName ?? existing.r2.bucketName ?? resolveR2BucketName()).trim() ||
+        resolveR2BucketName(),
+      publicUrl: normalizeR2PublicUrl(String(body.publicUrl ?? existing.r2.publicUrl ?? '')),
+    };
+
+    const validationErr = validateR2Config(nextR2);
+    if (validationErr) {
+      sendJson(req, res, { ok: false, error: validationErr }, 400);
+      return;
+    }
+
+    const nextCfg: IntegrationsConfig = {
+      ...existing,
+      r2: nextR2,
+      updatedAt: new Date().toISOString(),
+    };
+    const saved = await writeIntegrationsConfig(nextCfg);
+    if (!saved) {
+      sendJson(req, res, { ok: false, error: 'Could not persist R2 settings.' }, 500);
+      return;
+    }
+    sendJson(req, res, {
+      ok: true,
+      message: `Saved R2 settings for bucket ${nextR2.bucketName}`,
+      ...buildSafeIntegrationsView(nextCfg),
+    });
+  });
+
+  router.post('/admin/r2-test', async (req: ExpressRequest, res: ExpressResponse) => {
+    const auth = await verifyAdminToken(req);
+    if (!auth.ok) {
+      sendJson(req, res, { ok: false, error: 'Admin authentication required.' }, 401);
+      return;
+    }
+    const body = (req.body || {}) as Partial<R2S3Config>;
+    const existing = await readIntegrationsConfig(true);
+
+    const candidate: R2S3Config = {
+      accountId: String(body.accountId ?? existing.r2.accountId ?? '').trim(),
+      accessKeyId: String(body.accessKeyId ?? existing.r2.accessKeyId ?? '').trim(),
+      secretAccessKey:
+        String(body.secretAccessKey ?? '').trim() || existing.r2.secretAccessKey || '',
+      bucketName:
+        String(body.bucketName ?? existing.r2.bucketName ?? resolveR2BucketName()).trim() ||
+        resolveR2BucketName(),
+      publicUrl: normalizeR2PublicUrl(String(body.publicUrl ?? existing.r2.publicUrl ?? '')),
+    };
+
+    const result = await testR2S3Connection(candidate);
+    if (!result.ok) {
+      sendJson(req, res, { ok: false, error: result.message }, 400);
+      return;
+    }
+
+    const nextCfg: IntegrationsConfig = {
+      ...existing,
+      r2: candidate,
+      updatedAt: new Date().toISOString(),
+    };
+    await writeIntegrationsConfig(nextCfg);
+    sendJson(req, res, {
+      ok: true,
+      message: result.message,
+      corsConfigured: Boolean(result.corsConfigured),
+      ...buildSafeIntegrationsView(nextCfg),
+    });
+  });
+
+  router.post('/admin/pesapal-settings', async (req: ExpressRequest, res: ExpressResponse) => {
+    const auth = await verifyAdminToken(req);
+    if (!auth.ok) {
+      sendJson(req, res, { ok: false, error: 'Admin authentication required.' }, 401);
+      return;
+    }
+    const body = (req.body || {}) as Partial<PesapalConfig>;
+    const existing = await readIntegrationsConfig(true);
+
+    const nextPesapal: PesapalConfig = {
+      consumerKey: String(body.consumerKey ?? existing.pesapal.consumerKey ?? '').trim(),
+      consumerSecret:
+        String(body.consumerSecret ?? '').trim() || existing.pesapal.consumerSecret || '',
+      ipnId: String(body.ipnId ?? existing.pesapal.ipnId ?? '').trim(),
+      environment: normalizePesapalEnv(
+        (body.environment as PesapalEnv | undefined) ?? existing.pesapal.environment
+      ),
+    };
+
+    const validationErr = validatePesapalConfig(nextPesapal, { requireIpnId: false });
+    if (validationErr) {
+      sendJson(req, res, { ok: false, error: validationErr }, 400);
+      return;
+    }
+
+    const nextCfg: IntegrationsConfig = {
+      ...existing,
+      pesapal: nextPesapal,
+      updatedAt: new Date().toISOString(),
+    };
+    const saved = await writeIntegrationsConfig(nextCfg);
+    if (!saved) {
+      sendJson(req, res, { ok: false, error: 'Could not persist Pesapal settings.' }, 500);
+      return;
+    }
+    sendJson(req, res, {
+      ok: true,
+      message: 'Pesapal settings saved securely.',
+      ...buildSafeIntegrationsView(nextCfg),
+    });
+  });
+
+  router.post('/admin/pesapal-test', async (req: ExpressRequest, res: ExpressResponse) => {
+    const auth = await verifyAdminToken(req);
+    if (!auth.ok) {
+      sendJson(req, res, { ok: false, error: 'Admin authentication required.' }, 401);
+      return;
+    }
+    const body = (req.body || {}) as Partial<PesapalConfig>;
+    const existing = await readIntegrationsConfig(true);
+
+    const candidate: PesapalConfig = {
+      consumerKey: String(body.consumerKey ?? existing.pesapal.consumerKey ?? '').trim(),
+      consumerSecret:
+        String(body.consumerSecret ?? '').trim() || existing.pesapal.consumerSecret || '',
+      ipnId: String(body.ipnId ?? existing.pesapal.ipnId ?? '').trim(),
+      environment: normalizePesapalEnv(
+        (body.environment as PesapalEnv | undefined) ?? existing.pesapal.environment
+      ),
+    };
+
+    const validationErr = validatePesapalConfig(candidate, { requireIpnId: false });
+    if (validationErr) {
+      sendJson(req, res, { ok: false, error: validationErr }, 400);
+      return;
+    }
+
+    try {
+      const token = await requestPesapalToken(candidate);
+      let ipnId = candidate.ipnId;
+      let autoRegistered = false;
+      if (!ipnId) {
+        const origin = getRequestOrigin(req);
+        const reg = await registerPesapalIpn(candidate, token, `${origin}/api/pesapal/ipn`);
+        ipnId = reg.ipnId;
+        autoRegistered = true;
+      }
+
+      const finalPesapal: PesapalConfig = {
+        ...candidate,
+        ipnId,
+      };
+      const nextCfg: IntegrationsConfig = {
+        ...existing,
+        pesapal: finalPesapal,
+        updatedAt: new Date().toISOString(),
+      };
+      await writeIntegrationsConfig(nextCfg);
+
+      sendJson(req, res, {
+        ok: true,
+        message: autoRegistered
+          ? `Connected to Pesapal (${finalPesapal.environment.toUpperCase()}) & auto-registered IPN ID!`
+          : `Connected to Pesapal (${finalPesapal.environment.toUpperCase()}) successfully!`,
+        ipnId,
+        environment: finalPesapal.environment,
+        ...buildSafeIntegrationsView(nextCfg),
+      });
+    } catch (err) {
+      sendJson(
+        req,
+        res,
+        {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Pesapal connection test failed.',
+        },
+        400
+      );
+    }
+  });
+
+  // =========================================================================
+  // DIRECT BROWSER -> R2 PRESIGNED & 5MB MULTIPART CHUNKED UPLOAD ROUTES
+  // =========================================================================
+  const MULTIPART_CHUNK_SIZE = 5 * 1024 * 1024; // 5 MiB exact minimum required by S3/R2
+
+  router.get('/r2/upload-mode', async (req: ExpressRequest, res: ExpressResponse) => {
+    const auth = await verifyAdminToken(req);
+    if (!auth.ok) {
+      sendJson(req, res, { ok: false, error: 'Admin authentication required.' }, 401);
+      return;
+    }
+    const cfg = await readIntegrationsConfig(true);
+    const err = validateR2Config(cfg.r2);
+    sendJson(req, res, {
+      ok: true,
+      mode: err ? 'worker' : 's3',
+      bucketName: cfg.r2.bucketName || resolveR2BucketName(),
+      publicUrl: cfg.r2.publicUrl || '',
+      chunkSize: MULTIPART_CHUNK_SIZE,
+      ...(err ? { reason: err } : {}),
+    });
+  });
+
+  router.post('/r2/presign-single', async (req: ExpressRequest, res: ExpressResponse) => {
+    const auth = await verifyAdminToken(req);
+    if (!auth.ok) {
+      sendJson(req, res, { ok: false, error: 'Admin authentication required.' }, 401);
+      return;
+    }
+    const cfg = await readIntegrationsConfig(true);
+    const err = validateR2Config(cfg.r2);
+    if (err) {
+      sendJson(req, res, { ok: false, error: err }, 400);
+      return;
+    }
+
+    const body = (req.body || {}) as { folder?: string; fileName?: string };
+    const objectKey = sanitizeR2ObjectKey(String(body.folder || 'movies'), String(body.fileName || 'file.bin'));
+    const uploadUrl = createPresignedR2PutUrl(cfg.r2, {
+      objectKey,
+      expiresSeconds: 1800,
+    });
+    const publicUrl = buildR2PublicObjectUrl(cfg.r2.publicUrl, objectKey);
+    sendJson(req, res, { ok: true, key: objectKey, uploadUrl, publicUrl });
+  });
+
+  router.post('/r2/multipart/create', async (req: ExpressRequest, res: ExpressResponse) => {
+    const auth = await verifyAdminToken(req);
+    if (!auth.ok) {
+      sendJson(req, res, { ok: false, error: 'Admin authentication required.' }, 401);
+      return;
+    }
+    const cfg = await readIntegrationsConfig(true);
+    const err = validateR2Config(cfg.r2);
+    if (err) {
+      sendJson(req, res, { ok: false, error: err }, 400);
+      return;
+    }
+
+    try {
+      const body = (req.body || {}) as {
+        folder?: string;
+        fileName?: string;
+        contentType?: string;
+      };
+      const objectKey = sanitizeR2ObjectKey(
+        String(body.folder || 'movies'),
+        String(body.fileName || 'video.mp4')
+      );
+      const started = await initiateR2MultipartUpload(
+        cfg.r2,
+        objectKey,
+        String(body.contentType || 'application/octet-stream')
+      );
+      sendJson(req, res, {
+        ok: true,
+        uploadId: started.uploadId,
+        key: started.key,
+        publicUrl: started.publicUrl,
+        chunkSize: MULTIPART_CHUNK_SIZE,
+      });
+    } catch (e) {
+      sendJson(
+        req,
+        res,
+        { ok: false, error: e instanceof Error ? e.message : 'Could not initiate R2 upload.' },
+        400
+      );
+    }
+  });
+
+  router.post('/r2/multipart/sign-parts', async (req: ExpressRequest, res: ExpressResponse) => {
+    const auth = await verifyAdminToken(req);
+    if (!auth.ok) {
+      sendJson(req, res, { ok: false, error: 'Admin authentication required.' }, 401);
+      return;
+    }
+    const cfg = await readIntegrationsConfig(true);
+    const err = validateR2Config(cfg.r2);
+    if (err) {
+      sendJson(req, res, { ok: false, error: err }, 400);
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      key?: string;
+      uploadId?: string;
+      partNumbers?: number[];
+    };
+    const key = String(body.key || '').trim().replace(/^\/+/, '');
+    const uploadId = String(body.uploadId || '').trim();
+    const rawParts = Array.isArray(body.partNumbers) ? body.partNumbers : [];
+    const partNumbers = rawParts
+      .map((n) => Number(n))
+      .filter((n) => Number.isInteger(n) && n >= 1 && n <= 10000)
+      .slice(0, 80);
+
+    if (!key || !uploadId || partNumbers.length === 0) {
+      sendJson(req, res, { ok: false, error: 'key, uploadId, and partNumbers are required.' }, 400);
+      return;
+    }
+
+    const urls: Record<string, string> = {};
+    for (const partNumber of partNumbers) {
+      urls[String(partNumber)] = createPresignedR2PutUrl(cfg.r2, {
+        objectKey: key,
+        query: {
+          partNumber: String(partNumber),
+          uploadId,
+        },
+        expiresSeconds: 3600,
+      });
+    }
+    sendJson(req, res, { ok: true, urls });
+  });
+
+  router.post('/r2/multipart/parts', async (req: ExpressRequest, res: ExpressResponse) => {
+    const auth = await verifyAdminToken(req);
+    if (!auth.ok) {
+      sendJson(req, res, { ok: false, error: 'Admin authentication required.' }, 401);
+      return;
+    }
+    const cfg = await readIntegrationsConfig(true);
+    const err = validateR2Config(cfg.r2);
+    if (err) {
+      sendJson(req, res, { ok: false, error: err }, 400);
+      return;
+    }
+
+    const body = (req.body || {}) as { key?: string; uploadId?: string };
+    const key = String(body.key || '').trim().replace(/^\/+/, '');
+    const uploadId = String(body.uploadId || '').trim();
+    if (!key || !uploadId) {
+      sendJson(req, res, { ok: false, error: 'key and uploadId are required.' }, 400);
+      return;
+    }
+
+    const parts = await listR2UploadedParts(cfg.r2, key, uploadId);
+    sendJson(req, res, { ok: true, parts });
+  });
+
+  router.post('/r2/multipart/complete', async (req: ExpressRequest, res: ExpressResponse) => {
+    const auth = await verifyAdminToken(req);
+    if (!auth.ok) {
+      sendJson(req, res, { ok: false, error: 'Admin authentication required.' }, 401);
+      return;
+    }
+    const cfg = await readIntegrationsConfig(true);
+    const err = validateR2Config(cfg.r2);
+    if (err) {
+      sendJson(req, res, { ok: false, error: err }, 400);
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      key?: string;
+      uploadId?: string;
+      parts?: { partNumber: number; etag: string }[];
+    };
+    const key = String(body.key || '').trim().replace(/^\/+/, '');
+    const uploadId = String(body.uploadId || '').trim();
+    const parts = Array.isArray(body.parts) ? body.parts : [];
+    if (!key || !uploadId || parts.length === 0) {
+      sendJson(req, res, { ok: false, error: 'key, uploadId, and parts are required.' }, 400);
+      return;
+    }
+
+    try {
+      const done = await completeR2MultipartUpload(cfg.r2, key, uploadId, parts);
+      sendJson(req, res, { ok: true, key, publicUrl: done.publicUrl });
+    } catch (e) {
+      sendJson(
+        req,
+        res,
+        { ok: false, error: e instanceof Error ? e.message : 'Could not complete R2 upload.' },
+        400
+      );
+    }
+  });
+
+  router.post('/r2/multipart/abort', async (req: ExpressRequest, res: ExpressResponse) => {
+    const auth = await verifyAdminToken(req);
+    if (!auth.ok) {
+      sendJson(req, res, { ok: false, error: 'Admin authentication required.' }, 401);
+      return;
+    }
+    const cfg = await readIntegrationsConfig(true);
+    if (validateR2Config(cfg.r2)) {
+      sendJson(req, res, { ok: true });
+      return;
+    }
+    const body = (req.body || {}) as { key?: string; uploadId?: string };
+    const key = String(body.key || '').trim().replace(/^\/+/, '');
+    const uploadId = String(body.uploadId || '').trim();
+    if (key && uploadId) {
+      await abortR2MultipartUpload(cfg.r2, key, uploadId);
+    }
+    sendJson(req, res, { ok: true });
+  });
+
+  // =========================================================================
+  // PESAPAL AUTOMATIC PAYMENT GATEWAY ROUTES (WORKS 24/7 EVEN WHEN ASLEEP)
+  // =========================================================================
+  async function settlePesapalTransaction(
+    orderTrackingId: string,
+    merchantReference = ''
+  ): Promise<{
+    ok: boolean;
+    approved: boolean;
+    failed: boolean;
+    statusDescription: string;
+    row?: Omit<PaymentRow, 'approveTokenHash' | 'rejectTokenHash'>;
+    message: string;
+  }> {
+    const trackingId = String(orderTrackingId || '').trim();
+    const mRef = String(merchantReference || '').trim();
+    if (!trackingId) {
+      return {
+        ok: false,
+        approved: false,
+        failed: false,
+        statusDescription: 'Missing Tracking ID',
+        message: 'OrderTrackingId is required.',
+      };
+    }
+
+    const rows = await loadPaymentsList(true);
+    const idx = rows.findIndex(
+      (r) =>
+        (r.pesapalOrderTrackingId && r.pesapalOrderTrackingId === trackingId) ||
+        (mRef && (r.pesapalMerchantRef === mRef || r.id === mRef))
+    );
+
+    if (idx >= 0 && rows[idx].status === 'approved' && rows[idx].expiry > Date.now()) {
+      return {
+        ok: true,
+        approved: true,
+        failed: false,
+        statusDescription: 'Completed',
+        row: stripPublicPaymentFields(rows[idx]),
+        message: 'Payment approved and active!',
+      };
+    }
+
+    const cfg = await readIntegrationsConfig(true);
+    const cfgErr = validatePesapalConfig(cfg.pesapal, { requireIpnId: false });
+    if (cfgErr) {
+      return {
+        ok: false,
+        approved: false,
+        failed: false,
+        statusDescription: 'Not Configured',
+        message: cfgErr,
+      };
+    }
+
+    const token = await requestPesapalToken(cfg.pesapal);
+    const statusInfo = await getPesapalTransactionStatus(cfg.pesapal, token, trackingId);
+
+    const resolvedIdx =
+      idx >= 0
+        ? idx
+        : rows.findIndex(
+            (r) =>
+              (statusInfo.merchantReference &&
+                (r.pesapalMerchantRef === statusInfo.merchantReference ||
+                  r.id === statusInfo.merchantReference)) ||
+              r.pesapalOrderTrackingId === trackingId
+          );
+
+    if (resolvedIdx === -1) {
+      return {
+        ok: false,
+        approved: false,
+        failed: statusInfo.failed,
+        statusDescription: statusInfo.statusDescription,
+        message: 'Matching payment order was not found.',
+      };
+    }
+
+    const existing = rows[resolvedIdx];
+    const amountMatches =
+      existing.amount <= 0 || statusInfo.amount + 1 >= Number(existing.amount || 0);
+
+    if (statusInfo.completed && amountMatches) {
+      const days = Math.max(1, Number(existing.days || inferDaysFromPlan(existing.plan) || 1));
+      const nextExpiry = Math.max(Date.now() + days * 86400000, existing.expiry || 0);
+      const updatedRow: PaymentRow = {
+        ...existing,
+        status: 'approved',
+        expiry: nextExpiry,
+        days,
+        method: statusInfo.paymentMethod ? `pesapal_${statusInfo.paymentMethod}` : existing.method || 'pesapal',
+        payment_method: statusInfo.paymentMethod ? `pesapal_${statusInfo.paymentMethod}` : existing.payment_method || 'pesapal',
+        pesapalOrderTrackingId: trackingId,
+        pesapalConfirmationCode: statusInfo.confirmationCode || existing.pesapalConfirmationCode,
+      };
+      rows[resolvedIdx] = updatedRow;
+      await savePaymentsList(rows);
+      return {
+        ok: true,
+        approved: true,
+        failed: false,
+        statusDescription: statusInfo.statusDescription,
+        row: stripPublicPaymentFields(updatedRow),
+        message: `Pesapal payment confirmed (${updatedRow.plan})! Full site access unlocked automatically.`,
+      };
+    }
+
+    if (statusInfo.completed && !amountMatches) {
+      return {
+        ok: false,
+        approved: false,
+        failed: true,
+        statusDescription: 'Amount Mismatch',
+        row: stripPublicPaymentFields(existing),
+        message: `Paid amount (${statusInfo.amount}) is less than plan price (${existing.amount}).`,
+      };
+    }
+
+    return {
+      ok: true,
+      approved: false,
+      failed: statusInfo.failed,
+      statusDescription: statusInfo.statusDescription,
+      row: stripPublicPaymentFields(existing),
+      message: statusInfo.failed
+        ? `Pesapal payment ${statusInfo.statusDescription.toLowerCase()}. Please try again.`
+        : `Payment status is ${statusInfo.statusDescription}. Waiting for confirmation...`,
+    };
+  }
+
+  router.get('/pesapal/public-status', async (req: ExpressRequest, res: ExpressResponse) => {
+    const cfg = await readIntegrationsConfig(false);
+    const enabled = !validatePesapalConfig(cfg.pesapal, { requireIpnId: false });
+    sendJson(req, res, {
+      ok: true,
+      enabled,
+      environment: cfg.pesapal.environment,
+    });
+  });
+
+  router.post('/pesapal/initiate', async (req: ExpressRequest, res: ExpressResponse) => {
+    try {
+      const body = (req.body || {}) as {
+        planName?: string;
+        phone?: string;
+        email?: string;
+        name?: string;
+      };
+      const planNameInput = String(body.planName || '').trim();
+      const cleanPhone = String(body.phone || '').trim();
+      const cleanEmail = String(body.email || '').trim();
+      const cleanName = String(body.name || '').trim();
+
+      if (!planNameInput) {
+        sendJson(req, res, { ok: false, error: 'Choose a subscription plan first.' }, 400);
+        return;
+      }
+      if (!cleanPhone && !cleanEmail) {
+        sendJson(req, res, { ok: false, error: 'Enter your phone number or email first.' }, 400);
+        return;
+      }
+
+      const catalog = await loadCatalogAll(false);
+      const settingsObj = catalog.settings || {};
+      const plansRaw = Array.isArray(settingsObj.paymentPlans)
+        ? (settingsObj.paymentPlans as { name?: string; price?: number; days?: number }[])
+        : SEED_SETTINGS.paymentPlans;
+
+      const matchedPlan = plansRaw.find(
+        (p) => String(p.name || '').trim().toLowerCase() === planNameInput.toLowerCase()
+      );
+      let serverAmount = Number(matchedPlan?.price || 0);
+      let serverDays = Number(matchedPlan?.days || 0);
+
+      if (!matchedPlan || serverAmount <= 0) {
+        const lower = planNameInput.toLowerCase();
+        if (lower.includes('week')) {
+          serverAmount = Number(settingsObj.priceWeekly || SEED_SETTINGS.priceWeekly || 5000);
+          serverDays = 7;
+        } else if (lower.includes('vip')) {
+          serverAmount = Number(settingsObj.priceVip || SEED_SETTINGS.priceVip || 30000);
+          serverDays = 30;
+        } else if (lower.includes('month')) {
+          serverAmount = Number(settingsObj.priceMonthly || SEED_SETTINGS.priceMonthly || 15000);
+          serverDays = 30;
+        }
+      }
+
+      if (!Number.isFinite(serverAmount) || serverAmount <= 0) {
+        sendJson(req, res, { ok: false, error: 'Selected plan pricing could not be verified.' }, 400);
+        return;
+      }
+      serverDays = Math.max(1, Math.round(serverDays || inferDaysFromPlan(planNameInput)));
+
+      const cfg = await readIntegrationsConfig(true);
+      const basicErr = validatePesapalConfig(cfg.pesapal, { requireIpnId: false });
+      if (basicErr) {
+        sendJson(
+          req,
+          res,
+          {
+            ok: false,
+            error: 'Pesapal is not configured yet in Admin Settings. Please pay with MTN MoMo or contact Admin.',
+          },
+          400
+        );
+        return;
+      }
+
+      const token = await requestPesapalToken(cfg.pesapal);
+      const origin = getRequestOrigin(req);
+      let pesapalCfg = { ...cfg.pesapal };
+
+      if (!pesapalCfg.ipnId) {
+        const reg = await registerPesapalIpn(pesapalCfg, token, `${origin}/api/pesapal/ipn`);
+        pesapalCfg = { ...pesapalCfg, ipnId: reg.ipnId };
+        await writeIntegrationsConfig({
+          ...cfg,
+          pesapal: pesapalCfg,
+          updatedAt: new Date().toISOString(),
+        });
+      }
+
+      const rowId = crypto.randomUUID();
+      const merchantRef = `VJE-${Date.now()}-${rowId.slice(0, 8).toUpperCase()}`;
+      const resolvedEmail =
+        cleanEmail || `${(cleanPhone || rowId).replace(/[^a-zA-Z0-9]/g, '') || 'client'}@vjemma.site`;
+
+      const order = await submitPesapalOrder(pesapalCfg, token, {
+        merchantReference: merchantRef,
+        amount: serverAmount,
+        currency: 'UGX',
+        description: `VJ EMMA ${matchedPlan?.name || planNameInput} (${serverDays} Days)`,
+        callbackUrl: `${origin}/?pesapal_callback=1`,
+        phoneNumber: cleanPhone,
+        emailAddress: resolvedEmail,
+        firstName: cleanName || 'VJ EMMA Subscriber',
+      });
+
+      const newRow: PaymentRow = {
+        id: rowId,
+        client_name: cleanName || null,
+        name: cleanName || null,
+        client_phone: cleanPhone || resolvedEmail,
+        phone: cleanPhone || resolvedEmail,
+        email: resolvedEmail,
+        plan: String(matchedPlan?.name || planNameInput),
+        amount: serverAmount,
+        days: serverDays,
+        method: 'pesapal',
+        payment_method: 'pesapal',
+        status: 'pending',
+        expiry: 0,
+        created_at: new Date().toISOString(),
+        pesapalOrderTrackingId: order.orderTrackingId,
+        pesapalMerchantRef: order.merchantReference || merchantRef,
+      };
+
+      const existingRows = await loadPaymentsList(true);
+      await savePaymentsList([newRow, ...existingRows]);
+
+      sendJson(req, res, {
+        ok: true,
+        redirectUrl: order.redirectUrl,
+        orderTrackingId: order.orderTrackingId,
+        merchantReference: newRow.pesapalMerchantRef,
+        row: stripPublicPaymentFields(newRow),
+      });
+    } catch (err) {
+      sendJson(
+        req,
+        res,
+        {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Could not start Pesapal checkout.',
+        },
+        400
+      );
+    }
+  });
+
+  const handlePesapalIpn = async (req: ExpressRequest, res: ExpressResponse) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const orderTrackingId = String(
+      req.query.OrderTrackingId ??
+        req.query.orderTrackingId ??
+        body.OrderTrackingId ??
+        body.orderTrackingId ??
+        ''
+    ).trim();
+    const merchantReference = String(
+      req.query.OrderMerchantReference ??
+        req.query.orderMerchantReference ??
+        body.OrderMerchantReference ??
+        body.orderMerchantReference ??
+        ''
+    ).trim();
+    const notificationType = String(
+      req.query.OrderNotificationType ?? body.OrderNotificationType ?? 'IPNCHANGE'
+    ).trim();
+
+    if (orderTrackingId) {
+      try {
+        await settlePesapalTransaction(orderTrackingId, merchantReference);
+      } catch {
+        // Always respond cleanly to Pesapal IPN ack
+      }
+    }
+
+    sendJson(req, res, {
+      orderNotificationType: notificationType,
+      orderTrackingId,
+      orderMerchantReference: merchantReference,
+      status: 200,
+    });
+  };
+
+  router.get('/pesapal/ipn', handlePesapalIpn);
+  router.post('/pesapal/ipn', handlePesapalIpn);
+
+  router.get('/pesapal/verify', async (req: ExpressRequest, res: ExpressResponse) => {
+    try {
+      const orderTrackingId = String(
+        req.query.orderTrackingId ?? req.query.OrderTrackingId ?? ''
+      ).trim();
+      const merchantReference = String(
+        req.query.merchantReference ?? req.query.OrderMerchantReference ?? ''
+      ).trim();
+
+      const result = await settlePesapalTransaction(orderTrackingId, merchantReference);
+      sendJson(req, res, result, result.ok ? 200 : 400);
+    } catch (err) {
+      sendJson(
+        req,
+        res,
+        {
+          ok: false,
+          approved: false,
+          failed: false,
+          message: err instanceof Error ? err.message : 'Could not verify Pesapal payment.',
+        },
+        400
+      );
     }
   });
 

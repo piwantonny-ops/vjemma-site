@@ -30,6 +30,7 @@ import {
   fetchMoreMovies,
   fetchPaymentRequests,
   fetchPublicCatalog,
+  initiatePesapalPayment,
   insertPaymentRequest,
   loginAdmin,
   loginCustomer,
@@ -37,8 +38,11 @@ import {
   setCustomerBearerToken,
   syncStateChangesToServer,
   updatePaymentRequest,
+  verifyPesapalPayment,
 } from './apiClient';
 import type { AppState, AppView, InfoModalType, LiveTvChannel, PendingPlan, PlayerMedia, Season } from './types';
+
+const PESAPAL_PENDING_STORAGE_KEY = 'vjemma_pesapal_pending_v1';
 
 function normalizePhoneMatchKey(phone?: string): string {
   const digits = (phone || '').replace(/\D+/g, '');
@@ -61,6 +65,7 @@ export default function App() {
   const [vipPopupOpen, setVipPopupOpen] = useState(false);
   const [vipPopupTitle, setVipPopupTitle] = useState<string | undefined>(undefined);
   const [pendingPlan, setPendingPlan] = useState<PendingPlan | null>(null);
+  const [pendingCheckoutMode, setPendingCheckoutMode] = useState<'momo' | 'pesapal'>('momo');
   const [detailsMovieId, setDetailsMovieId] = useState<string | null>(null);
   const [detailsSeasonId, setDetailsSeasonId] = useState<string | null>(null);
   const [activePlayerMedia, setActivePlayerMedia] = useState<PlayerMedia | null>(null);
@@ -327,6 +332,117 @@ export default function App() {
   useEffect(() => {
     document.title = 'VJ Emma - True Light Production | The Pride of Luo';
   }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const trackingId =
+      params.get('OrderTrackingId') ||
+      params.get('orderTrackingId') ||
+      '';
+    const merchantRef =
+      params.get('OrderMerchantReference') ||
+      params.get('merchantReference') ||
+      '';
+    const isCallback = params.get('pesapal_callback') === '1' || Boolean(trackingId);
+    if (!isCallback) return;
+
+    let resolvedTrackingId = trackingId;
+    let resolvedMerchantRef = merchantRef;
+    if (!resolvedTrackingId) {
+      try {
+        const stored = window.localStorage.getItem(PESAPAL_PENDING_STORAGE_KEY);
+        if (stored) {
+          const parsed = JSON.parse(stored) as {
+            orderTrackingId?: string;
+            merchantReference?: string;
+          };
+          resolvedTrackingId = parsed.orderTrackingId || '';
+          resolvedMerchantRef = resolvedMerchantRef || parsed.merchantReference || '';
+        }
+      } catch {
+        // Ignore storage errors
+      }
+    }
+
+    try {
+      window.history.replaceState({}, '', window.location.pathname || '/');
+    } catch {
+      // Ignore history API errors
+    }
+
+    if (!resolvedTrackingId) return;
+
+    let cancelled = false;
+    setToastMessage('Confirming Pesapal payment...');
+
+    (async () => {
+      for (let attempt = 0; attempt < 4 && !cancelled; attempt++) {
+        if (attempt > 0) {
+          await new Promise((resolve) => window.setTimeout(resolve, 2500));
+          if (cancelled) return;
+        }
+
+        const verification = await verifyPesapalPayment(resolvedTrackingId, resolvedMerchantRef || undefined);
+        if (cancelled) return;
+
+        if (verification.approved && verification.user) {
+          try {
+            window.localStorage.removeItem(PESAPAL_PENDING_STORAGE_KEY);
+          } catch {
+            // Ignore
+          }
+          const approvedRow = verification.user;
+          setState((prev) => {
+            const nextCurrentUser = {
+              id: approvedRow.id,
+              name: approvedRow.name || prev.currentUser?.name,
+              phone: approvedRow.phone || prev.currentUser?.phone || '',
+              email: approvedRow.email || prev.currentUser?.email || '',
+              role: 'customer' as const,
+              subscribed: true,
+              plan: approvedRow.plan || 'VIP',
+              status: 'approved' as const,
+              expiry: approvedRow.expiry > Date.now() ? approvedRow.expiry : Date.now() + Math.max(1, Number(approvedRow.pendingDays || 30)) * 86400000,
+            };
+            const existingIdx = prev.users.findIndex((u) => u.id === approvedRow.id);
+            const nextUsers =
+              existingIdx >= 0
+                ? prev.users.map((u, idx) => (idx === existingIdx ? approvedRow : u))
+                : [approvedRow, ...prev.users];
+            const next: AppState = {
+              ...prev,
+              users: nextUsers,
+              currentUser: nextCurrentUser,
+            };
+            latestStateRef.current = next;
+            saveState(next);
+            return next;
+          });
+          refreshPaymentRequests({ phone: approvedRow.phone, email: approvedRow.email });
+          setToastMessage(verification.message || 'Pesapal payment confirmed! Whole site unlocked.');
+          return;
+        }
+
+        if (verification.failed) {
+          try {
+            window.localStorage.removeItem(PESAPAL_PENDING_STORAGE_KEY);
+          } catch {
+            // Ignore
+          }
+          setToastMessage(verification.message || 'Pesapal payment failed or was cancelled.');
+          return;
+        }
+      }
+
+      refreshPaymentRequests();
+      setToastMessage('Pesapal payment is still confirming. Check Profile shortly to unlock.');
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshPaymentRequests]);
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -739,6 +855,88 @@ export default function App() {
       return { ok: false, error: 'No subscription plan selected.' };
     }
     return recordWhatsappOrder(pendingPlan, phone, email, method, name);
+  };
+
+  const handlePesapalPayment = async (
+    phone: string,
+    email = '',
+    name?: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!pendingPlan) {
+      return { ok: false, error: 'No subscription plan selected.' };
+    }
+    const cleanPhone = phone.trim();
+    const cleanEmail = email.trim();
+    const res = await initiatePesapalPayment({
+      planName: pendingPlan.planName,
+      phone: cleanPhone,
+      email: cleanEmail || undefined,
+      name: name?.trim() || undefined,
+    });
+    if (!res.ok || !res.redirectUrl) {
+      const errMsg = res.error || 'Could not start Pesapal payment.';
+      showToast(errMsg);
+      return { ok: false, error: errMsg };
+    }
+
+    if (res.user) {
+      const savedRow = res.user;
+      setState((prev) => {
+        const hasActive = Boolean(
+          prev.currentUser &&
+            prev.currentUser.role !== 'admin' &&
+            prev.currentUser.subscribed &&
+            (prev.currentUser.expiry || 0) > Date.now()
+        );
+        const nextCurrentUser =
+          prev.currentUser && prev.currentUser.role !== 'admin'
+            ? {
+                ...prev.currentUser,
+                id: savedRow.id,
+                phone: savedRow.phone,
+                email: savedRow.email || prev.currentUser.email,
+                subscribed: hasActive,
+                status: hasActive ? ('approved' as const) : ('pending' as const),
+              }
+            : {
+                id: savedRow.id,
+                name: savedRow.name,
+                phone: savedRow.phone,
+                email: savedRow.email,
+                role: 'customer' as const,
+                subscribed: false,
+                plan: null,
+                status: 'pending' as const,
+                expiry: 0,
+              };
+        const next: AppState = {
+          ...prev,
+          users: [savedRow, ...prev.users],
+          currentUser: nextCurrentUser,
+        };
+        latestStateRef.current = next;
+        saveState(next);
+        return next;
+      });
+    }
+
+    try {
+      window.localStorage.setItem(
+        PESAPAL_PENDING_STORAGE_KEY,
+        JSON.stringify({
+          orderTrackingId: res.orderTrackingId || '',
+          merchantReference: res.merchantReference || '',
+          phone: cleanPhone,
+          email: cleanEmail,
+        })
+      );
+    } catch {
+      // Ignore storage errors
+    }
+
+    showToast('Redirecting to Pesapal checkout...');
+    window.location.href = res.redirectUrl;
+    return { ok: true };
   };
 
   const handleApprovePaymentRequest = useCallback(
@@ -1349,6 +1547,7 @@ export default function App() {
         onClose={() => setPlansModalOpen(false)}
         onSelectPlan={(plan) => {
           setPlansModalOpen(false);
+          setPendingCheckoutMode('momo');
           setPendingPlan(plan);
         }}
       />
@@ -1360,6 +1559,12 @@ export default function App() {
         onClose={() => setVipPopupOpen(false)}
         onSelectPlanForMomo={(plan) => {
           setVipPopupOpen(false);
+          setPendingCheckoutMode('momo');
+          setPendingPlan(plan);
+        }}
+        onSelectPlanForPesapal={(plan) => {
+          setVipPopupOpen(false);
+          setPendingCheckoutMode('pesapal');
           setPendingPlan(plan);
         }}
       />
@@ -1402,7 +1607,9 @@ export default function App() {
         onClose={() => setPendingPlan(null)}
         plan={pendingPlan}
         currentUser={state.currentUser}
+        initialMethod={pendingCheckoutMode}
         onManualWhatsappPayment={handleManualWhatsappPayment}
+        onPesapalPayment={handlePesapalPayment}
         onNotify={showToast}
       />
 

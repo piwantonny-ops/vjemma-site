@@ -1,4 +1,4 @@
-import { R2_UPLOAD_WORKER_URL } from './r2Upload';
+import { R2_UPLOAD_WORKER_URL, setR2UploadAuthToken } from './r2Upload';
 import {
   DEFAULT_CATEGORIES_LIST,
   DEFAULT_CATEGORY_LINE,
@@ -33,6 +33,7 @@ let customerBearerToken: string | null = null;
 
 export function setAdminBearerToken(token: string | null): void {
   adminBearerToken = token ? token.trim() : null;
+  setR2UploadAuthToken(adminBearerToken);
 }
 
 export function setCustomerBearerToken(token: string | null): void {
@@ -1208,3 +1209,328 @@ export async function deletePaymentRequest(
   }
   return { ok: true, status: res.status };
 }
+
+export interface AdminIntegrationsView {
+  r2: {
+    accountId: string;
+    accessKeyId: string;
+    hasSecretKey: boolean;
+    secretKeyMasked: string;
+    bucketName: string;
+    publicUrl: string;
+    configured: boolean;
+  };
+  pesapal: {
+    consumerKey: string;
+    hasConsumerSecret: boolean;
+    consumerSecretMasked: string;
+    ipnId: string;
+    environment: 'sandbox' | 'live';
+    configured: boolean;
+  };
+  updatedAt: string;
+}
+
+export async function fetchAdminIntegrations(): Promise<{
+  ok: boolean;
+  data?: AdminIntegrationsView;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/admin/integrations', {
+      method: 'GET',
+      cache: 'no-store',
+      headers: adminBearerToken ? { Authorization: `Bearer ${adminBearerToken}` } : {},
+    });
+    const parsed = (await res.json().catch(() => ({}))) as Partial<AdminIntegrationsView> & {
+      ok?: boolean;
+      error?: string;
+    };
+    if (!res.ok || !parsed.ok || !parsed.r2 || !parsed.pesapal) {
+      return { ok: false, error: parsed.error || `Failed to load integrations (HTTP ${res.status}).` };
+    }
+    return {
+      ok: true,
+      data: {
+        r2: parsed.r2,
+        pesapal: parsed.pesapal,
+        updatedAt: parsed.updatedAt || '',
+      },
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to load integrations.',
+    };
+  }
+}
+
+export async function saveR2S3Settings(input: {
+  accountId: string;
+  accessKeyId: string;
+  secretAccessKey: string;
+  bucketName: string;
+  publicUrl: string;
+}): Promise<{ ok: boolean; message?: string; data?: AdminIntegrationsView; error?: string }> {
+  try {
+    const res = await fetch('/api/admin/r2-settings', {
+      method: 'POST',
+      headers: authHeaders(),
+      cache: 'no-store',
+      body: JSON.stringify(input),
+    });
+    const parsed = (await res.json().catch(() => ({}))) as Partial<AdminIntegrationsView> & {
+      ok?: boolean;
+      message?: string;
+      error?: string;
+    };
+    if (!res.ok || !parsed.ok) {
+      return { ok: false, error: parsed.error || `Failed to save R2 settings (HTTP ${res.status}).` };
+    }
+    return {
+      ok: true,
+      message: parsed.message,
+      data:
+        parsed.r2 && parsed.pesapal
+          ? { r2: parsed.r2, pesapal: parsed.pesapal, updatedAt: parsed.updatedAt || '' }
+          : undefined,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Could not save R2 settings.',
+    };
+  }
+}
+
+export async function testR2S3Settings(input: {
+  accountId: string;
+  accessKeyId: string;
+  secretAccessKey: string;
+  bucketName: string;
+  publicUrl: string;
+}): Promise<{
+  ok: boolean;
+  message?: string;
+  corsConfigured?: boolean;
+  data?: AdminIntegrationsView;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/admin/r2-test', {
+      method: 'POST',
+      headers: authHeaders(),
+      cache: 'no-store',
+      body: JSON.stringify(input),
+    });
+    const parsed = (await res.json().catch(() => ({}))) as Partial<AdminIntegrationsView> & {
+      ok?: boolean;
+      message?: string;
+      corsConfigured?: boolean;
+      error?: string;
+    };
+    if (!res.ok || !parsed.ok) {
+      return { ok: false, error: parsed.error || `R2 connection test failed (HTTP ${res.status}).` };
+    }
+    return {
+      ok: true,
+      message: parsed.message,
+      corsConfigured: parsed.corsConfigured,
+      data:
+        parsed.r2 && parsed.pesapal
+          ? { r2: parsed.r2, pesapal: parsed.pesapal, updatedAt: parsed.updatedAt || '' }
+          : undefined,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'R2 connection test failed.',
+    };
+  }
+}
+
+export async function savePesapalSettings(input: {
+  consumerKey: string;
+  consumerSecret: string;
+  ipnId: string;
+  environment: 'sandbox' | 'live';
+}): Promise<{ ok: boolean; message?: string; data?: AdminIntegrationsView; error?: string }> {
+  try {
+    const res = await fetch('/api/admin/pesapal-settings', {
+      method: 'POST',
+      headers: authHeaders(),
+      cache: 'no-store',
+      body: JSON.stringify(input),
+    });
+    const parsed = (await res.json().catch(() => ({}))) as Partial<AdminIntegrationsView> & {
+      ok?: boolean;
+      message?: string;
+      error?: string;
+    };
+    if (!res.ok || !parsed.ok) {
+      return {
+        ok: false,
+        error: parsed.error || `Failed to save Pesapal settings (HTTP ${res.status}).`,
+      };
+    }
+    return {
+      ok: true,
+      message: parsed.message,
+      data:
+        parsed.r2 && parsed.pesapal
+          ? { r2: parsed.r2, pesapal: parsed.pesapal, updatedAt: parsed.updatedAt || '' }
+          : undefined,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Could not save Pesapal settings.',
+    };
+  }
+}
+
+export async function testPesapalSettings(input: {
+  consumerKey: string;
+  consumerSecret: string;
+  ipnId: string;
+  environment: 'sandbox' | 'live';
+}): Promise<{
+  ok: boolean;
+  message?: string;
+  ipnId?: string;
+  data?: AdminIntegrationsView;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/admin/pesapal-test', {
+      method: 'POST',
+      headers: authHeaders(),
+      cache: 'no-store',
+      body: JSON.stringify(input),
+    });
+    const parsed = (await res.json().catch(() => ({}))) as Partial<AdminIntegrationsView> & {
+      ok?: boolean;
+      message?: string;
+      ipnId?: string;
+      error?: string;
+    };
+    if (!res.ok || !parsed.ok) {
+      return {
+        ok: false,
+        error: parsed.error || `Pesapal connection test failed (HTTP ${res.status}).`,
+      };
+    }
+    return {
+      ok: true,
+      message: parsed.message,
+      ipnId: parsed.ipnId,
+      data:
+        parsed.r2 && parsed.pesapal
+          ? { r2: parsed.r2, pesapal: parsed.pesapal, updatedAt: parsed.updatedAt || '' }
+          : undefined,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Pesapal connection test failed.',
+    };
+  }
+}
+
+export async function initiatePesapalPayment(input: {
+  planName: string;
+  phone: string;
+  email?: string;
+  name?: string;
+}): Promise<{
+  ok: boolean;
+  redirectUrl?: string;
+  orderTrackingId?: string;
+  merchantReference?: string;
+  user?: UserAccount;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/pesapal/initiate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      cache: 'no-store',
+      body: JSON.stringify(input),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      redirectUrl?: string;
+      orderTrackingId?: string;
+      merchantReference?: string;
+      row?: PaymentRequestRecord;
+      error?: string;
+    };
+    if (!res.ok || !data.ok || !data.redirectUrl) {
+      return {
+        ok: false,
+        error: data.error || `Could not start Pesapal checkout (HTTP ${res.status}).`,
+      };
+    }
+    return {
+      ok: true,
+      redirectUrl: data.redirectUrl,
+      orderTrackingId: data.orderTrackingId,
+      merchantReference: data.merchantReference,
+      user: data.row ? mapPaymentRequestRowToUser(data.row) : undefined,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Could not connect to Pesapal payment service.',
+    };
+  }
+}
+
+export async function verifyPesapalPayment(
+  orderTrackingId: string,
+  merchantReference?: string
+): Promise<{
+  ok: boolean;
+  approved: boolean;
+  failed: boolean;
+  statusDescription?: string;
+  user?: UserAccount;
+  message?: string;
+}> {
+  try {
+    const params = new URLSearchParams({
+      orderTrackingId,
+      t: String(Date.now()),
+    });
+    if (merchantReference) params.set('merchantReference', merchantReference);
+    const res = await fetch(`/api/pesapal/verify?${params.toString()}`, {
+      method: 'GET',
+      cache: 'no-store',
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      approved?: boolean;
+      failed?: boolean;
+      statusDescription?: string;
+      row?: PaymentRequestRecord;
+      message?: string;
+      error?: string;
+    };
+    return {
+      ok: Boolean(data.ok),
+      approved: Boolean(data.approved),
+      failed: Boolean(data.failed),
+      statusDescription: data.statusDescription,
+      user: data.row ? mapPaymentRequestRowToUser(data.row) : undefined,
+      message: data.message || data.error,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      approved: false,
+      failed: false,
+      message: err instanceof Error ? err.message : 'Could not verify Pesapal payment.',
+    };
+  }
+}
+
