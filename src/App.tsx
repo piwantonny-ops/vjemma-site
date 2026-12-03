@@ -32,7 +32,6 @@ import {
   insertPaymentRequest,
   loginAdmin,
   loginCustomer,
-  readCachedCatalogPatch,
   setAdminBearerToken,
   setCustomerBearerToken,
   syncStateChangesToServer,
@@ -114,6 +113,21 @@ export default function App() {
           isHomepage: Boolean(options?.isHomepage),
           limit: options?.limit ?? 20,
           offset: 0,
+          onMoviesReady: (moviesPatch, pagination) => {
+            setCatalogError(null);
+            setIsOfflineMode(false);
+            setHasMoreMovies(pagination.hasMore);
+            setNextMoviesOffset(pagination.nextOffset);
+            setState((prev) => {
+              const next: AppState = {
+                ...prev,
+                ...moviesPatch,
+              };
+              latestStateRef.current = next;
+              return next;
+            });
+            setIsCatalogLoading(false);
+          },
         });
         if (!res.ok || !res.patch) {
           setIsOfflineMode(false);
@@ -125,7 +139,7 @@ export default function App() {
           return false;
         }
         setCatalogError(null);
-        setIsOfflineMode(Boolean(res.offlineMode));
+        setIsOfflineMode(false);
         setHasMoreMovies(res.pagination.hasMore);
         setNextMoviesOffset(res.pagination.nextOffset);
         setState((prev) => {
@@ -141,7 +155,6 @@ export default function App() {
             adminPassword: prev.adminPassword,
           };
           latestStateRef.current = next;
-          saveState(next);
           return next;
         });
         return true;
@@ -317,42 +330,13 @@ export default function App() {
     if (retryCooldownSeconds > 0) return;
     setRetryCooldownSeconds(30);
 
-    // Retry uses cached data first before hitting network
-    const cached = readCachedCatalogPatch(latestStateRef.current);
-    if (cached) {
-      setCatalogError(null);
-      setIsOfflineMode(!cached.isFresh);
-      setHasMoreMovies(cached.pagination.hasMore);
-      setNextMoviesOffset(cached.pagination.nextOffset);
-      setState((prev) => {
-        const next: AppState = {
-          ...prev,
-          ...cached.patch,
-          isAdminLoggedIn: prev.isAdminLoggedIn,
-          currentUser: prev.currentUser,
-          users: prev.users,
-          wallet: prev.wallet,
-          walletTransactions: prev.walletTransactions,
-          adminEmail: prev.adminEmail,
-          adminPassword: prev.adminPassword,
-        };
-        latestStateRef.current = next;
-        saveState(next);
-        return next;
-      });
-      if (cached.isFresh) {
-        showToast('Loaded saved movies from cache.');
-        return;
-      }
-    }
-
     setIsCatalogLoading(true);
     try {
-      await refreshCatalog({ bypassCache: true, preferCacheFirst: true, limit: 20 });
+      await refreshCatalog({ bypassCache: true, limit: 20 });
     } finally {
       setIsCatalogLoading(false);
     }
-  }, [retryCooldownSeconds, refreshCatalog, showToast]);
+  }, [retryCooldownSeconds, refreshCatalog]);
 
   const handleManualRefresh = useCallback(async () => {
     await clearOldCachesAndCheckUpdates();

@@ -234,6 +234,7 @@ interface MovieCardProps {
   commentsCount: number;
   isAdmin: boolean;
   isSubscribed: boolean;
+  priority?: boolean;
   onWatch: (id: string) => void;
   onOpenDetails?: (id: string) => void;
   onLike: (id: string) => void;
@@ -251,6 +252,7 @@ const MovieCard: React.FC<MovieCardProps> = ({
   commentsCount,
   isAdmin,
   isSubscribed,
+  priority = false,
   onWatch,
   onOpenDetails,
   onLike,
@@ -302,7 +304,8 @@ const MovieCard: React.FC<MovieCardProps> = ({
             <img
               src={posterSrc}
               alt={movie.title}
-              loading="lazy"
+              loading={priority ? 'eager' : 'lazy'}
+              fetchPriority={priority ? 'high' : 'auto'}
               decoding="async"
               referrerPolicy="no-referrer"
               className="block h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
@@ -543,7 +546,7 @@ const MoviesGrid: React.FC<MoviesGridProps> = ({
 
   return (
     <div className="mb-7 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-      {movies.map((m) => {
+      {movies.map((m, idx) => {
         const likeInfo = state.likes[m.id] || { count: 0, liked: false };
         const commentsCount = (state.comments[m.id] || []).length;
         return (
@@ -556,6 +559,7 @@ const MoviesGrid: React.FC<MoviesGridProps> = ({
             commentsCount={commentsCount}
             isAdmin={state.isAdminLoggedIn}
             isSubscribed={isSubscribed}
+            priority={idx < 4}
             onWatch={onWatch}
             onOpenDetails={onOpenDetails}
             onLike={onLike}

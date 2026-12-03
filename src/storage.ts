@@ -287,8 +287,9 @@ export function createDefaultState(): AppState {
 export function loadState(): AppState {
   const defaults = createDefaultState();
   try {
-    // Clean up legacy localStorage cache so Clients/Payments/Catalog NEVER read stale browser cache
+    // Clean up all legacy localStorage catalog/cache keys so movies/posters/links ALWAYS load fresh from R2
     localStorage.removeItem(DB_KEY);
+    localStorage.removeItem('vj_emma_catalog_cache_v1');
     const raw = localStorage.getItem(SESSION_KEY);
     if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Partial<AppState>;

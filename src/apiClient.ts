@@ -85,8 +85,6 @@ export async function checkAdminServerStatus(): Promise<{
   }
 }
 
-const CATALOG_CACHE_KEY = 'vj_emma_catalog_cache_v1';
-const CATALOG_CACHE_TTL_MS = 5 * 60 * 1000;
 const RETRY_DELAY_MS = 2000;
 
 export interface CatalogPaginationInfo {
@@ -95,21 +93,7 @@ export interface CatalogPaginationInfo {
   nextOffset: number;
 }
 
-interface CatalogCachePayload {
-  cachedAt: number;
-  movies: Movie[];
-  allMovies?: Movie[];
-  pagination: CatalogPaginationInfo;
-  seasons: Season[];
-  episodes: Episode[];
-  settings: Partial<AppSettings>;
-  banners: Banner[];
-  liveTvChannels: LiveTvChannel[];
-  likes: Record<string, LikeRecord>;
-  comments: Record<string, CommentItem[]>;
-}
-
-let inMemoryCatalogCache: CatalogCachePayload | null = null;
+let sessionAllMovies: Movie[] = [];
 let homepageFetchCount = 0;
 
 export function getHomepageFetchCount(): number {
@@ -131,78 +115,13 @@ function isBusyResponse(status: number, body?: { error?: string } | null): boole
 }
 
 export function invalidateCatalogCache(): void {
-  inMemoryCatalogCache = null;
+  sessionAllMovies = [];
   try {
-    localStorage.removeItem(CATALOG_CACHE_KEY);
+    localStorage.removeItem('vj_emma_catalog_cache_v1');
+    localStorage.removeItem('vj_emma_truelight_v2');
   } catch {
     // Ignore storage errors
   }
-}
-
-function readStaleCatalogCache(): CatalogCachePayload | null {
-  if (
-    inMemoryCatalogCache &&
-    Array.isArray(inMemoryCatalogCache.movies) &&
-    inMemoryCatalogCache.movies.length > 0
-  ) {
-    return inMemoryCatalogCache;
-  }
-  try {
-    const raw = localStorage.getItem(CATALOG_CACHE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as CatalogCachePayload;
-    if (
-      !parsed ||
-      typeof parsed.cachedAt !== 'number' ||
-      !Array.isArray(parsed.movies) ||
-      parsed.movies.length === 0
-    ) {
-      return null;
-    }
-    inMemoryCatalogCache = parsed;
-    return parsed;
-  } catch {
-    return null;
-  }
-}
-
-function readFreshCatalogCache(): CatalogCachePayload | null {
-  const now = Date.now();
-  const cached = readStaleCatalogCache();
-  if (!cached) return null;
-  if (now - cached.cachedAt >= CATALOG_CACHE_TTL_MS) {
-    return null;
-  }
-  return cached;
-}
-
-function writeRawCatalogCache(payload: CatalogCachePayload): void {
-  if (!Array.isArray(payload.movies) || payload.movies.length === 0) {
-    const existing = readStaleCatalogCache();
-    if (existing && existing.movies.length > 0) {
-      return;
-    }
-  }
-  inMemoryCatalogCache = payload;
-  try {
-    localStorage.setItem(CATALOG_CACHE_KEY, JSON.stringify(payload));
-  } catch {
-    // Ignore quota errors
-  }
-}
-
-export function readCachedCatalogPatch(currentState: AppState): {
-  patch: Partial<AppState>;
-  pagination: CatalogPaginationInfo;
-  isFresh: boolean;
-} | null {
-  const cached = readStaleCatalogCache();
-  if (!cached) return null;
-  return {
-    patch: hydrateCatalogPatch(currentState, cached),
-    pagination: cached.pagination,
-    isFresh: Date.now() - cached.cachedAt < CATALOG_CACHE_TTL_MS,
-  };
 }
 
 export async function loginAdmin(
@@ -292,42 +211,77 @@ export async function loginCustomer(
   };
   error?: string;
 }> {
-  try {
-    const res = await fetch('/api/customer/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      cache: 'no-store',
-      body: JSON.stringify({ phone, email, password, name }),
-    });
-    const data = (await res.json().catch(() => ({}))) as {
-      ok?: boolean;
-      token?: string;
-      user?: {
-        id: string;
-        name?: string;
-        email: string;
-        phone: string;
-        role: 'customer';
-        subscribed: boolean;
-        plan: string | null;
-        status: AccountStatus;
-        expiry: number;
+  const bodyJson = JSON.stringify({ phone, email, password, name });
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        cache: 'no-store',
+        body: bodyJson,
+      });
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      const rawText = await res.text();
+      if (contentType.includes('text/html') || rawText.trimStart().startsWith('<')) {
+        if (attempt === 0) {
+          await waitMs(RETRY_DELAY_MS);
+          continue;
+        }
+        return {
+          ok: false,
+          error: 'Login service is temporarily unavailable. Please try again in a moment.',
+        };
+      }
+      let data: {
+        ok?: boolean;
+        token?: string;
+        user?: {
+          id: string;
+          name?: string;
+          email: string;
+          phone: string;
+          role: 'customer';
+          subscribed: boolean;
+          plan: string | null;
+          status: AccountStatus;
+          expiry: number;
+        };
+        error?: string;
+      } = {};
+      try {
+        data = rawText ? (JSON.parse(rawText) as typeof data) : {};
+      } catch {
+        data = {};
+      }
+      if (attempt === 0 && (isBusyResponse(res.status, data) || res.status >= 500)) {
+        await waitMs(RETRY_DELAY_MS);
+        continue;
+      }
+      if (!res.ok || !data.ok || !data.user) {
+        return { ok: false, error: data.error || `Customer login failed (HTTP ${res.status}).` };
+      }
+      if (data.token) {
+        setCustomerBearerToken(data.token);
+      }
+      return { ok: true, user: data.user };
+    } catch (err) {
+      if (attempt === 0) {
+        await waitMs(RETRY_DELAY_MS);
+        continue;
+      }
+      const rawMsg = err instanceof Error ? err.message : '';
+      const friendly =
+        /failed to fetch|networkerror|load failed/i.test(rawMsg) || !rawMsg
+          ? 'Network error connecting to sign-in server. Please check your connection and try again.'
+          : rawMsg;
+      return {
+        ok: false,
+        error: friendly,
       };
-      error?: string;
-    };
-    if (!res.ok || !data.ok || !data.user) {
-      return { ok: false, error: data.error || `Customer login failed (HTTP ${res.status}).` };
     }
-    if (data.token) {
-      setCustomerBearerToken(data.token);
-    }
-    return { ok: true, user: data.user };
-  } catch (err) {
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : 'Unable to reach Customer login endpoint.',
-    };
   }
+  return { ok: false, error: 'Unable to reach Customer login endpoint.' };
 }
 
 export async function updateAdminPassword(
@@ -530,6 +484,7 @@ async function fetchJsonOptional<T>(url: string): Promise<T | null> {
   try {
     const res = await fetch(url, {
       method: 'GET',
+      cache: 'no-store',
       signal: controller ? controller.signal : undefined,
     });
     if (!res.ok) return null;
@@ -545,7 +500,8 @@ async function fetchJsonOptional<T>(url: string): Promise<T | null> {
 
 async function fetchCatalogFromR2Worker(
   limit: number,
-  offset: number
+  offset: number,
+  onMoviesReady?: (patch: Partial<AppState>, pagination: CatalogPaginationInfo) => void
 ): Promise<{
   ok: boolean;
   allMovies: Movie[];
@@ -553,10 +509,42 @@ async function fetchCatalogFromR2Worker(
 }> {
   const base = R2_UPLOAD_WORKER_URL;
   const cacheBust = Date.now();
-  const [r2Movies, r2Series, r2Settings, r2Media, r2Social] = await Promise.all([
-    fetchJsonOptional<{ items?: Movie[]; movies?: Movie[] }>(
-      `${base}/file/vjemma_db_movies_v1.json?t=${cacheBust}`
-    ),
+
+  let computedAllMovies: Movie[] = [];
+  let computedPageMovies: Movie[] = [];
+  let computedPagination: CatalogPaginationInfo = {
+    total: 0,
+    hasMore: false,
+    nextOffset: 0,
+  };
+
+  const moviesPromise = fetchJsonOptional<{ items?: Movie[]; movies?: Movie[] }>(
+    `${base}/file/vjemma_db_movies_v1.json?t=${cacheBust}`
+  ).then((r2Movies) => {
+    const rawItems = Array.isArray(r2Movies?.items)
+      ? r2Movies.items
+      : Array.isArray(r2Movies?.movies)
+        ? r2Movies.movies
+        : null;
+    if (rawItems && rawItems.length > 0) {
+      computedAllMovies = rawItems
+        .map(sanitizeMovieForClient)
+        .filter((m) => Boolean(m.id && m.title))
+        .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+      computedPageMovies = computedAllMovies.slice(offset, offset + limit);
+      computedPagination = {
+        total: computedAllMovies.length,
+        hasMore: offset + computedPageMovies.length < computedAllMovies.length,
+        nextOffset: offset + computedPageMovies.length,
+      };
+      sessionAllMovies = computedAllMovies;
+      onMoviesReady?.({ movies: computedPageMovies }, computedPagination);
+    }
+    return r2Movies;
+  });
+
+  const [, r2Series, r2Settings, r2Media, r2Social] = await Promise.all([
+    moviesPromise,
     fetchJsonOptional<{ seasons?: Season[]; episodes?: Episode[] }>(
       `${base}/file/vjemma_db_series_v1.json?t=${cacheBust}`
     ),
@@ -571,34 +559,20 @@ async function fetchCatalogFromR2Worker(
     ),
   ]);
 
-  const rawItems = Array.isArray(r2Movies?.items)
-    ? r2Movies.items
-    : Array.isArray(r2Movies?.movies)
-      ? r2Movies.movies
-      : null;
-
-  if (!rawItems || rawItems.length === 0) {
+  if (computedAllMovies.length === 0) {
     return { ok: false, allMovies: [] };
   }
 
-  const allMovies = rawItems
-    .map(sanitizeMovieForClient)
-    .filter((m) => Boolean(m.id && m.title))
-    .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
-
-  const pageMovies = allMovies.slice(offset, offset + limit);
   return {
     ok: true,
-    allMovies,
+    allMovies: computedAllMovies,
     data: {
       ok: true,
-      movies: pageMovies,
+      movies: computedPageMovies,
       pagination: {
         limit,
         offset,
-        total: allMovies.length,
-        hasMore: offset + pageMovies.length < allMovies.length,
-        nextOffset: offset + pageMovies.length,
+        ...computedPagination,
       },
       seasons: Array.isArray(r2Series?.seasons) ? r2Series.seasons : undefined,
       episodes: Array.isArray(r2Series?.episodes) ? r2Series.episodes : undefined,
@@ -624,7 +598,7 @@ async function fetchCatalogFromApiFallback(url: string): Promise<{
 
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const res = await fetch(url, { method: 'GET' });
+      const res = await fetch(url, { method: 'GET', cache: 'no-store' });
       const data = (await res.json().catch(() => null)) as CatalogApiResponse | null;
       const busy = isBusyResponse(res.status, data);
 
@@ -668,6 +642,7 @@ export async function fetchPublicCatalog(
     isHomepage?: boolean;
     limit?: number;
     offset?: number;
+    onMoviesReady?: (patch: Partial<AppState>, pagination: CatalogPaginationInfo) => void;
   } = {}
 ): Promise<{
   ok: boolean;
@@ -681,32 +656,14 @@ export async function fetchPublicCatalog(
   const limit = Math.max(1, Math.min(50, options.limit ?? 20));
   const offset = Math.max(0, options.offset ?? 0);
 
-  if ((!options.bypassCache || options.preferCacheFirst) && offset === 0) {
-    const cached = readFreshCatalogCache();
-    if (cached) {
-      if (options.isHomepage) {
-        homepageFetchCount += 1;
-        console.log('Homepage fetch count:', homepageFetchCount);
-      }
-      return {
-        ok: true,
-        patch: hydrateCatalogPatch(currentState, cached),
-        pagination: cached.pagination,
-        fromCache: true,
-        offlineMode: false,
-      };
-    }
-  }
-
   if (options.isHomepage) {
     homepageFetchCount += 1;
     console.log('Homepage fetch count:', homepageFetchCount);
   }
 
-  // Primary movie list load: simple fetch from R2 Worker URL
-  const r2Result = await fetchCatalogFromR2Worker(limit, offset);
+  // Always fetch live directly from Cloudflare R2 bucket (no localStorage/browser cache)
+  const r2Result = await fetchCatalogFromR2Worker(limit, offset, options.onMoviesReady);
   let data = r2Result.ok ? r2Result.data : undefined;
-  let allMovies = r2Result.ok ? r2Result.allMovies : undefined;
   let busy = false;
   let lastErr: string | undefined;
 
@@ -715,29 +672,25 @@ export async function fetchPublicCatalog(
       limit: String(limit),
       offset: String(offset),
       includeMeta: offset === 0 ? '1' : '0',
+      t: String(Date.now()),
     });
     const fallbackRes = await fetchCatalogFromApiFallback(`/api/catalog?${params.toString()}`);
     if (fallbackRes.ok && fallbackRes.data) {
       data = fallbackRes.data;
     } else {
-      busy = fallbackRes.busy;
-      lastErr = fallbackRes.error;
+      const moviesFallback = await fetchCatalogFromApiFallback(
+        `/api/movies?limit=${limit}&offset=${offset}&t=${Date.now()}`
+      );
+      if (moviesFallback.ok && moviesFallback.data) {
+        data = moviesFallback.data;
+      } else {
+        busy = fallbackRes.busy || moviesFallback.busy;
+        lastErr = moviesFallback.error || fallbackRes.error;
+      }
     }
   }
 
   if (!data) {
-    const stale = offset === 0 ? readStaleCatalogCache() : null;
-    if (stale && stale.movies.length > 0) {
-      return {
-        ok: true,
-        patch: hydrateCatalogPatch(currentState, stale),
-        pagination: stale.pagination,
-        fromCache: true,
-        offlineMode: true,
-        overloaded: busy,
-        error: lastErr,
-      };
-    }
     return {
       ok: false,
       pagination: {
@@ -753,6 +706,9 @@ export async function fetchPublicCatalog(
   }
 
   const movies = Array.isArray(data.movies) ? data.movies.map(sanitizeMovieForClient) : [];
+  if (!r2Result.ok) {
+    sessionAllMovies = [];
+  }
   const total = Number(data.pagination?.total ?? movies.length);
   const nextOffset = Number(data.pagination?.nextOffset ?? offset + movies.length);
   const hasMore = Boolean(data.pagination?.hasMore ?? nextOffset < total);
@@ -767,20 +723,6 @@ export async function fetchPublicCatalog(
     liveTvChannels: data.liveTvChannels,
     likes: data.likes,
     comments: data.comments,
-  });
-
-  writeRawCatalogCache({
-    cachedAt: Date.now(),
-    movies: (patch.movies as Movie[]) || movies,
-    allMovies,
-    pagination,
-    seasons: (patch.seasons as Season[]) || [],
-    episodes: (patch.episodes as Episode[]) || [],
-    settings: (patch.settings as Partial<AppSettings>) || {},
-    banners: (patch.banners as Banner[]) || [],
-    liveTvChannels: (patch.liveTvChannels as LiveTvChannel[]) || [],
-    likes: (patch.likes as Record<string, LikeRecord>) || {},
-    comments: (patch.comments as Record<string, CommentItem[]>) || {},
   });
 
   return {
@@ -806,9 +748,8 @@ export async function fetchMoreMovies(
   const safeLimit = Math.max(1, Math.min(50, limit));
   const safeOffset = Math.max(0, offset);
 
-  const existingCache = readStaleCatalogCache();
-  if (existingCache?.allMovies && existingCache.allMovies.length > safeOffset) {
-    const incoming = existingCache.allMovies.slice(safeOffset, safeOffset + safeLimit);
+  if (sessionAllMovies.length > safeOffset) {
+    const incoming = sessionAllMovies.slice(safeOffset, safeOffset + safeLimit);
     const seen = new Set(currentMovies.map((m) => m.id));
     const merged = [...currentMovies];
     for (const m of incoming) {
@@ -817,22 +758,17 @@ export async function fetchMoreMovies(
         merged.push(m);
       }
     }
-    const total = existingCache.allMovies.length;
+    const total = sessionAllMovies.length;
     const nextOffset = safeOffset + incoming.length;
     const hasMore = incoming.length > 0 && nextOffset < total;
-    const pagination: CatalogPaginationInfo = { total, hasMore, nextOffset };
-    writeRawCatalogCache({
-      ...existingCache,
-      movies: merged,
-      pagination,
-    });
-    return { ok: true, movies: merged, pagination };
+    return { ok: true, movies: merged, pagination: { total, hasMore, nextOffset } };
   }
 
   const params = new URLSearchParams({
     limit: String(safeLimit),
     offset: String(safeOffset),
     includeMeta: '0',
+    t: String(Date.now()),
   });
   const result = await fetchCatalogFromApiFallback(`/api/catalog?${params.toString()}`);
   if (!result.ok || !result.data) {
@@ -867,14 +803,6 @@ export async function fetchMoreMovies(
     result.data.pagination?.hasMore ?? (incoming.length > 0 && nextOffset < total)
   );
   const pagination: CatalogPaginationInfo = { total, hasMore, nextOffset };
-
-  if (existingCache) {
-    writeRawCatalogCache({
-      ...existingCache,
-      movies: merged,
-      pagination,
-    });
-  }
 
   return {
     ok: true,

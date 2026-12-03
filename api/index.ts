@@ -1,8 +1,5 @@
-import express from 'express';
-import { createApiRouter } from '../server/apiApp';
+import { createVercelApp } from '../server/vercelApp';
 
-const app = express();
-app.set('trust proxy', 1);
-app.use('/api', createApiRouter());
+const app = createVercelApp();
 
 export default app;

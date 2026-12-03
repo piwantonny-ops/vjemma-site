@@ -24,6 +24,7 @@ import {
   Copy,
   Check,
 } from 'lucide-react';
+import { checkAdminServerStatus } from '../apiClient';
 import {
   getSocialPlatformItems,
   isVipLabel,
@@ -193,6 +194,17 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({ onSubmit, onRetu
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [needsSetup, setNeedsSetup] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    checkAdminServerStatus().then((status) => {
+      if (active) setNeedsSetup(!status.configured);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -220,6 +232,12 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({ onSubmit, onRetu
           </div>
         </div>
 
+        {needsSetup && (
+          <div className="mb-4 rounded-xl border border-[#d4af37]/60 bg-[#1a102b] px-3.5 py-2.5 text-xs leading-relaxed text-[#f0cf65]">
+            First-time Admin setup: enter your Admin email (or phone) and choose your password (min 4 characters). It will be saved directly to Cloudflare R2 config.
+          </div>
+        )}
+
         <form onSubmit={handleSubmit} className="space-y-3.5">
           <div>
             <label className="mb-1.5 block text-xs font-bold text-[#f0cf65]">
@@ -243,7 +261,7 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({ onSubmit, onRetu
               type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="Enter admin password"
+              placeholder={needsSetup ? 'Create admin password (min 4 chars)' : 'Enter admin password'}
               required
               className="w-full min-h-[44px] rounded-lg border border-[#6a0dad]/60 bg-[#08070c] px-3 py-2.5 text-sm text-white placeholder-white/40 focus:border-[#d4af37] focus:outline-none"
             />
@@ -253,7 +271,7 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({ onSubmit, onRetu
             disabled={submitting}
             className="mt-2 flex min-h-[46px] w-full items-center justify-center rounded-lg bg-gradient-to-br from-[#d4af37] to-[#b58d1e] px-4 py-2.5 text-sm font-extrabold text-black transition-transform active:scale-[0.98] disabled:opacity-65"
           >
-            {submitting ? 'Signing In...' : 'Sign In to Admin'}
+            {submitting ? 'Signing In...' : needsSetup ? 'Save Password & Sign In' : 'Sign In to Admin'}
           </button>
           <button
             type="button"
@@ -1109,7 +1127,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
             src={media.videoUrl}
             controls
             playsInline
-            preload="metadata"
+            preload="none"
             onPlay={() => {
               setVideoPlaybackError(false);
               setIsPlaying(true);
