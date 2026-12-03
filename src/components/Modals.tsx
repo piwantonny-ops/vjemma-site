@@ -1125,6 +1125,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
             ref={videoRef}
             src={media.videoUrl}
             controls
+            controlsList="nodownload"
             playsInline
             preload="none"
             onPlay={() => {

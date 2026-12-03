@@ -1946,12 +1946,57 @@ export function createApiRouter(): express.Router {
       }
     }
 
+    const isSafeHttpsRedirect = (candidateRaw: string): URL | null => {
+      try {
+        const candidate = new URL(candidateRaw);
+        const host = candidate.hostname.trim().toLowerCase();
+        const disallowed =
+          !host ||
+          host === 'localhost' ||
+          host.endsWith('.localhost') ||
+          host.endsWith('.local') ||
+          host.endsWith('.internal') ||
+          host.endsWith('.arpa') ||
+          /^\d{1,3}(\.\d{1,3}){3}$/.test(host) ||
+          host.includes(':');
+        if (
+          candidate.protocol === 'https:' &&
+          !candidate.username &&
+          !candidate.password &&
+          !disallowed
+        ) {
+          return candidate;
+        }
+        return null;
+      } catch {
+        return null;
+      }
+    };
+
+    const fetchSafeUpstream = async (
+      startUrl: URL,
+      rangeVal?: string
+    ): Promise<globalThis.Response> => {
+      let current = startUrl;
+      for (let hop = 0; hop < 4; hop++) {
+        const headers: Record<string, string> = rangeVal ? { Range: rangeVal } : {};
+        const resp = await fetch(current.toString(), { headers, redirect: 'manual' });
+        if (resp.status >= 300 && resp.status < 400) {
+          const loc = resp.headers.get('location');
+          if (!loc) return resp;
+          const next = isSafeHttpsRedirect(new URL(loc, current.toString()).toString());
+          if (!next) throw new Error('Blocked unsafe redirect target.');
+          current = next;
+          continue;
+        }
+        return resp;
+      }
+      throw new Error('Too many redirects while fetching video.');
+    };
+
     try {
       const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined;
-      const upstreamHeaders: Record<string, string> = rangeHeader ? { Range: rangeHeader } : {};
-      let upstream = await fetch(parsedTarget.toString(), {
-        headers: upstreamHeaders,
-      });
+      let upstream = await fetchSafeUpstream(parsedTarget, rangeHeader);
 
       const firstType = (upstream.headers.get('content-type') || '').toLowerCase();
       if (
@@ -1960,10 +2005,12 @@ export function createApiRouter(): express.Router {
         firstType.includes('application/json')
       ) {
         const cleanKey = decodeURIComponent(parsedTarget.pathname.replace(/^\/+/, ''));
-        upstream = await fetch(
-          `${parsedTarget.origin}/file/${encodeURIComponent(cleanKey)}${parsedTarget.search}`,
-          { headers: upstreamHeaders }
+        const retryUrl = isSafeHttpsRedirect(
+          `${parsedTarget.origin}/file/${encodeURIComponent(cleanKey)}${parsedTarget.search}`
         );
+        if (retryUrl) {
+          upstream = await fetchSafeUpstream(retryUrl, rangeHeader);
+        }
       }
 
       const finalType = (upstream.headers.get('content-type') || '').toLowerCase();

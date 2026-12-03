@@ -456,9 +456,14 @@ export function triggerDirectFileDownload(videoUrl: string, fileName: string): v
   const a = document.createElement('a');
   a.href = href;
   a.download = safeName;
+  a.rel = 'noopener';
   a.style.display = 'none';
   document.body.appendChild(a);
   a.click();
-  document.body.removeChild(a);
+  window.setTimeout(() => {
+    if (a.parentNode) {
+      a.parentNode.removeChild(a);
+    }
+  }, 1500);
 }
 

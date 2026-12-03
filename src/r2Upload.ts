@@ -26,10 +26,18 @@ function sanitizeUploadFileName(fileName: string, folder: string): string {
   return `${cleanFolder}_${Date.now()}_${cleanName || 'upload.bin'}`;
 }
 
+export function formatBytesShort(bytes?: number): string {
+  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
 export async function uploadFileToR2(
   file: File,
   folder = 'movies',
-  onProgress?: (pct: number) => void
+  onProgress?: (pct: number, loadedBytes?: number, totalBytes?: number) => void
 ): Promise<string> {
   if (!file) {
     throw new Error('No file selected for R2 upload.');
@@ -51,9 +59,9 @@ export async function uploadFileToR2(
       if (!onProgress) return;
       if (event.lengthComputable && event.total > 0) {
         const pct = Math.min(95, Math.max(5, Math.round((event.loaded / event.total) * 95)));
-        onProgress(pct);
+        onProgress(pct, event.loaded, event.total);
       } else {
-        onProgress(35);
+        onProgress(35, event.loaded || 0, file.size || 0);
       }
     };
 

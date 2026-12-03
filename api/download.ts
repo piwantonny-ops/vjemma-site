@@ -169,19 +169,50 @@ export default async function handler(request: Request): Promise<Response> {
   try {
     let upstream = await fetchWithSafeRedirects(parsedTarget, method, rangeHeader);
 
-    // Resilience: if R2 Worker root URL (/filename.mkv) returns worker status JSON instead of /file/filename.mkv
+    // Resilience: if R2 Worker root URL (/filename.mkv) returns worker status JSON instead of /file/filename.mkv,
+    // or if R2 Worker returns JSON to HEAD requests, resolve via /file/ with GET Range probe for HEAD.
     const upstreamType = (upstream.headers.get('content-type') || '').toLowerCase();
     if (
       parsedTarget.hostname.toLowerCase() === 'vjemma-upload.piwantonny.workers.dev' &&
-      !parsedTarget.pathname.startsWith('/file/') &&
       upstreamType.includes('application/json')
     ) {
-      const cleanKey = decodeURIComponent(parsedTarget.pathname.replace(/^\/+/, ''));
+      const cleanKey = decodeURIComponent(
+        parsedTarget.pathname.replace(/^\/file\//i, '').replace(/^\/+/, '')
+      );
       const retryUrl = isSafePublicHttpsUrl(
         `${parsedTarget.origin}/file/${encodeURIComponent(cleanKey)}${parsedTarget.search}`
       );
       if (retryUrl) {
-        upstream = await fetchWithSafeRedirects(retryUrl, method, rangeHeader);
+        if (method === 'HEAD') {
+          const probe = await fetchWithSafeRedirects(retryUrl, 'GET', 'bytes=0-0');
+          const probeType = (probe.headers.get('content-type') || '').toLowerCase();
+          if ((probe.ok || probe.status === 206) && !probeType.includes('application/json')) {
+            const headers = new Headers();
+            headers.set(
+              'Content-Disposition',
+              `attachment; filename="${safeName}"; filename*=UTF-8''${encodeURIComponent(safeName)}`
+            );
+            headers.set('Content-Type', 'application/octet-stream');
+            headers.set('X-Content-Type-Options', 'nosniff');
+            headers.set('Cache-Control', 'private, no-store');
+            const contentRange = probe.headers.get('content-range');
+            const totalFromRange = contentRange?.split('/')[1];
+            const len =
+              totalFromRange && /^\d+$/.test(totalFromRange)
+                ? totalFromRange
+                : probe.status === 200
+                  ? probe.headers.get('content-length')
+                  : null;
+            if (len) headers.set('Content-Length', len);
+            const acceptRanges = probe.headers.get('accept-ranges');
+            if (acceptRanges) headers.set('Accept-Ranges', acceptRanges);
+            await probe.body?.cancel();
+            return new Response(null, { status: 200, headers });
+          }
+          await probe.body?.cancel();
+        } else {
+          upstream = await fetchWithSafeRedirects(retryUrl, method, rangeHeader);
+        }
       }
     }
 
