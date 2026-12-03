@@ -127,7 +127,7 @@ function decryptFromR2<T>(rawObj: unknown, key: Buffer): T | null {
 async function fetchR2Json<T>(key: string): Promise<T | null> {
   const base = resolveR2WorkerUrl();
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => controller.abort(), 3000) : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 2000) : null;
   try {
     const res = await fetch(`${base}/file/${encodeURIComponent(key)}?t=${Date.now()}`, {
       method: 'GET',
@@ -147,7 +147,7 @@ async function fetchR2Json<T>(key: string): Promise<T | null> {
 async function uploadR2Json(key: string, payload: unknown): Promise<boolean> {
   const base = resolveR2WorkerUrl();
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => controller.abort(), 5000) : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 4000) : null;
   try {
     const jsonText = JSON.stringify(payload);
     const form = new FormData();

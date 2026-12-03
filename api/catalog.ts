@@ -1,3 +1,3 @@
-import { createVercelApp } from '../server/vercelApp';
+import { createVercelHandler } from '../server/vercelApp.js';
 
-export default createVercelApp('/api/catalog');
+export default createVercelHandler('/api/catalog');

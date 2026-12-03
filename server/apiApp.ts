@@ -8,14 +8,14 @@ import {
   resolveR2WorkerUrl,
   writePrivateDoc,
   writePublicDoc,
-} from './r2JsonStore';
+} from './r2JsonStore.js';
 import {
   SEED_MEDIA,
   SEED_MOVIES,
   SEED_SERIES,
   SEED_SETTINGS,
   SEED_SOCIAL,
-} from './seedCatalog';
+} from './seedCatalog.js';
 
 const HARDCODED_APP_URL = 'https://vjemma.site';
 const LOCKED_ADMIN_EMAIL = 'piwantonny@gmail.com';
@@ -213,16 +213,20 @@ function verifyPasswordPbkdf2(password: string, stored: string): boolean {
 }
 
 async function saveSessionDigest(rec: SessionRecord): Promise<void> {
-  const now = Date.now();
-  const doc = await readPrivateDoc<SessionsDoc>(R2_KEYS.sessions, 'sessions_v1.json', false);
-  const active = (Array.isArray(doc?.sessions) ? doc!.sessions : [])
-    .filter((s) => s.exp > now)
-    .slice(0, 60);
-  active.unshift(rec);
-  await writePrivateDoc<SessionsDoc>(R2_KEYS.sessions, 'sessions_v1.json', {
-    version: 1,
-    sessions: active,
-  });
+  try {
+    const now = Date.now();
+    const doc = await readPrivateDoc<SessionsDoc>(R2_KEYS.sessions, 'sessions_v1.json', false);
+    const active = (Array.isArray(doc?.sessions) ? doc!.sessions : [])
+      .filter((s) => s.exp > now)
+      .slice(0, 60);
+    active.unshift(rec);
+    await writePrivateDoc<SessionsDoc>(R2_KEYS.sessions, 'sessions_v1.json', {
+      version: 1,
+      sessions: active,
+    });
+  } catch {
+    // Non-fatal: signed token verification remains valid
+  }
 }
 
 async function issueAdminToken(email: string): Promise<string> {
@@ -690,6 +694,28 @@ export function createApiRouter(): express.Router {
     if (req.method === 'OPTIONS') {
       res.status(204).end();
       return;
+    }
+    next();
+  });
+
+  router.use((req: ExpressRequest, _res: ExpressResponse, next: NextFunction) => {
+    const reqAny = req as unknown as { body?: unknown; _body?: boolean };
+    if (reqAny.body !== undefined) {
+      if (typeof reqAny.body === 'string') {
+        try {
+          reqAny.body = reqAny.body.trim() ? JSON.parse(reqAny.body) : {};
+        } catch {
+          reqAny.body = {};
+        }
+      } else if (Buffer.isBuffer(reqAny.body)) {
+        try {
+          const text = reqAny.body.toString('utf8').trim();
+          reqAny.body = text ? JSON.parse(text) : {};
+        } catch {
+          reqAny.body = {};
+        }
+      }
+      reqAny._body = true;
     }
     next();
   });
@@ -1828,6 +1854,18 @@ export function createApiRouter(): express.Router {
 
   router.use((req: ExpressRequest, res: ExpressResponse) => {
     sendJson(req, res, { ok: false, error: `Unknown API route: ${req.originalUrl}` }, 404);
+  });
+
+  router.use((err: unknown, req: ExpressRequest, res: ExpressResponse, _next: NextFunction) => {
+    sendJson(
+      req,
+      res,
+      {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Request failed. Please try again.',
+      },
+      400
+    );
   });
 
   return router;

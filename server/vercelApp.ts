@@ -1,5 +1,6 @@
 import express from 'express';
-import { createApiRouter } from './apiApp';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { createApiRouter } from './apiApp.js';
 
 export function createVercelApp(defaultPath?: string): express.Express {
   const app = express();
@@ -32,4 +33,28 @@ export function createVercelApp(defaultPath?: string): express.Express {
   app.use('/', apiRouter);
 
   return app;
+}
+
+export function createVercelHandler(defaultPath?: string) {
+  let cachedApp: express.Express | null = null;
+
+  return function vercelHandler(req: IncomingMessage, res: ServerResponse) {
+    try {
+      if (!cachedApp) {
+        cachedApp = createVercelApp(defaultPath);
+      }
+      return cachedApp(req as unknown as express.Request, res as unknown as express.Response);
+    } catch (err) {
+      if (!res.headersSent) {
+        res.statusCode = 500;
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.end(
+          JSON.stringify({
+            ok: false,
+            error: err instanceof Error ? err.message : 'Serverless handler error.',
+          })
+        );
+      }
+    }
+  };
 }
