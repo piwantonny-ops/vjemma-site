@@ -4,6 +4,10 @@
   "outputDirectory": "dist",
   "rewrites": [
     {
+      "source": "/api/(.*)",
+      "destination": "/api/index?__path=/$1"
+    },
+    {
       "source": "/((?!api(?:/|$)|assets/|posters/|manifest\\.webmanifest|sw\\.js|workbox-.*|apple-touch-icon\\.png|pwa-.*\\.png).*)",
       "destination": "/index.html"
     }

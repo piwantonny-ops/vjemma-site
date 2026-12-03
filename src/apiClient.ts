@@ -138,7 +138,7 @@ export async function loginAdmin(
 
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const res = await fetch('/api/admin/login', {
+      const res = await fetch('/api/admin-login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         cache: 'no-store',
@@ -215,7 +215,7 @@ export async function loginCustomer(
 
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const res = await fetch('/api/auth/login', {
+      const res = await fetch('/api/customer-login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         cache: 'no-store',

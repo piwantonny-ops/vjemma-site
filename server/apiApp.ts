@@ -696,6 +696,10 @@ export function createApiRouter(): express.Router {
 
   router.use(express.json({ limit: '6mb' }));
 
+  router.get('/', (req: ExpressRequest, res: ExpressResponse) => {
+    sendJson(req, res, { ok: true, service: 'vjemma-api' });
+  });
+
   router.get('/health', (_req: ExpressRequest, res: ExpressResponse) => {
     sendJson(_req, res, {
       ok: true,
@@ -739,7 +743,7 @@ export function createApiRouter(): express.Router {
     }
   });
 
-  router.post('/admin/login', async (req: ExpressRequest, res: ExpressResponse) => {
+  const handleAdminLogin = async (req: ExpressRequest, res: ExpressResponse) => {
     try {
       const body = (req.body || {}) as {
         identifier?: string;
@@ -892,6 +896,15 @@ export function createApiRouter(): express.Router {
         400
       );
     }
+  };
+
+  router.post('/admin/login', handleAdminLogin);
+  router.post('/admin-login', handleAdminLogin);
+  router.get('/admin/login', (req: ExpressRequest, res: ExpressResponse) => {
+    sendJson(req, res, { ok: true, endpoint: '/api/admin/login', ready: true });
+  });
+  router.get('/admin-login', (req: ExpressRequest, res: ExpressResponse) => {
+    sendJson(req, res, { ok: true, endpoint: '/api/admin-login', ready: true });
   });
 
   router.post('/admin/password', async (req: ExpressRequest, res: ExpressResponse) => {
@@ -1101,7 +1114,21 @@ export function createApiRouter(): express.Router {
   };
 
   router.post('/customer/login', handleCustomerLogin);
+  router.post('/customer-login', handleCustomerLogin);
   router.post('/auth/login', handleCustomerLogin);
+  router.post('/signup', handleCustomerLogin);
+  router.get('/customer/login', (req: ExpressRequest, res: ExpressResponse) => {
+    sendJson(req, res, { ok: true, endpoint: '/api/customer/login', ready: true });
+  });
+  router.get('/customer-login', (req: ExpressRequest, res: ExpressResponse) => {
+    sendJson(req, res, { ok: true, endpoint: '/api/customer-login', ready: true });
+  });
+  router.get('/auth/login', (req: ExpressRequest, res: ExpressResponse) => {
+    sendJson(req, res, { ok: true, endpoint: '/api/auth/login', ready: true });
+  });
+  router.get('/signup', (req: ExpressRequest, res: ExpressResponse) => {
+    sendJson(req, res, { ok: true, endpoint: '/api/signup', ready: true });
+  });
 
   router.get('/movies', async (req: ExpressRequest, res: ExpressResponse) => {
     try {

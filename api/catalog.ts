@@ -1,5 +1,3 @@
 import { createVercelApp } from '../server/vercelApp';
 
-const app = createVercelApp();
-
-export default app;
+export default createVercelApp('/api/catalog');
