@@ -231,7 +231,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [r2SecretKey, setR2SecretKey] = useState('');
   const [r2HasSecretKey, setR2HasSecretKey] = useState(false);
   const [r2SecretMasked, setR2SecretMasked] = useState('');
-  const [r2BucketName, setR2BucketName] = useState('vj-emma-movies');
+  const [r2BucketName, setR2BucketName] = useState('vjemma-movies');
   const [r2PublicUrl, setR2PublicUrl] = useState(state.settings.r2Endpoint || '');
   const [showR2Secret, setShowR2Secret] = useState(false);
   const [r2Saving, setR2Saving] = useState(false);
@@ -334,11 +334,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setR2AccessKeyId(r2.accessKeyId || '');
     setR2HasSecretKey(Boolean(r2.hasSecretKey));
     setR2SecretMasked(r2.secretKeyMasked || '');
-    setR2BucketName(r2.bucketName || 'vj-emma-movies');
+    setR2BucketName(r2.bucketName || 'vjemma-movies');
     setR2PublicUrl(r2.publicUrl || '');
     if (r2.configured) {
       setR2StatusOk(true);
-      setR2StatusMsg(`Connected to bucket ${r2.bucketName || 'vj-emma-movies'}`);
+      setR2StatusMsg(`Connected to bucket ${r2.bucketName || 'vjemma-movies'}`);
     }
     setPpConsumerKey(pesapal.consumerKey || '');
     setPpHasSecret(Boolean(pesapal.hasConsumerSecret));
@@ -1750,7 +1750,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         setR2PublicUrl(res.data.r2.publicUrl);
         setR2SecretKey('');
       }
-      const okMsg = res.message || `Connected to bucket ${r2BucketName || 'vj-emma-movies'}`;
+      const okMsg = res.message || `Connected to bucket ${r2BucketName || 'vjemma-movies'}`;
       setR2StatusOk(true);
       setR2StatusMsg(okMsg);
       onNotify(okMsg);
@@ -3204,7 +3204,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       </div>
                     ) : (
                       <span className="font-semibold text-[#f0cf65]">
-                        R2 Bucket: {r2BucketName || 'vj-emma-movies'}
+                        R2 Bucket: {r2BucketName || 'vjemma-movies'}
                       </span>
                     )}
                   </div>
@@ -3710,7 +3710,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           : 'R2 Season Poster Upload'}
                     </span>
                     <span className="font-semibold text-[#f0cf65]">
-                      {seasonUploadTransferText || 'R2 Bucket: vj-emma-movies'}
+                      {seasonUploadTransferText || 'R2 Bucket: vjemma-movies'}
                     </span>
                   </div>
                   <div className="my-2 h-3 w-full overflow-hidden rounded-lg border border-[#d4af37]/40 bg-[#1a1824]">
@@ -4021,7 +4021,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       </div>
                     ) : (
                       <span className="font-semibold text-[#f0cf65]">
-                        R2 Bucket: {r2BucketName || 'vj-emma-movies'}
+                        R2 Bucket: {r2BucketName || 'vjemma-movies'}
                       </span>
                     )}
                   </div>
@@ -4680,7 +4680,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     title: '4. Bucket Name',
                     value: r2BucketName,
                     setter: setR2BucketName,
-                    placeholder: 'vj-emma-movies',
+                    placeholder: 'vjemma-movies',
                     help: 'Where to find: Cloudflare Dashboard > R2 > Buckets',
                     valid: /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(r2BucketName.trim()),
                     type: 'text' as const,

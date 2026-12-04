@@ -71,7 +71,7 @@ export function validateR2Config(cfg: Partial<R2S3Config>): string | null {
     return '3. Secret Access Key is required (from Cloudflare R2 API Tokens).';
   }
   if (!/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(bucketName)) {
-    return '4. Bucket Name must be lowercase letters, numbers, or hyphens (e.g. vj-emma-movies).';
+    return '4. Bucket Name must be lowercase letters, numbers, or hyphens (e.g. vjemma-movies).';
   }
   try {
     const u = new URL(publicUrl);
@@ -196,12 +196,15 @@ export async function testR2S3Connection(cfg: R2S3Config): Promise<{
   }
 }
 
+export const R2_MEDIA_CACHE_CONTROL = 'public, max-age=31536000, immutable';
+
 export async function createPresignedR2PutUrl(
   cfg: R2S3Config,
   opts: {
     objectKey: string;
     query?: Record<string, string>;
     contentType?: string;
+    cacheControl?: string;
     expiresSeconds?: number;
   }
 ): Promise<string> {
@@ -223,6 +226,7 @@ export async function createPresignedR2PutUrl(
   const cmd = new PutObjectCommand({
     Bucket: cfg.bucketName.trim(),
     Key: opts.objectKey.replace(/^\/+/, ''),
+    CacheControl: opts.cacheControl || R2_MEDIA_CACHE_CONTROL,
     ...(opts.contentType ? { ContentType: opts.contentType } : {}),
   });
   return getSignedUrl(client, cmd, { expiresIn });
@@ -286,6 +290,7 @@ export async function initiateR2MultipartUpload(
       Bucket: cfg.bucketName.trim(),
       Key: cleanKey,
       ContentType: contentType || 'application/octet-stream',
+      CacheControl: R2_MEDIA_CACHE_CONTROL,
     })
   );
   if (!res.UploadId) {

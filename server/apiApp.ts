@@ -19,6 +19,7 @@ import {
 } from './seedCatalog.js';
 import {
   type R2S3Config,
+  R2_MEDIA_CACHE_CONTROL,
   abortR2MultipartUpload,
   buildR2PublicObjectUrl,
   completeR2MultipartUpload,
@@ -43,6 +44,22 @@ import {
   submitPesapalOrder,
   validatePesapalConfig,
 } from './pesapal.js';
+import {
+  deletePesapalPending,
+  deleteUploadResume,
+  getPesapalPending,
+  getUploadResume,
+  getUserCart,
+  getWatchProgress,
+  setPesapalPending,
+  setUploadResume,
+  setUserCart,
+  setWatchProgress,
+  syncMoviesSql,
+  syncPaymentsSql,
+  syncSettingsSql,
+  syncUsersSql,
+} from './sqliteDb.js';
 
 const HARDCODED_APP_URL = 'https://vjemma.site';
 const LOCKED_ADMIN_EMAIL = 'piwantonny@gmail.com';
@@ -287,6 +304,57 @@ function sendJson(
   res.status(status).json(body);
 }
 
+function parseCookies(req: ExpressRequest): Record<string, string> {
+  const header = String(req.headers.cookie || '');
+  const out: Record<string, string> = {};
+  if (!header) return out;
+  for (const part of header.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq <= 0) continue;
+    const k = part.slice(0, eq).trim();
+    const v = part.slice(eq + 1).trim();
+    if (!k) continue;
+    try {
+      out[k] = decodeURIComponent(v);
+    } catch {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function isSecureRequest(req: ExpressRequest): boolean {
+  if (req.secure) return true;
+  const xfProto = String(req.headers['x-forwarded-proto'] || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  return xfProto === 'https';
+}
+
+function buildCookieString(
+  req: ExpressRequest,
+  name: string,
+  value: string,
+  maxAgeSec: number
+): string {
+  const parts = [`${name}=${encodeURIComponent(value)}`, 'Path=/', `Max-Age=${maxAgeSec}`, 'HttpOnly'];
+  if (isSecureRequest(req)) {
+    parts.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  return parts.join('; ');
+}
+
+function isMaskedSecretInput(val: unknown): boolean {
+  const s = String(val ?? '').trim();
+  if (!s) return true;
+  if (/^[*•]+$/.test(s)) return true;
+  if (s.includes('••••••')) return true;
+  return false;
+}
+
 function timingSafeEqualStrings(a: string, b: string): boolean {
   const bufA = Buffer.from(a, 'utf8');
   const bufB = Buffer.from(b, 'utf8');
@@ -437,10 +505,28 @@ interface VerifiedUserToken {
   phone?: string;
 }
 
+async function revokeSessionToken(token: string): Promise<void> {
+  if (!token) return;
+  try {
+    const targetHash = sha256Hex(token);
+    const doc = await readPrivateDoc<SessionsDoc>(R2_KEYS.sessions, 'sessions_v1.json', true);
+    const next = (Array.isArray(doc?.sessions) ? doc!.sessions : []).filter(
+      (s) => !timingSafeEqualStrings(s.tokenHash, targetHash) && s.exp > Date.now()
+    );
+    await writePrivateDoc<SessionsDoc>(R2_KEYS.sessions, 'sessions_v1.json', {
+      version: 1,
+      sessions: next,
+    });
+  } catch {
+    // Non-fatal
+  }
+}
+
 async function verifyAnyUserToken(req: ExpressRequest): Promise<VerifiedUserToken> {
   const auth = String(req.headers.authorization || '').trim();
-  if (!auth.startsWith('Bearer ')) return { ok: false };
-  const token = auth.slice(7).trim();
+  const bearerToken = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+  const cookieToken = String(parseCookies(req).vjemma_session || '').trim();
+  const token = bearerToken || cookieToken;
   if (!token) return { ok: false };
 
   const dotIdx = token.indexOf('.');
@@ -525,6 +611,27 @@ async function verifyAdminToken(req: ExpressRequest): Promise<{ ok: boolean; ema
   return { ok: false };
 }
 
+async function resolveOwnerKey(
+  req: ExpressRequest,
+  res: ExpressResponse,
+  createGuestIfMissing = true
+): Promise<string> {
+  const auth = await verifyAnyUserToken(req);
+  if (auth.ok) {
+    const cleanEmail = String(auth.email || '').trim().toLowerCase();
+    const ident = auth.sub || cleanEmail || 'primary';
+    return `user:${auth.role || 'customer'}:${ident}`;
+  }
+  const existingUid = String(parseCookies(req).vjemma_uid || '').trim();
+  if (/^[a-zA-Z0-9_-]{12,72}$/.test(existingUid)) {
+    return `guest:${existingUid}`;
+  }
+  if (!createGuestIfMissing) return '';
+  const guestId = crypto.randomUUID();
+  res.append('Set-Cookie', buildCookieString(req, 'vjemma_uid', guestId, 90 * 24 * 60 * 60));
+  return `guest:${guestId}`;
+}
+
 function normalizePhoneKey(rawPhone: string): string {
   const digits = (rawPhone || '').replace(/\D+/g, '');
   if (!digits) return '';
@@ -591,10 +698,24 @@ function inferDaysFromPlan(planName: string): number {
   return 1;
 }
 
+const LEGACY_MEDIA_MAP: Record<string, string> = {
+  '/assets/poster-1-2uyeHf5b.jpg':
+    'https://pub-479958c54a6249db913bbfa5a6ebb275.r2.dev/posters/grace-abounding.webp',
+  '/posters/grace-abounding.jpg':
+    'https://pub-479958c54a6249db913bbfa5a6ebb275.r2.dev/posters/grace-abounding.webp',
+  '/posters/blood-river.jpg':
+    'https://pub-479958c54a6249db913bbfa5a6ebb275.r2.dev/posters/blood-river.webp',
+  '/posters/god-of-war.jpg':
+    'https://pub-479958c54a6249db913bbfa5a6ebb275.r2.dev/posters/god-of-war.webp',
+  '/posters/immortal-world.jpg':
+    'https://pub-479958c54a6249db913bbfa5a6ebb275.r2.dev/posters/immortal-world.webp',
+};
+
 function sanitizeAssetUrlServer(raw?: unknown): string {
   const val = typeof raw === 'string' ? raw.trim() : '';
   if (!val) return '';
   if (/^(javascript|vbscript|data:text\/html):/i.test(val)) return '';
+  if (LEGACY_MEDIA_MAP[val]) return LEGACY_MEDIA_MAP[val];
   if (
     val.startsWith('/') ||
     val.startsWith('blob:') ||
@@ -643,11 +764,15 @@ function normalizeMovieItem(d: Record<string, unknown>): Record<string, unknown>
   const createdMs = Number.isFinite(parsedCreated) && parsedCreated > 0 ? parsedCreated : Date.now();
   const cleanPoster = (() => {
     const p = sanitizeAssetUrlServer(d.poster || d.posterUrl);
-    if (p === '/assets/poster-1-2uyeHf5b.jpg' || (id === 'grace-abounding' && !p)) {
-      return '/posters/grace-abounding.jpg';
+    if (id === 'grace-abounding' && !p) {
+      return 'https://pub-479958c54a6249db913bbfa5a6ebb275.r2.dev/posters/grace-abounding.webp';
     }
-    if (id === 'blood-river' && !p) return '/posters/blood-river.jpg';
-    if (id === 'god-of-war' && !p) return '/posters/god-of-war.jpg';
+    if (id === 'blood-river' && !p) {
+      return 'https://pub-479958c54a6249db913bbfa5a6ebb275.r2.dev/posters/blood-river.webp';
+    }
+    if (id === 'god-of-war' && !p) {
+      return 'https://pub-479958c54a6249db913bbfa5a6ebb275.r2.dev/posters/god-of-war.webp';
+    }
     return p;
   })();
   const cleanVideo = sanitizeAssetUrlServer(d.video || d.videoUrl || d.downloadUrl);
@@ -911,6 +1036,7 @@ async function saveUsersList(users: StoredUser[]): Promise<void> {
     updatedAt: Date.now(),
     users,
   });
+  syncUsersSql(users);
 }
 
 async function loadPaymentsList(bypassCache = false): Promise<PaymentRow[]> {
@@ -925,6 +1051,7 @@ async function savePaymentsList(rows: PaymentRow[]): Promise<void> {
     updatedAt: Date.now(),
     rows,
   });
+  syncPaymentsSql(rows);
 }
 
 async function loadMoviesList(bypassCache = false): Promise<{
@@ -941,6 +1068,15 @@ async function loadMoviesList(bypassCache = false): Promise<{
     ? doc.deletedIds.map((x) => String(x).trim()).filter(Boolean)
     : [];
 
+  let hadLegacyAsset = false;
+  for (const item of rawList) {
+    const p = String((item as Record<string, unknown>)?.poster || (item as Record<string, unknown>)?.posterUrl || '');
+    if (LEGACY_MEDIA_MAP[p]) {
+      hadLegacyAsset = true;
+      break;
+    }
+  }
+
   let movies = rawList
     .map((m) => normalizeMovieItem(m))
     .filter((x): x is Record<string, unknown> => Boolean(x));
@@ -953,6 +1089,9 @@ async function loadMoviesList(bypassCache = false): Promise<{
   }
 
   movies.sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+  if (hadLegacyAsset && rawList.length > 0) {
+    saveMoviesList(movies, deletedIds).catch(() => {});
+  }
   return { movies, deletedIds };
 }
 
@@ -963,6 +1102,7 @@ async function saveMoviesList(
   const normalized = movies
     .map((m) => normalizeMovieItem(m))
     .filter((x): x is Record<string, unknown> => Boolean(x));
+  syncMoviesSql(normalized);
   return writePublicDoc<MoviesDoc>(R2_KEYS.movies, 'movies_v1.json', {
     version: 1,
     updatedAt: Date.now(),
@@ -996,26 +1136,42 @@ async function loadCatalogAll(bypassCache = false) {
     ),
   ]);
 
-  const seasons =
+  const rawSeasons =
     Array.isArray(seriesDoc?.seasons) && seriesDoc.seasons.length > 0
       ? seriesDoc.seasons
       : SEED_SERIES.seasons.map((s) => ({ ...s }));
+  const seasons = rawSeasons.map((s) => {
+    if (!s || typeof s !== 'object') return s;
+    const rec = s as Record<string, unknown>;
+    const p = sanitizeAssetUrlServer(rec.poster);
+    return p && p !== rec.poster ? { ...rec, poster: p } : rec;
+  });
   const episodes =
     Array.isArray(seriesDoc?.episodes) && seriesDoc.episodes.length > 0
       ? seriesDoc.episodes
       : SEED_SERIES.episodes.map((e) => ({ ...e }));
 
-  const rawSettings =
+  const rawSettingsBase =
     settingsDoc?.settings && typeof settingsDoc.settings === 'object'
       ? settingsDoc.settings
       : settingsDoc && typeof settingsDoc === 'object' && 'appName' in settingsDoc
         ? settingsDoc
         : { ...SEED_SETTINGS };
+  const rawSettings: Record<string, unknown> = {
+    ...rawSettingsBase,
+    logoUrl: sanitizeAssetUrlServer(rawSettingsBase.logoUrl) || SEED_SETTINGS.logoUrl,
+  };
 
-  const banners =
+  const rawBanners =
     Array.isArray(mediaDoc?.banners) && mediaDoc.banners.length > 0
       ? mediaDoc.banners
       : SEED_MEDIA.banners.map((b) => ({ ...b }));
+  const banners = rawBanners.map((b) => {
+    if (!b || typeof b !== 'object') return b;
+    const rec = b as Record<string, unknown>;
+    const img = sanitizeAssetUrlServer(rec.image);
+    return img && img !== rec.image ? { ...rec, image: img } : rec;
+  });
   const liveTvChannels = Array.isArray(mediaDoc?.liveTvChannels) ? mediaDoc.liveTvChannels : [];
 
   const likes =
@@ -1065,6 +1221,60 @@ export function createApiRouter(): express.Router {
     }
     if (req.method === 'OPTIONS') {
       res.status(204).end();
+      return;
+    }
+    next();
+  });
+
+  // CSRF guard for cookie-backed mutating endpoints
+  router.use((req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+    if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase())) {
+      next();
+      return;
+    }
+    if (req.path === '/pesapal/ipn') {
+      next();
+      return;
+    }
+    const xrw = String(req.headers['x-requested-with'] || '').trim().toLowerCase();
+    if (xrw === 'xmlhttprequest') {
+      next();
+      return;
+    }
+    const reqOrigin = String(req.headers.origin || '').trim();
+    const reqReferer = String(req.headers.referer || '').trim();
+    const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+
+    let originValid = false;
+    const candidateOrigin =
+      reqOrigin ||
+      (() => {
+        try {
+          return reqReferer ? new URL(reqReferer).origin : '';
+        } catch {
+          return '';
+        }
+      })();
+
+    if (candidateOrigin) {
+      if (isAllowedOrigin(candidateOrigin)) {
+        originValid = true;
+      } else if (reqHost) {
+        try {
+          originValid = new URL(candidateOrigin).host.toLowerCase() === reqHost;
+        } catch {
+          originValid = false;
+        }
+      }
+    } else if (String(req.headers.authorization || '').startsWith('Bearer ')) {
+      originValid = true;
+    }
+
+    if (!originValid) {
+      sendJson(req, res, { ok: false, error: 'Cross-site request blocked (CSRF check).' }, 403);
       return;
     }
     next();
@@ -1452,6 +1662,10 @@ export function createApiRouter(): express.Router {
       }
 
       const token = await issueAdminToken(effectiveEmail, rememberMe);
+      res.append(
+        'Set-Cookie',
+        buildCookieString(req, 'vjemma_session', token, rememberMe ? 7 * 86400 : 86400)
+      );
       sendJson(req, res, {
         ok: true,
         token,
@@ -1671,6 +1885,7 @@ export function createApiRouter(): express.Router {
         email: activeUser.email,
         phone: activeUser.phone,
       });
+      res.append('Set-Cookie', buildCookieString(req, 'vjemma_session', token, 7 * 86400));
 
       sendJson(req, res, {
         ok: true,
@@ -1712,6 +1927,14 @@ export function createApiRouter(): express.Router {
   router.post('/customer-login', handleCustomerLogin);
   router.post('/auth/login', handleCustomerLogin);
   router.post('/signup', handleCustomerLogin);
+  router.post('/logout', async (req: ExpressRequest, res: ExpressResponse) => {
+    const auth = String(req.headers.authorization || '').trim();
+    const bearer = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+    const cookieTok = String(parseCookies(req).vjemma_session || '').trim();
+    await Promise.all([revokeSessionToken(bearer), revokeSessionToken(cookieTok)]);
+    res.append('Set-Cookie', buildCookieString(req, 'vjemma_session', '', 0));
+    sendJson(req, res, { ok: true });
+  });
   router.get('/customer/login', (req: ExpressRequest, res: ExpressResponse) => {
     sendJson(req, res, { ok: true, endpoint: '/api/customer/login', ready: true });
   });
@@ -2379,14 +2602,16 @@ export function createApiRouter(): express.Router {
           existingSettingsDoc.settings && typeof existingSettingsDoc.settings === 'object'
             ? existingSettingsDoc.settings
             : { ...SEED_SETTINGS };
+        const nextSettings = {
+          ...prevSettings,
+          ...body.settingsPatch,
+        };
         await writePublicDoc(R2_KEYS.settings, 'settings_v1.json', {
           version: 1,
           updatedAt: Date.now(),
-          settings: {
-            ...prevSettings,
-            ...body.settingsPatch,
-          },
+          settings: nextSettings,
         });
+        syncSettingsSql(nextSettings);
       }
 
       if (Array.isArray(body.banners) || Array.isArray(body.liveTvChannels)) {
@@ -2787,8 +3012,9 @@ export function createApiRouter(): express.Router {
     const nextR2: R2S3Config = {
       accountId: String(body.accountId ?? existing.r2.accountId ?? '').trim(),
       accessKeyId: String(body.accessKeyId ?? existing.r2.accessKeyId ?? '').trim(),
-      secretAccessKey:
-        String(body.secretAccessKey ?? '').trim() || existing.r2.secretAccessKey || '',
+      secretAccessKey: isMaskedSecretInput(body.secretAccessKey)
+        ? existing.r2.secretAccessKey || ''
+        : String(body.secretAccessKey).trim(),
       bucketName:
         String(body.bucketName ?? existing.r2.bucketName ?? resolveR2BucketName()).trim() ||
         resolveR2BucketName(),
@@ -2830,8 +3056,9 @@ export function createApiRouter(): express.Router {
     const candidate: R2S3Config = {
       accountId: String(body.accountId ?? existing.r2.accountId ?? '').trim(),
       accessKeyId: String(body.accessKeyId ?? existing.r2.accessKeyId ?? '').trim(),
-      secretAccessKey:
-        String(body.secretAccessKey ?? '').trim() || existing.r2.secretAccessKey || '',
+      secretAccessKey: isMaskedSecretInput(body.secretAccessKey)
+        ? existing.r2.secretAccessKey || ''
+        : String(body.secretAccessKey).trim(),
       bucketName:
         String(body.bucketName ?? existing.r2.bucketName ?? resolveR2BucketName()).trim() ||
         resolveR2BucketName(),
@@ -2869,8 +3096,9 @@ export function createApiRouter(): express.Router {
 
     const nextPesapal: PesapalConfig = {
       consumerKey: String(body.consumerKey ?? existing.pesapal.consumerKey ?? '').trim(),
-      consumerSecret:
-        String(body.consumerSecret ?? '').trim() || existing.pesapal.consumerSecret || '',
+      consumerSecret: isMaskedSecretInput(body.consumerSecret)
+        ? existing.pesapal.consumerSecret || ''
+        : String(body.consumerSecret).trim(),
       ipnId: String(body.ipnId ?? existing.pesapal.ipnId ?? '').trim(),
       environment: normalizePesapalEnv(
         (body.environment as PesapalEnv | undefined) ?? existing.pesapal.environment
@@ -2911,8 +3139,9 @@ export function createApiRouter(): express.Router {
 
     const candidate: PesapalConfig = {
       consumerKey: String(body.consumerKey ?? existing.pesapal.consumerKey ?? '').trim(),
-      consumerSecret:
-        String(body.consumerSecret ?? '').trim() || existing.pesapal.consumerSecret || '',
+      consumerSecret: isMaskedSecretInput(body.consumerSecret)
+        ? existing.pesapal.consumerSecret || ''
+        : String(body.consumerSecret).trim(),
       ipnId: String(body.ipnId ?? existing.pesapal.ipnId ?? '').trim(),
       environment: normalizePesapalEnv(
         (body.environment as PesapalEnv | undefined) ?? existing.pesapal.environment
@@ -3008,7 +3237,13 @@ export function createApiRouter(): express.Router {
         expiresSeconds: 1800,
       });
       const publicUrl = buildR2PublicObjectUrl(cfg.r2.publicUrl, objectKey);
-      sendJson(req, res, { ok: true, key: objectKey, uploadUrl, publicUrl });
+      sendJson(req, res, {
+        ok: true,
+        key: objectKey,
+        uploadUrl,
+        publicUrl,
+        uploadHeaders: { 'Cache-Control': R2_MEDIA_CACHE_CONTROL },
+      });
     } catch (e) {
       sendJson(
         req,
@@ -3212,7 +3447,13 @@ export function createApiRouter(): express.Router {
       expiresSeconds: 1800,
     });
     const publicUrl = buildR2PublicObjectUrl(cfg.r2.publicUrl, objectKey);
-    sendJson(req, res, { ok: true, key: objectKey, uploadUrl, publicUrl });
+    sendJson(req, res, {
+      ok: true,
+      key: objectKey,
+      uploadUrl,
+      publicUrl,
+      uploadHeaders: { 'Cache-Control': R2_MEDIA_CACHE_CONTROL },
+    });
   });
 
   router.post('/r2/multipart/create', async (req: ExpressRequest, res: ExpressResponse) => {
@@ -3734,6 +3975,185 @@ export function createApiRouter(): express.Router {
         400
       );
     }
+  });
+
+  // =========================================================================
+  // SERVER-SIDE USER & UPLOAD STATE (NO BROWSER LOCALSTORAGE)
+  // =========================================================================
+  router.get('/watch-progress', async (req: ExpressRequest, res: ExpressResponse) => {
+    const mediaKey = String(req.query.mediaKey || '').trim().slice(0, 400);
+    if (!mediaKey) {
+      sendJson(req, res, { ok: true, timeSec: 0, durationSec: 0 });
+      return;
+    }
+    const ownerKey = await resolveOwnerKey(req, res, false);
+    if (!ownerKey) {
+      sendJson(req, res, { ok: true, timeSec: 0, durationSec: 0 });
+      return;
+    }
+    const saved = getWatchProgress(ownerKey, mediaKey);
+    sendJson(req, res, {
+      ok: true,
+      timeSec: saved?.timeSec || 0,
+      durationSec: saved?.durationSec || 0,
+    });
+  });
+
+  router.post('/watch-progress', async (req: ExpressRequest, res: ExpressResponse) => {
+    const body = (req.body || {}) as {
+      mediaKey?: string;
+      timeSec?: number;
+      durationSec?: number;
+    };
+    const mediaKey = String(body.mediaKey || '').trim().slice(0, 400);
+    const timeSec = Number(body.timeSec || 0);
+    const durationSec = Number(body.durationSec || 0);
+    if (!mediaKey || !Number.isFinite(timeSec) || timeSec < 0) {
+      sendJson(req, res, { ok: false, error: 'Invalid watch progress parameters.' }, 400);
+      return;
+    }
+    const ownerKey = await resolveOwnerKey(req, res, true);
+    setWatchProgress(
+      ownerKey,
+      mediaKey,
+      Math.max(0, timeSec),
+      Number.isFinite(durationSec) && durationSec > 0 ? durationSec : 0
+    );
+    sendJson(req, res, { ok: true });
+  });
+
+  router.get('/user/cart', async (req: ExpressRequest, res: ExpressResponse) => {
+    const ownerKey = await resolveOwnerKey(req, res, false);
+    if (!ownerKey) {
+      sendJson(req, res, { ok: true, items: [] });
+      return;
+    }
+    const items = getUserCart<string[]>(ownerKey);
+    sendJson(req, res, { ok: true, items: Array.isArray(items) ? items : [] });
+  });
+
+  router.post('/user/cart', async (req: ExpressRequest, res: ExpressResponse) => {
+    const body = (req.body || {}) as { items?: unknown };
+    const cleanItems = Array.isArray(body.items)
+      ? body.items
+          .map((x) => String(x || '').trim().slice(0, 120))
+          .filter(Boolean)
+          .slice(0, 100)
+      : [];
+    const ownerKey = await resolveOwnerKey(req, res, true);
+    setUserCart(ownerKey, cleanItems);
+    sendJson(req, res, { ok: true, items: cleanItems });
+  });
+
+  router.get('/pesapal/pending', async (req: ExpressRequest, res: ExpressResponse) => {
+    const ownerKey = await resolveOwnerKey(req, res, false);
+    if (!ownerKey) {
+      sendJson(req, res, { ok: true, pending: null });
+      return;
+    }
+    const pending = getPesapalPending<{
+      orderTrackingId?: string;
+      merchantReference?: string;
+      planName?: string;
+      createdAt?: number;
+    }>(ownerKey);
+    if (
+      pending &&
+      pending.createdAt &&
+      Date.now() - Number(pending.createdAt) > 24 * 60 * 60 * 1000
+    ) {
+      deletePesapalPending(ownerKey);
+      sendJson(req, res, { ok: true, pending: null });
+      return;
+    }
+    sendJson(req, res, { ok: true, pending: pending || null });
+  });
+
+  router.post('/pesapal/pending', async (req: ExpressRequest, res: ExpressResponse) => {
+    const body = (req.body || {}) as {
+      orderTrackingId?: string;
+      merchantReference?: string;
+      planName?: string;
+    };
+    const orderTrackingId = String(body.orderTrackingId || '').trim();
+    const merchantReference = String(body.merchantReference || '').trim();
+    const planName = String(body.planName || '').trim();
+    if (!orderTrackingId && !merchantReference) {
+      sendJson(req, res, { ok: false, error: 'Missing Pesapal order reference.' }, 400);
+      return;
+    }
+    const ownerKey = await resolveOwnerKey(req, res, true);
+    const pending = {
+      orderTrackingId,
+      merchantReference,
+      planName,
+      createdAt: Date.now(),
+    };
+    setPesapalPending(ownerKey, pending);
+    sendJson(req, res, { ok: true, pending });
+  });
+
+  router.delete('/pesapal/pending', async (req: ExpressRequest, res: ExpressResponse) => {
+    const ownerKey = await resolveOwnerKey(req, res, false);
+    if (ownerKey) {
+      deletePesapalPending(ownerKey);
+    }
+    sendJson(req, res, { ok: true });
+  });
+
+  router.get('/upload/resume', async (req: ExpressRequest, res: ExpressResponse) => {
+    const auth = await verifyAdminToken(req);
+    if (!auth.ok) {
+      sendJson(req, res, { ok: false, error: 'Admin authentication required.' }, 401);
+      return;
+    }
+    const fp = String(req.query.fingerprint || '').trim().slice(0, 200);
+    if (!fp) {
+      sendJson(req, res, { ok: true, resume: null });
+      return;
+    }
+    const resume = getUploadResume<Record<string, unknown>>(fp);
+    sendJson(req, res, { ok: true, resume: resume || null });
+  });
+
+  router.post('/upload/resume', async (req: ExpressRequest, res: ExpressResponse) => {
+    const auth = await verifyAdminToken(req);
+    if (!auth.ok) {
+      sendJson(req, res, { ok: false, error: 'Admin authentication required.' }, 401);
+      return;
+    }
+    const body = (req.body || {}) as Record<string, unknown>;
+    const fp = String(body.fingerprint || '').trim().slice(0, 200);
+    const key = String(body.key || '').trim();
+    const uploadId = String(body.uploadId || '').trim();
+    if (!fp || !key || !uploadId) {
+      sendJson(req, res, { ok: false, error: 'Missing resume fingerprint, key, or uploadId.' }, 400);
+      return;
+    }
+    setUploadResume(fp, {
+      key,
+      uploadId,
+      publicUrl: String(body.publicUrl || ''),
+      totalSize: Number(body.totalSize || 0),
+      totalParts: Number(body.totalParts || 0),
+      chunkSize: Number(body.chunkSize || 0),
+      completedParts: Array.isArray(body.completedParts) ? body.completedParts : [],
+      updatedAt: Date.now(),
+    });
+    sendJson(req, res, { ok: true });
+  });
+
+  router.delete('/upload/resume', async (req: ExpressRequest, res: ExpressResponse) => {
+    const auth = await verifyAdminToken(req);
+    if (!auth.ok) {
+      sendJson(req, res, { ok: false, error: 'Admin authentication required.' }, 401);
+      return;
+    }
+    const fp = String(req.query.fingerprint || '').trim().slice(0, 200);
+    if (fp) {
+      deleteUploadResume(fp);
+    }
+    sendJson(req, res, { ok: true });
   });
 
   router.use((req: ExpressRequest, res: ExpressResponse) => {

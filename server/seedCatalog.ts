@@ -1,3 +1,6 @@
+export const R2_SEED_LOGO_URL =
+  'https://pub-479958c54a6249db913bbfa5a6ebb275.r2.dev/logo/vjemma-logo.webp';
+
 export const SEED_MOVIES = [
   {
     id: 'grace-abounding',
@@ -13,8 +16,8 @@ export const SEED_MOVIES = [
     label: 'VIP',
     description:
       'Grace Abounding — translated by VJ Emma. A gripping story full of twists, courage and emotion that will keep you watching until the very end.',
-    poster: '/posters/grace-abounding.jpg',
-    posterUrl: '/posters/grace-abounding.jpg',
+    poster: 'https://pub-479958c54a6249db913bbfa5a6ebb275.r2.dev/posters/grace-abounding.webp',
+    posterUrl: 'https://pub-479958c54a6249db913bbfa5a6ebb275.r2.dev/posters/grace-abounding.webp',
     video:
       'https://vjemma-upload.piwantonny.workers.dev/a0b1fc81-d813-4e9f-a4ae-b1bbeb7853ea-RING-OF-FIRE-EP22-VJ-EMMA.mkv',
     videoUrl:
@@ -34,8 +37,8 @@ export const SEED_MOVIES = [
     actors: '',
     label: 'VIP',
     description: '',
-    poster: '/posters/blood-river.jpg',
-    posterUrl: '/posters/blood-river.jpg',
+    poster: 'https://pub-479958c54a6249db913bbfa5a6ebb275.r2.dev/posters/blood-river.webp',
+    posterUrl: 'https://pub-479958c54a6249db913bbfa5a6ebb275.r2.dev/posters/blood-river.webp',
     video: '',
     videoUrl: '',
     createdAt: 1794087302330,
@@ -54,8 +57,8 @@ export const SEED_MOVIES = [
     label: 'VIP',
     description:
       'God of War (also known as Musin or Warrior K) is a 2012 South Korean historical drama series that aired on MBC from February 11 to September 15, 2012, spanning 56 episodes',
-    poster: '/posters/god-of-war.jpg',
-    posterUrl: '/posters/god-of-war.jpg',
+    poster: 'https://pub-479958c54a6249db913bbfa5a6ebb275.r2.dev/posters/god-of-war.webp',
+    posterUrl: 'https://pub-479958c54a6249db913bbfa5a6ebb275.r2.dev/posters/god-of-war.webp',
     video:
       'https://pub-479958c54a6249db913bbfa5a6ebb275.r2.dev/GOD%20OF%20WAR%20EP21%20VJ%20EMMA.mp4',
     videoUrl:
@@ -80,7 +83,7 @@ export const SEED_SERIES = {
       actors: '',
       description:
         "The story follows Xiao Chen, an ordinary young mortal who gets abruptly pulled into the mysterious and dangerous World of Immortals after an immortal figure shatters space-time and severs his ties to the mortal realm. While trying to escape the pursuit of figures like the Royal Heavenly Maiden Zhao Lin'er, he lands on the perilous Dragon Island and begins a brutal path of cultivation and survival",
-      poster: '/posters/immortal-world.webp',
+      poster: 'https://pub-479958c54a6249db913bbfa5a6ebb275.r2.dev/posters/immortal-world.webp',
     },
   ],
   episodes: [
@@ -99,7 +102,7 @@ export const SEED_MEDIA = {
   banners: [
     {
       id: 'ban_1795428468428',
-      image: '/posters/banner-true-luo.jpg',
+      image: 'https://pub-479958c54a6249db913bbfa5a6ebb275.r2.dev/banners/banner-true-luo.webp',
       title: 'VJEMMA TRUE LUO',
       subText: 'WOD  LUO',
       buttonText: 'TOUGH GUY',
@@ -110,6 +113,7 @@ export const SEED_MEDIA = {
 
 export const SEED_SETTINGS = {
   appName: 'VJ EMMA - TRUE LIGHT PRODUCTION',
+  logoUrl: R2_SEED_LOGO_URL,
   whatsappUrl: 'https://wa.me/256776043203',
   youtubeUrl: 'https://youtube.com/@vjemmaofficial',
   facebookUrl: '',

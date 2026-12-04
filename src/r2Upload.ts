@@ -5,7 +5,9 @@ export const R2_UPLOAD_WORKER_URL = (
   .replace(/\/upload\/?$/i, '')
   .replace(/\/+$/, '');
 
-export const R2_BUCKET_NAME = (import.meta.env.VITE_R2_BUCKET || 'vj-emma-movies').trim();
+const rawEnvBucket = (import.meta.env.VITE_R2_BUCKET || '').trim();
+export const R2_BUCKET_NAME =
+  !rawEnvBucket || rawEnvBucket === 'vj-emma-movies' ? 'vjemma-movies' : rawEnvBucket;
 
 export const R2_CHUNK_SIZE = 10 * 1024 * 1024; // 10 MiB chunks (5GB = 500 parts)
 export const R2_MAX_FILE_BYTES = 10 * 1024 * 1024 * 1024; // 10 GB max

@@ -1,9 +1,10 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import { getKvDoc, isSqliteEnabled, setKvDoc } from './sqliteDb.js';
 
 const DEFAULT_R2_WORKER_URL = 'https://vjemma-upload.piwantonny.workers.dev';
-const DEFAULT_R2_BUCKET = 'vj-emma-movies';
+const DEFAULT_R2_BUCKET = 'vjemma-movies';
 
 export function resolveR2WorkerUrl(): string {
   return (process.env.VITE_R2_UPLOAD_WORKER_URL || DEFAULT_R2_WORKER_URL)
@@ -13,7 +14,9 @@ export function resolveR2WorkerUrl(): string {
 }
 
 export function resolveR2BucketName(): string {
-  return (process.env.VITE_R2_BUCKET || DEFAULT_R2_BUCKET).trim() || DEFAULT_R2_BUCKET;
+  const raw = (process.env.VITE_R2_BUCKET || '').trim();
+  if (!raw || raw === 'vj-emma-movies') return DEFAULT_R2_BUCKET;
+  return raw;
 }
 
 function resolveLocalStoreDir(): string {
@@ -75,6 +78,7 @@ function getOptionalEncryptionKey(): Buffer | null {
 interface EncryptedEnvelope {
   v: 1;
   enc: 'aes-256-gcm';
+  storeEnc?: boolean;
   iv: string;
   tag: string;
   data: string;
@@ -89,6 +93,7 @@ function encryptForR2(payload: unknown, key: Buffer): EncryptedEnvelope {
   return {
     v: 1,
     enc: 'aes-256-gcm',
+    storeEnc: true,
     iv: iv.toString('base64'),
     tag: tag.toString('base64'),
     data: encrypted.toString('base64'),
@@ -187,6 +192,35 @@ export async function readPublicDoc<T>(
     return cached.value as T;
   }
 
+  // On Node/self-hosted, SQLite is the single persistent source of truth (NO settings/catalog JSON in R2)
+  if (isSqliteEnabled()) {
+    const fromDb = getKvDoc<T>(r2Key);
+    if (fromDb && typeof fromDb === 'object') {
+      memoryCache.set(cacheKey, { value: fromDb, fetchedAt: Date.now() });
+      return fromDb;
+    }
+
+    const fromLocal = readLocalJson<T>(localFileName);
+    if (fromLocal && typeof fromLocal === 'object') {
+      setKvDoc(r2Key, fromLocal);
+      memoryCache.set(cacheKey, { value: fromLocal, fetchedAt: Date.now() });
+      return fromLocal;
+    }
+
+    const skipRemoteR2 = Boolean(process.env.STORE_DATA_DIR && process.env.STORE_DATA_DIR.trim());
+    if (!skipRemoteR2) {
+      // One-time bootstrap migration from R2 Worker into SQLite
+      const fromR2 = await fetchR2Json<T>(r2Key);
+      if (fromR2 && typeof fromR2 === 'object') {
+        setKvDoc(r2Key, fromR2);
+        memoryCache.set(cacheKey, { value: fromR2, fetchedAt: Date.now() });
+        return fromR2;
+      }
+    }
+
+    return cached ? (cached.value as T) : null;
+  }
+
   const fromR2 = await fetchR2Json<T>(r2Key);
   if (fromR2 && typeof fromR2 === 'object') {
     memoryCache.set(cacheKey, { value: fromR2, fetchedAt: Date.now() });
@@ -210,8 +244,30 @@ export async function writePublicDoc<T>(
 ): Promise<boolean> {
   const cacheKey = `pub:${r2Key}`;
   memoryCache.set(cacheKey, { value, fetchedAt: Date.now() });
+
+  if (isSqliteEnabled()) {
+    // Store ONLY in server SQLite DB; R2 keeps ONLY heavy media files
+    return setKvDoc(r2Key, value);
+  }
+
   writeLocalJson(localFileName, value);
   return uploadR2Json(r2Key, value);
+}
+
+function unwrapPrivatePayload<T>(rawObj: unknown, encKey: Buffer | null): T | null {
+  if (!rawObj || typeof rawObj !== 'object') return null;
+  const envObj = rawObj as Partial<EncryptedEnvelope>;
+  if (envObj.enc === 'aes-256-gcm') {
+    if (encKey) {
+      const decrypted = decryptFromR2<T>(rawObj, encKey);
+      if (decrypted !== null) return decrypted;
+    }
+    if (envObj.storeEnc !== true) {
+      return rawObj as T;
+    }
+    return null;
+  }
+  return rawObj as T;
 }
 
 export async function readPrivateDoc<T>(
@@ -228,41 +284,60 @@ export async function readPrivateDoc<T>(
   const encKey = getOptionalEncryptionKey();
   const skipRemoteR2 = Boolean(process.env.STORE_DATA_DIR && process.env.STORE_DATA_DIR.trim() && !encKey);
 
+  if (isSqliteEnabled()) {
+    const dbRaw = getKvDoc<unknown>(r2Key);
+    if (dbRaw !== null) {
+      const unwrapped = unwrapPrivatePayload<T>(dbRaw, encKey);
+      if (unwrapped !== null) {
+        memoryCache.set(cacheKey, { value: unwrapped, fetchedAt: Date.now() });
+        return unwrapped;
+      }
+    }
+
+    const localRaw = readLocalJson<unknown>(localFileName);
+    if (localRaw !== null) {
+      const unwrapped = unwrapPrivatePayload<T>(localRaw, encKey);
+      if (unwrapped !== null) {
+        setKvDoc(r2Key, localRaw);
+        memoryCache.set(cacheKey, { value: unwrapped, fetchedAt: Date.now() });
+        return unwrapped;
+      }
+    }
+
+    if (!skipRemoteR2) {
+      // One-time bootstrap migration from R2 worker into SQLite
+      const rawR2 = await fetchR2Json<unknown>(r2Key);
+      if (rawR2 && typeof rawR2 === 'object') {
+        const unwrapped = unwrapPrivatePayload<T>(rawR2, encKey);
+        if (unwrapped !== null) {
+          setKvDoc(r2Key, rawR2);
+          memoryCache.set(cacheKey, { value: unwrapped, fetchedAt: Date.now() });
+          return unwrapped;
+        }
+      }
+    }
+
+    return cached ? (cached.value as T) : null;
+  }
+
   if (!skipRemoteR2) {
     const rawR2 = await fetchR2Json<unknown>(r2Key);
     if (rawR2 && typeof rawR2 === 'object') {
-      const envObj = rawR2 as Partial<EncryptedEnvelope>;
-      if (envObj.enc === 'aes-256-gcm') {
-        if (encKey) {
-          const decrypted = decryptFromR2<T>(rawR2, encKey);
-          if (decrypted !== null) {
-            memoryCache.set(cacheKey, { value: decrypted, fetchedAt: Date.now() });
-            writeLocalJson(localFileName, rawR2);
-            return decrypted;
-          }
-        }
-      } else {
-        memoryCache.set(cacheKey, { value: rawR2, fetchedAt: Date.now() });
+      const unwrapped = unwrapPrivatePayload<T>(rawR2, encKey);
+      if (unwrapped !== null) {
+        memoryCache.set(cacheKey, { value: unwrapped, fetchedAt: Date.now() });
         writeLocalJson(localFileName, rawR2);
-        return rawR2 as T;
+        return unwrapped;
       }
     }
   }
 
   const localRaw = readLocalJson<unknown>(localFileName);
   if (localRaw !== null) {
-    const envCheck = localRaw as Partial<EncryptedEnvelope>;
-    if (envCheck.enc === 'aes-256-gcm') {
-      if (encKey) {
-        const decryptedLocal = decryptFromR2<T>(localRaw, encKey);
-        if (decryptedLocal !== null) {
-          memoryCache.set(cacheKey, { value: decryptedLocal, fetchedAt: Date.now() });
-          return decryptedLocal;
-        }
-      }
-    } else {
-      memoryCache.set(cacheKey, { value: localRaw, fetchedAt: Date.now() });
-      return localRaw as T;
+    const unwrapped = unwrapPrivatePayload<T>(localRaw, encKey);
+    if (unwrapped !== null) {
+      memoryCache.set(cacheKey, { value: unwrapped, fetchedAt: Date.now() });
+      return unwrapped;
     }
   }
 
@@ -279,6 +354,11 @@ export async function writePrivateDoc<T>(
 
   const encKey = getOptionalEncryptionKey();
   const payload = encKey ? encryptForR2(value, encKey) : value;
+
+  if (isSqliteEnabled()) {
+    return setKvDoc(r2Key, payload);
+  }
+
   writeLocalJson(localFileName, payload);
 
   const skipRemoteR2 = Boolean(process.env.STORE_DATA_DIR && process.env.STORE_DATA_DIR.trim() && !encKey);
