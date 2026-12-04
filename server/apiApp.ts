@@ -22,10 +22,14 @@ import {
   abortR2MultipartUpload,
   buildR2PublicObjectUrl,
   completeR2MultipartUpload,
+  createPresignedR2DownloadUrl,
+  createPresignedR2PartUrl,
   createPresignedR2PutUrl,
+  extractR2KeyFromUrl,
   initiateR2MultipartUpload,
   listR2UploadedParts,
   normalizeR2PublicUrl,
+  sanitizeDownloadFilename,
   testR2S3Connection,
   validateR2Config,
 } from './r2S3.js';
@@ -56,7 +60,82 @@ const R2_KEYS = {
   sessions: 'vjemma_db_sessions_v1.json',
   sessionKey: 'vjemma_db_session_key_v1.json',
   integrations: 'vjemma_db_integrations_v1.json',
+  version: 'vjemma_db_version_v1.json',
 } as const;
+
+const JWT_7_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024 * 1024; // 10 GB
+const ALLOWED_UPLOAD_EXTENSIONS = new Set([
+  '.mp4',
+  '.mkv',
+  '.avi',
+  '.mov',
+  '.webm',
+  '.mp3',
+  '.jpg',
+  '.jpeg',
+  '.png',
+  '.webp',
+]);
+
+interface AppVersionDoc {
+  version: number;
+  updatedAt: number;
+}
+
+let cachedAppVersion: AppVersionDoc = { version: 1, updatedAt: Date.now() };
+let appVersionLoaded = false;
+const sseClients = new Set<ExpressResponse>();
+
+async function getAppVersion(bypassCache = false): Promise<AppVersionDoc> {
+  if (appVersionLoaded && !bypassCache) {
+    return cachedAppVersion;
+  }
+  try {
+    const stored = await readPublicDoc<AppVersionDoc>(
+      R2_KEYS.version,
+      'version_v1.json',
+      bypassCache
+    );
+    if (stored && Number.isFinite(Number(stored.version)) && Number(stored.version) >= 1) {
+      cachedAppVersion = {
+        version: Math.max(cachedAppVersion.version, Math.floor(Number(stored.version))),
+        updatedAt: Number(stored.updatedAt) || cachedAppVersion.updatedAt || Date.now(),
+      };
+    }
+    appVersionLoaded = true;
+  } catch {
+    appVersionLoaded = true;
+  }
+  return cachedAppVersion;
+}
+
+async function bumpAppVersion(): Promise<AppVersionDoc> {
+  const current = await getAppVersion(true).catch(() => cachedAppVersion);
+  const nextDoc: AppVersionDoc = {
+    version: Math.max(current.version, cachedAppVersion.version) + 1,
+    updatedAt: Date.now(),
+  };
+  cachedAppVersion = nextDoc;
+  appVersionLoaded = true;
+
+  writePublicDoc<AppVersionDoc>(R2_KEYS.version, 'version_v1.json', nextDoc).catch(() => {});
+
+  const payload = `data: ${JSON.stringify({
+    type: 'DATA_UPDATED',
+    version: nextDoc.version,
+    updatedAt: nextDoc.updatedAt,
+  })}\n\n`;
+
+  for (const client of Array.from(sseClients)) {
+    try {
+      client.write(payload);
+    } catch {
+      sseClients.delete(client);
+    }
+  }
+  return nextDoc;
+}
 
 const ALLOWED_ORIGINS = new Set([
   'https://vjemma.site',
@@ -297,12 +376,15 @@ async function saveSessionDigest(rec: SessionRecord): Promise<void> {
   }
 }
 
-async function issueAdminToken(email: string): Promise<string> {
-  const exp = Date.now() + 12 * 60 * 60 * 1000;
+async function issueAdminToken(email: string, rememberMe = true): Promise<string> {
+  const ttlMs = rememberMe ? JWT_7_DAYS_MS : 24 * 60 * 60 * 1000;
+  const exp = Date.now() + ttlMs;
   const secret = await getSharedSessionSecretBytes();
   const payloadObj = {
     sub: email,
+    email,
     role: 'admin',
+    isAdmin: true,
     jti: crypto.randomBytes(8).toString('hex'),
     exp,
   };
@@ -323,13 +405,14 @@ async function issueCustomerToken(input: {
   email: string;
   phone: string;
 }): Promise<string> {
-  const exp = Date.now() + 30 * 24 * 60 * 60 * 1000;
+  const exp = Date.now() + JWT_7_DAYS_MS;
   const secret = await getSharedSessionSecretBytes();
   const payloadObj = {
     sub: input.id,
     email: input.email,
     phone: input.phone,
     role: 'customer',
+    isAdmin: false,
     jti: crypto.randomBytes(8).toString('hex'),
     exp,
   };
@@ -345,7 +428,16 @@ async function issueCustomerToken(input: {
   return token;
 }
 
-async function verifyAdminToken(req: ExpressRequest): Promise<{ ok: boolean; email?: string }> {
+interface VerifiedUserToken {
+  ok: boolean;
+  role?: 'admin' | 'customer';
+  isAdmin?: boolean;
+  sub?: string;
+  email?: string;
+  phone?: string;
+}
+
+async function verifyAnyUserToken(req: ExpressRequest): Promise<VerifiedUserToken> {
   const auth = String(req.headers.authorization || '').trim();
   if (!auth.startsWith('Bearer ')) return { ok: false };
   const token = auth.slice(7).trim();
@@ -364,11 +456,32 @@ async function verifyAdminToken(req: ExpressRequest): Promise<{ ok: boolean; ema
         if (sigBytes.length === expectedSig.length && crypto.timingSafeEqual(sigBytes, expectedSig)) {
           const parsed = JSON.parse(payloadBytes.toString('utf8')) as {
             sub?: string;
+            email?: string;
+            phone?: string;
             role?: string;
             exp?: number;
           };
-          if (parsed.role === 'admin' && parsed.exp && Date.now() <= parsed.exp) {
-            return { ok: true, email: parsed.sub || LOCKED_ADMIN_EMAIL };
+          if (parsed.exp && Date.now() <= parsed.exp) {
+            if (parsed.role === 'admin') {
+              return {
+                ok: true,
+                role: 'admin',
+                isAdmin: true,
+                sub: parsed.sub || LOCKED_ADMIN_EMAIL,
+                email: parsed.email || parsed.sub || LOCKED_ADMIN_EMAIL,
+                phone: parsed.phone || DEFAULT_ADMIN_PHONE,
+              };
+            }
+            if (parsed.role === 'customer') {
+              return {
+                ok: true,
+                role: 'customer',
+                isAdmin: false,
+                sub: parsed.sub || '',
+                email: parsed.email || '',
+                phone: parsed.phone || '',
+              };
+            }
           }
           return { ok: false };
         }
@@ -387,13 +500,27 @@ async function verifyAdminToken(req: ExpressRequest): Promise<{ ok: boolean; ema
     );
     const now = Date.now();
     const match = (sessionsDoc?.sessions || []).find(
-      (s) => s.role === 'admin' && s.exp > now && timingSafeEqualStrings(s.tokenHash, tokenHash)
+      (s) => s.exp > now && timingSafeEqualStrings(s.tokenHash, tokenHash)
     );
     if (match) {
-      return { ok: true, email: match.sub || LOCKED_ADMIN_EMAIL };
+      return {
+        ok: true,
+        role: match.role,
+        isAdmin: match.role === 'admin',
+        sub: match.sub,
+        email: match.role === 'admin' ? match.sub || LOCKED_ADMIN_EMAIL : undefined,
+      };
     }
   } catch {
     return { ok: false };
+  }
+  return { ok: false };
+}
+
+async function verifyAdminToken(req: ExpressRequest): Promise<{ ok: boolean; email?: string }> {
+  const verified = await verifyAnyUserToken(req);
+  if (verified.ok && verified.role === 'admin') {
+    return { ok: true, email: verified.email || LOCKED_ADMIN_EMAIL };
   }
   return { ok: false };
 }
@@ -683,11 +810,15 @@ async function readIntegrationsConfig(bypassCache = false): Promise<Integrations
 
   return {
     r2: {
-      accountId: String(r2.accountId || '').trim(),
-      accessKeyId: String(r2.accessKeyId || '').trim(),
-      secretAccessKey: String(r2.secretAccessKey || '').trim(),
-      bucketName: String(r2.bucketName || resolveR2BucketName()).trim() || resolveR2BucketName(),
-      publicUrl: normalizeR2PublicUrl(String(r2.publicUrl || '')),
+      accountId: String(r2.accountId || process.env.R2_ACCOUNT_ID || '').trim(),
+      accessKeyId: String(r2.accessKeyId || process.env.R2_ACCESS_KEY_ID || '').trim(),
+      secretAccessKey: String(
+        r2.secretAccessKey || process.env.R2_SECRET_ACCESS_KEY || ''
+      ).trim(),
+      bucketName:
+        String(r2.bucketName || process.env.R2_BUCKET_NAME || resolveR2BucketName()).trim() ||
+        resolveR2BucketName(),
+      publicUrl: normalizeR2PublicUrl(String(r2.publicUrl || process.env.R2_PUBLIC_URL || '')),
     },
     pesapal: {
       consumerKey: String(pp.consumerKey || '').trim(),
@@ -739,7 +870,7 @@ function getRequestOrigin(req: ExpressRequest): string {
 }
 
 function sanitizeR2ObjectKey(folder: string, fileName: string): string {
-  const cleanFolder = (folder || 'media').replace(/[^a-zA-Z0-9_-]/g, '') || 'media';
+  const cleanFolder = (folder || 'movies').replace(/[^a-zA-Z0-9_-]/g, '') || 'movies';
   const baseName = (fileName || 'video.mp4')
     .split(/[\\/]/)
     .pop()!
@@ -748,7 +879,25 @@ function sanitizeR2ObjectKey(folder: string, fileName: string): string {
     .replace(/_+/g, '_')
     .slice(0, 120);
   const rand = crypto.randomBytes(3).toString('hex');
-  return `${cleanFolder}/${Date.now()}_${rand}_${baseName || 'upload.bin'}`;
+  return `${cleanFolder}/${Date.now()}-${rand}-${baseName || 'upload.bin'}`;
+}
+
+function validateUploadRequestParams(fileName: string, fileSize?: unknown): string | null {
+  const extMatch = String(fileName || '')
+    .trim()
+    .toLowerCase()
+    .match(/\.[a-z0-9]+$/);
+  const ext = extMatch ? extMatch[0] : '';
+  if (!ext || !ALLOWED_UPLOAD_EXTENSIONS.has(ext)) {
+    return `Unsupported file extension "${ext || 'unknown'}". Allowed: .mp4, .mkv, .avi, .mov, .webm, .mp3, .jpg, .png, .webp.`;
+  }
+  if (fileSize !== undefined && fileSize !== null && fileSize !== '') {
+    const sizeNum = Number(fileSize);
+    if (!Number.isFinite(sizeNum) || sizeNum < 0 || sizeNum > MAX_UPLOAD_BYTES) {
+      return 'File size exceeds the maximum 10GB limit.';
+    }
+  }
+  return null;
 }
 
 async function loadUsersList(bypassCache = false): Promise<StoredUser[]> {
@@ -949,14 +1098,184 @@ export function createApiRouter(): express.Router {
     sendJson(req, res, { ok: true, service: 'vjemma-api' });
   });
 
-  router.get('/health', (_req: ExpressRequest, res: ExpressResponse) => {
+  router.get('/health', async (_req: ExpressRequest, res: ExpressResponse) => {
+    const ver = await getAppVersion(false);
     sendJson(_req, res, {
       ok: true,
       platform: process.env.VERCEL ? 'vercel' : 'node',
       appUrl: (process.env.APP_URL || HARDCODED_APP_URL).trim(),
       r2WorkerUrl: resolveR2WorkerUrl(),
       r2Bucket: resolveR2BucketName(),
+      version: ver.version,
+      updatedAt: ver.updatedAt,
     });
+  });
+
+  router.get('/version', async (req: ExpressRequest, res: ExpressResponse) => {
+    const ver = await getAppVersion(true);
+    sendJson(req, res, {
+      ok: true,
+      version: ver.version,
+      updatedAt: ver.updatedAt,
+    });
+  });
+
+  router.get('/live', async (req: ExpressRequest, res: ExpressResponse) => {
+    const cors = getCorsHeaders(req);
+    for (const [k, v] of Object.entries(cors)) {
+      res.setHeader(k, v);
+    }
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-store, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    if (typeof (res as unknown as { flushHeaders?: () => void }).flushHeaders === 'function') {
+      (res as unknown as { flushHeaders: () => void }).flushHeaders();
+    }
+
+    const ver = await getAppVersion(true);
+    sseClients.add(res);
+    res.write(
+      `data: ${JSON.stringify({
+        type: 'CONNECTED',
+        version: ver.version,
+        updatedAt: ver.updatedAt,
+      })}\n\n`
+    );
+
+    const heartbeat = setInterval(() => {
+      try {
+        res.write(': keepalive\n\n');
+      } catch {
+        clearInterval(heartbeat);
+        sseClients.delete(res);
+      }
+    }, 25000);
+
+    req.on('close', () => {
+      clearInterval(heartbeat);
+      sseClients.delete(res);
+    });
+  });
+
+  router.post('/admin/broadcast-update', async (req: ExpressRequest, res: ExpressResponse) => {
+    const auth = await verifyAdminToken(req);
+    if (!auth.ok) {
+      sendJson(req, res, { ok: false, error: 'Admin authentication required.' }, 401);
+      return;
+    }
+    const ver = await bumpAppVersion();
+    sendJson(req, res, { ok: true, version: ver.version, updatedAt: ver.updatedAt });
+  });
+
+  router.get('/me', async (req: ExpressRequest, res: ExpressResponse) => {
+    try {
+      const verified = await verifyAnyUserToken(req);
+      if (!verified.ok) {
+        sendJson(req, res, { ok: false, error: 'Session expired or unauthorized.' }, 401);
+        return;
+      }
+
+      if (verified.role === 'admin') {
+        const users = await loadUsersList(false).catch(() => [] as StoredUser[]);
+        const adminRow = users.find((u) => u.role === 'admin') || null;
+        const email = verified.email || adminRow?.email || LOCKED_ADMIN_EMAIL;
+        const phone = verified.phone || adminRow?.phone || DEFAULT_ADMIN_PHONE;
+        sendJson(req, res, {
+          ok: true,
+          user: {
+            id: adminRow?.id || 'admin_primary',
+            name: adminRow?.name || 'Admin',
+            email,
+            phone,
+            role: 'admin',
+            isAdmin: true,
+            subscribed: true,
+            plan: 'Admin',
+            status: 'approved',
+            expiry: 0,
+            subscription: {
+              active: true,
+              plan: 'Admin',
+              status: 'approved',
+              expiry: 0,
+            },
+          },
+        });
+        return;
+      }
+
+      const [users, allPayments] = await Promise.all([
+        loadUsersList(false).catch(() => [] as StoredUser[]),
+        loadPaymentsList(true).catch(() => [] as PaymentRow[]),
+      ]);
+
+      const cleanEmail = String(verified.email || '').trim().toLowerCase();
+      const phoneKey = normalizePhoneKey(String(verified.phone || ''));
+      const matchedUser =
+        users.find(
+          (u) =>
+            u.role === 'customer' &&
+            ((verified.sub && u.id === verified.sub) ||
+              (cleanEmail && u.email.toLowerCase() === cleanEmail))
+        ) || null;
+
+      if (matchedUser?.status === 'blocked') {
+        sendJson(req, res, { ok: false, error: 'Your account has been blocked by Admin.' }, 403);
+        return;
+      }
+
+      const resolvedEmail = matchedUser?.email || verified.email || '';
+      const resolvedPhone = matchedUser?.phone || verified.phone || '';
+      const resolvedPhoneKey = normalizePhoneKey(resolvedPhone) || phoneKey;
+
+      const prRows = allPayments.filter(
+        (r) =>
+          (resolvedEmail && r.email && r.email.toLowerCase() === resolvedEmail.toLowerCase()) ||
+          (r.client_phone &&
+            ((resolvedPhone && r.client_phone === resolvedPhone) ||
+              (resolvedPhoneKey && normalizePhoneKey(r.client_phone) === resolvedPhoneKey)))
+      );
+
+      if (prRows.some((r) => r.status === 'blocked')) {
+        sendJson(req, res, { ok: false, error: 'Your account has been blocked by Admin.' }, 403);
+        return;
+      }
+
+      const now = Date.now();
+      const activePr = prRows.find((r) => r.status === 'approved' && r.expiry > now);
+      const pendingPr = prRows.find((r) => r.status === 'pending');
+      const status = activePr ? 'approved' : pendingPr ? 'pending' : 'approved';
+
+      sendJson(req, res, {
+        ok: true,
+        user: {
+          id: matchedUser?.id || verified.sub || `cust_${resolvedEmail || resolvedPhone}`,
+          name: matchedUser?.name || (resolvedEmail ? resolvedEmail.split('@')[0] : 'Customer'),
+          email: resolvedEmail,
+          phone: resolvedPhone,
+          role: 'customer',
+          isAdmin: false,
+          subscribed: Boolean(activePr),
+          plan: activePr ? activePr.plan : null,
+          status,
+          expiry: activePr ? activePr.expiry : 0,
+          subscription: {
+            active: Boolean(activePr),
+            plan: activePr ? activePr.plan : null,
+            status,
+            expiry: activePr ? activePr.expiry : 0,
+          },
+        },
+      });
+    } catch (err) {
+      sendJson(
+        req,
+        res,
+        { ok: false, error: err instanceof Error ? err.message : 'Failed to verify session.' },
+        401
+      );
+    }
   });
 
   router.get('/admin/status', async (req: ExpressRequest, res: ExpressResponse) => {
@@ -999,7 +1318,9 @@ export function createApiRouter(): express.Router {
         email?: string;
         phone?: string;
         password?: string;
+        rememberMe?: boolean;
       };
+      const rememberMe = body.rememberMe !== false;
       const rawIdentifier = String(body.identifier || body.email || body.phone || '').trim();
       const identifierLower = rawIdentifier.toLowerCase();
       const providedEmail = String(body.email || '').trim().toLowerCase();
@@ -1130,12 +1451,30 @@ export function createApiRouter(): express.Router {
         ]);
       }
 
-      const token = await issueAdminToken(effectiveEmail);
+      const token = await issueAdminToken(effectiveEmail, rememberMe);
       sendJson(req, res, {
         ok: true,
         token,
         email: effectiveEmail,
         phone: effectivePhone,
+        user: {
+          id: adminRow?.id || 'admin_primary',
+          name: adminRow?.name || 'Admin',
+          email: effectiveEmail,
+          phone: effectivePhone,
+          role: 'admin',
+          isAdmin: true,
+          subscribed: true,
+          plan: 'Admin',
+          status: 'approved',
+          expiry: 0,
+          subscription: {
+            active: true,
+            plan: 'Admin',
+            status: 'approved',
+            expiry: 0,
+          },
+        },
       });
     } catch (err) {
       sendJson(
@@ -1342,10 +1681,17 @@ export function createApiRouter(): express.Router {
           email: activeUser.email,
           phone: activeUser.phone,
           role: 'customer',
+          isAdmin: false,
           subscribed: Boolean(activePr),
           plan: activePr ? activePr.plan : null,
           status: activePr ? 'approved' : pendingPr ? 'pending' : 'approved',
           expiry: activePr ? activePr.expiry : 0,
+          subscription: {
+            active: Boolean(activePr),
+            plan: activePr ? activePr.plan : null,
+            status: activePr ? 'approved' : pendingPr ? 'pending' : 'approved',
+            expiry: activePr ? activePr.expiry : 0,
+          },
         },
       });
     } catch (err) {
@@ -1460,7 +1806,8 @@ export function createApiRouter(): express.Router {
         (a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0)
       );
       await saveMoviesList(nextMovies, Array.from(deletedSet));
-      sendJson(req, res, { ok: true, movies: nextMovies });
+      const ver = await bumpAppVersion();
+      sendJson(req, res, { ok: true, movies: nextMovies, version: ver.version, updatedAt: ver.updatedAt });
     } catch (err) {
       sendJson(
         req,
@@ -1487,7 +1834,8 @@ export function createApiRouter(): express.Router {
       const nextMovies = movies.filter((m) => String(m.id) !== delId);
       const nextDeleted = Array.from(new Set([...deletedIds, delId]));
       await saveMoviesList(nextMovies, nextDeleted);
-      sendJson(req, res, { ok: true });
+      const ver = await bumpAppVersion();
+      sendJson(req, res, { ok: true, version: ver.version, updatedAt: ver.updatedAt });
     } catch (err) {
       sendJson(
         req,
@@ -1712,6 +2060,7 @@ export function createApiRouter(): express.Router {
         days,
       };
       await savePaymentsList(rows);
+      await bumpAppVersion();
       renderPaymentActionHtml(res, {
         title: 'Payment Approved',
         heading: 'PAYMENT APPROVED',
@@ -1733,6 +2082,7 @@ export function createApiRouter(): express.Router {
       expiry: 0,
     };
     await savePaymentsList(rows);
+    await bumpAppVersion();
     renderPaymentActionHtml(res, {
       title: 'Payment Rejected',
       heading: 'PAYMENT REJECTED',
@@ -1798,6 +2148,7 @@ export function createApiRouter(): express.Router {
 
       rows[idx] = updated;
       await savePaymentsList(rows);
+      await bumpAppVersion();
       sendJson(req, res, { ok: true, row: stripPublicPaymentFields(updated) });
     } catch (err) {
       sendJson(
@@ -1830,6 +2181,7 @@ export function createApiRouter(): express.Router {
       const rows = await loadPaymentsList(true);
       const nextRows = rows.filter((r) => String(r.id) !== rawId);
       await savePaymentsList(nextRows);
+      await bumpAppVersion();
       sendJson(req, res, { ok: true });
     } catch (err) {
       sendJson(
@@ -1873,13 +2225,15 @@ export function createApiRouter(): express.Router {
       const offset = Number.isFinite(offsetParam) && offsetParam >= 0 ? Math.floor(offsetParam) : 0;
       const includeMeta = req.query.includeMeta !== '0' && offset === 0;
 
-      const catalog = await loadCatalogAll(true);
+      const [catalog, ver] = await Promise.all([loadCatalogAll(true), getAppVersion(true)]);
       const sliced = catalog.movies.slice(offset, offset + limit);
       const resolvedSettings = catalog.settings || { ...SEED_SETTINGS };
       const { categories, genres } = buildCategoriesAndGenresFromSettings(resolvedSettings);
 
       sendJson(req, res, {
         ok: true,
+        version: ver.version,
+        updatedAt: ver.updatedAt,
         movies: sliced,
         pagination: {
           limit,
@@ -1907,6 +2261,8 @@ export function createApiRouter(): express.Router {
       const { categories, genres } = buildCategoriesAndGenresFromSettings({ ...SEED_SETTINGS });
       sendJson(req, res, {
         ok: true,
+        version: cachedAppVersion.version,
+        updatedAt: cachedAppVersion.updatedAt,
         movies: fallback,
         pagination: {
           limit: 20,
@@ -2064,12 +2420,134 @@ export function createApiRouter(): express.Router {
         });
       }
 
-      sendJson(req, res, { ok: true });
+      const didMutate =
+        hasAdminMutations || Boolean(body.likesPatch || body.commentsPatch);
+      const ver = didMutate ? await bumpAppVersion() : await getAppVersion(false);
+      sendJson(req, res, { ok: true, version: ver.version, updatedAt: ver.updatedAt });
     } catch (err) {
       sendJson(
         req,
         res,
         { ok: false, error: err instanceof Error ? err.message : 'Failed to save catalog changes.' },
+        400
+      );
+    }
+  });
+
+  // =========================================================================
+  // PRESIGNED 10-MINUTE ATTACHMENT DOWNLOAD URL (NO PLAYER, NO BUFFERING)
+  // =========================================================================
+  router.get('/download-url', async (req: ExpressRequest, res: ExpressResponse) => {
+    try {
+      const auth = await verifyAnyUserToken(req);
+      if (!auth.ok) {
+        sendJson(req, res, { ok: false, error: 'Please sign in to download movies.' }, 401);
+        return;
+      }
+
+      if (!auth.isAdmin) {
+        const [users, allPayments] = await Promise.all([
+          loadUsersList(false).catch(() => [] as StoredUser[]),
+          loadPaymentsList(true).catch(() => [] as PaymentRow[]),
+        ]);
+        const cleanEmail = String(auth.email || '').trim().toLowerCase();
+        const phoneKey = normalizePhoneKey(String(auth.phone || ''));
+        const matchedUser =
+          users.find(
+            (u) =>
+              u.role === 'customer' &&
+              ((auth.sub && u.id === auth.sub) ||
+                (cleanEmail && u.email.toLowerCase() === cleanEmail))
+          ) || null;
+
+        if (matchedUser?.status === 'blocked') {
+          sendJson(req, res, { ok: false, error: 'Your account has been blocked by Admin.' }, 403);
+          return;
+        }
+
+        const prRows = allPayments.filter(
+          (r) =>
+            (cleanEmail && r.email && r.email.toLowerCase() === cleanEmail) ||
+            (r.client_phone &&
+              ((auth.phone && r.client_phone === auth.phone) ||
+                (phoneKey && normalizePhoneKey(r.client_phone) === phoneKey)))
+        );
+        if (prRows.some((r) => r.status === 'blocked')) {
+          sendJson(req, res, { ok: false, error: 'Your account has been blocked by Admin.' }, 403);
+          return;
+        }
+        const now = Date.now();
+        const activePr = prRows.find((r) => r.status === 'approved' && r.expiry > now);
+        if (!activePr) {
+          sendJson(
+            req,
+            res,
+            { ok: false, error: 'Pay to Download: Please subscribe to download.' },
+            403
+          );
+          return;
+        }
+      }
+
+      const rawKey = String(req.query.key || '').trim();
+      const rawUrl = String(req.query.url || '').trim();
+      const rawFilename = String(req.query.filename || '').trim();
+
+      const cfg = await readIntegrationsConfig(true);
+      const r2Err = validateR2Config(cfg.r2);
+      const extractedKey = extractR2KeyFromUrl(rawKey || rawUrl, cfg.r2.publicUrl);
+
+      if (!extractedKey || extractedKey.includes('..')) {
+        if (rawUrl && /^https?:\/\//i.test(rawUrl)) {
+          const safeName = sanitizeDownloadFilename(rawFilename || 'vj-emma-video.mp4');
+          const fallbackUrl = `/api/download?url=${encodeURIComponent(rawUrl)}&filename=${encodeURIComponent(safeName)}`;
+          sendJson(req, res, {
+            ok: true,
+            downloadUrl: fallbackUrl,
+            key: '',
+            expiresIn: 600,
+            direct: false,
+          });
+          return;
+        }
+        sendJson(req, res, { ok: false, error: 'Missing valid file key or URL.' }, 400);
+        return;
+      }
+
+      if (!r2Err) {
+        const downloadUrl = await createPresignedR2DownloadUrl(cfg.r2, {
+          key: extractedKey,
+          fileName: rawFilename || extractedKey.split('/').pop(),
+          expiresSeconds: 600,
+        });
+        sendJson(req, res, {
+          ok: true,
+          downloadUrl,
+          key: extractedKey,
+          expiresIn: 600,
+          direct: true,
+        });
+        return;
+      }
+
+      const targetUrl =
+        rawUrl && /^https?:\/\//i.test(rawUrl)
+          ? rawUrl
+          : `${resolveR2WorkerUrl().replace(/\/+$/, '')}/file/${encodeURIComponent(extractedKey)}`;
+      const safeName = sanitizeDownloadFilename(rawFilename || extractedKey.split('/').pop());
+      const fallbackUrl = `/api/download?url=${encodeURIComponent(targetUrl)}&filename=${encodeURIComponent(safeName)}`;
+      sendJson(req, res, {
+        ok: true,
+        downloadUrl: fallbackUrl,
+        key: extractedKey,
+        expiresIn: 600,
+        direct: false,
+      });
+    } catch (err) {
+      sendJson(
+        req,
+        res,
+        { ok: false, error: err instanceof Error ? err.message : 'Could not prepare download link.' },
         400
       );
     }
@@ -2492,9 +2970,208 @@ export function createApiRouter(): express.Router {
   });
 
   // =========================================================================
-  // DIRECT BROWSER -> R2 PRESIGNED & 5MB MULTIPART CHUNKED UPLOAD ROUTES
+  // DIRECT BROWSER -> R2 PRESIGNED & 10MB MULTIPART CHUNKED UPLOAD ROUTES
   // =========================================================================
-  const MULTIPART_CHUNK_SIZE = 5 * 1024 * 1024; // 5 MiB exact minimum required by S3/R2
+  const MULTIPART_CHUNK_SIZE = 10 * 1024 * 1024; // 10 MiB per chunk (5GB = 500 parts)
+
+  router.post('/upload/single-url', async (req: ExpressRequest, res: ExpressResponse) => {
+    const auth = await verifyAdminToken(req);
+    if (!auth.ok) {
+      sendJson(req, res, { ok: false, error: 'Admin authentication required.' }, 401);
+      return;
+    }
+    const cfg = await readIntegrationsConfig(true);
+    const err = validateR2Config(cfg.r2);
+    if (err) {
+      sendJson(req, res, { ok: false, error: err }, 400);
+      return;
+    }
+    try {
+      const body = (req.body || {}) as {
+        folder?: string;
+        fileName?: string;
+        contentType?: string;
+        fileSize?: number;
+      };
+      const valErr = validateUploadRequestParams(String(body.fileName || ''), body.fileSize);
+      if (valErr) {
+        sendJson(req, res, { ok: false, error: valErr }, 400);
+        return;
+      }
+      const objectKey = sanitizeR2ObjectKey(
+        String(body.folder || 'movies'),
+        String(body.fileName || 'video.mp4')
+      );
+      const uploadUrl = await createPresignedR2PutUrl(cfg.r2, {
+        objectKey,
+        contentType: String(body.contentType || 'application/octet-stream'),
+        expiresSeconds: 1800,
+      });
+      const publicUrl = buildR2PublicObjectUrl(cfg.r2.publicUrl, objectKey);
+      sendJson(req, res, { ok: true, key: objectKey, uploadUrl, publicUrl });
+    } catch (e) {
+      sendJson(
+        req,
+        res,
+        { ok: false, error: e instanceof Error ? e.message : 'Could not presign upload.' },
+        400
+      );
+    }
+  });
+
+  router.post('/upload/start', async (req: ExpressRequest, res: ExpressResponse) => {
+    const auth = await verifyAdminToken(req);
+    if (!auth.ok) {
+      sendJson(req, res, { ok: false, error: 'Admin authentication required.' }, 401);
+      return;
+    }
+    const cfg = await readIntegrationsConfig(true);
+    const err = validateR2Config(cfg.r2);
+    if (err) {
+      sendJson(req, res, { ok: false, error: err }, 400);
+      return;
+    }
+    try {
+      const body = (req.body || {}) as {
+        folder?: string;
+        fileName?: string;
+        contentType?: string;
+        fileSize?: number;
+      };
+      const valErr = validateUploadRequestParams(String(body.fileName || ''), body.fileSize);
+      if (valErr) {
+        sendJson(req, res, { ok: false, error: valErr }, 400);
+        return;
+      }
+      const objectKey = sanitizeR2ObjectKey(
+        String(body.folder || 'movies'),
+        String(body.fileName || 'video.mp4')
+      );
+      const started = await initiateR2MultipartUpload(
+        cfg.r2,
+        objectKey,
+        String(body.contentType || 'application/octet-stream')
+      );
+      sendJson(req, res, {
+        ok: true,
+        uploadId: started.uploadId,
+        key: started.key,
+        publicUrl: started.publicUrl,
+        chunkSize: MULTIPART_CHUNK_SIZE,
+      });
+    } catch (e) {
+      sendJson(
+        req,
+        res,
+        { ok: false, error: e instanceof Error ? e.message : 'Could not start R2 upload.' },
+        400
+      );
+    }
+  });
+
+  router.post('/upload/part-url', async (req: ExpressRequest, res: ExpressResponse) => {
+    const auth = await verifyAdminToken(req);
+    if (!auth.ok) {
+      sendJson(req, res, { ok: false, error: 'Admin authentication required.' }, 401);
+      return;
+    }
+    const cfg = await readIntegrationsConfig(true);
+    const err = validateR2Config(cfg.r2);
+    if (err) {
+      sendJson(req, res, { ok: false, error: err }, 400);
+      return;
+    }
+    try {
+      const body = (req.body || {}) as {
+        key?: string;
+        uploadId?: string;
+        partNumber?: number;
+      };
+      const key = String(body.key || '').trim().replace(/^\/+/, '');
+      const uploadId = String(body.uploadId || '').trim();
+      const partNumber = Number(body.partNumber || 0);
+      if (!key || !uploadId || !Number.isInteger(partNumber) || partNumber < 1 || partNumber > 10000) {
+        sendJson(
+          req,
+          res,
+          { ok: false, error: 'Valid key, uploadId, and partNumber (1-10000) are required.' },
+          400
+        );
+        return;
+      }
+      const url = await createPresignedR2PartUrl(cfg.r2, {
+        key,
+        uploadId,
+        partNumber,
+        expiresSeconds: 3600,
+      });
+      sendJson(req, res, { ok: true, url, partNumber });
+    } catch (e) {
+      sendJson(
+        req,
+        res,
+        { ok: false, error: e instanceof Error ? e.message : 'Could not presign upload part.' },
+        400
+      );
+    }
+  });
+
+  router.post('/upload/complete', async (req: ExpressRequest, res: ExpressResponse) => {
+    const auth = await verifyAdminToken(req);
+    if (!auth.ok) {
+      sendJson(req, res, { ok: false, error: 'Admin authentication required.' }, 401);
+      return;
+    }
+    const cfg = await readIntegrationsConfig(true);
+    const err = validateR2Config(cfg.r2);
+    if (err) {
+      sendJson(req, res, { ok: false, error: err }, 400);
+      return;
+    }
+    try {
+      const body = (req.body || {}) as {
+        key?: string;
+        uploadId?: string;
+        parts?: { partNumber?: number; PartNumber?: number; etag?: string; ETag?: string }[];
+      };
+      const key = String(body.key || '').trim().replace(/^\/+/, '');
+      const uploadId = String(body.uploadId || '').trim();
+      const parts = Array.isArray(body.parts) ? body.parts : [];
+      if (!key || !uploadId || parts.length === 0) {
+        sendJson(req, res, { ok: false, error: 'key, uploadId, and parts are required.' }, 400);
+        return;
+      }
+      const done = await completeR2MultipartUpload(cfg.r2, key, uploadId, parts);
+      sendJson(req, res, { ok: true, key, publicUrl: done.publicUrl });
+    } catch (e) {
+      sendJson(
+        req,
+        res,
+        { ok: false, error: e instanceof Error ? e.message : 'Could not complete R2 upload.' },
+        400
+      );
+    }
+  });
+
+  router.post('/upload/abort', async (req: ExpressRequest, res: ExpressResponse) => {
+    const auth = await verifyAdminToken(req);
+    if (!auth.ok) {
+      sendJson(req, res, { ok: false, error: 'Admin authentication required.' }, 401);
+      return;
+    }
+    const cfg = await readIntegrationsConfig(true);
+    if (validateR2Config(cfg.r2)) {
+      sendJson(req, res, { ok: true });
+      return;
+    }
+    const body = (req.body || {}) as { key?: string; uploadId?: string };
+    const key = String(body.key || '').trim().replace(/^\/+/, '');
+    const uploadId = String(body.uploadId || '').trim();
+    if (key && uploadId) {
+      await abortR2MultipartUpload(cfg.r2, key, uploadId);
+    }
+    sendJson(req, res, { ok: true });
+  });
 
   router.get('/r2/upload-mode', async (req: ExpressRequest, res: ExpressResponse) => {
     const auth = await verifyAdminToken(req);
@@ -2527,10 +3204,11 @@ export function createApiRouter(): express.Router {
       return;
     }
 
-    const body = (req.body || {}) as { folder?: string; fileName?: string };
+    const body = (req.body || {}) as { folder?: string; fileName?: string; contentType?: string };
     const objectKey = sanitizeR2ObjectKey(String(body.folder || 'movies'), String(body.fileName || 'file.bin'));
-    const uploadUrl = createPresignedR2PutUrl(cfg.r2, {
+    const uploadUrl = await createPresignedR2PutUrl(cfg.r2, {
       objectKey,
+      contentType: body.contentType,
       expiresSeconds: 1800,
     });
     const publicUrl = buildR2PublicObjectUrl(cfg.r2.publicUrl, objectKey);
@@ -2615,12 +3293,10 @@ export function createApiRouter(): express.Router {
 
     const urls: Record<string, string> = {};
     for (const partNumber of partNumbers) {
-      urls[String(partNumber)] = createPresignedR2PutUrl(cfg.r2, {
-        objectKey: key,
-        query: {
-          partNumber: String(partNumber),
-          uploadId,
-        },
+      urls[String(partNumber)] = await createPresignedR2PartUrl(cfg.r2, {
+        key,
+        uploadId,
+        partNumber,
         expiresSeconds: 3600,
       });
     }
@@ -2810,6 +3486,7 @@ export function createApiRouter(): express.Router {
       };
       rows[resolvedIdx] = updatedRow;
       await savePaymentsList(rows);
+      await bumpAppVersion();
       return {
         ok: true,
         approved: true,

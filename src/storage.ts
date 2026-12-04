@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { AppSettings, AppState } from './types';
+import type { AppSettings, AppState, UserAccount } from './types';
 
 export const BRAND_LOGO_URL = '/assets/aistudio/logo_c90328c3.jpg';
 export const WHATSAPP_DISPLAY_PHONE = '0776043203';
@@ -284,12 +284,123 @@ export function createDefaultState(): AppState {
   };
 }
 
+export const VJEMMA_TOKEN_KEY = 'vjemma_token';
+export const VJEMMA_USER_KEY = 'vjemma_user';
+export const VJEMMA_IS_ADMIN_KEY = 'vjemma_is_admin';
+
+export interface StoredAuthRecord {
+  token: string;
+  user: UserAccount | null;
+  isAdmin: boolean;
+}
+
+export function saveStoredAuth(
+  token: string,
+  user: UserAccount | null,
+  isAdmin: boolean,
+  rememberMe = true
+): void {
+  try {
+    const target = rememberMe ? localStorage : sessionStorage;
+    const other = rememberMe ? sessionStorage : localStorage;
+    other.removeItem(VJEMMA_TOKEN_KEY);
+    other.removeItem(VJEMMA_USER_KEY);
+    other.removeItem(VJEMMA_IS_ADMIN_KEY);
+
+    target.setItem(VJEMMA_TOKEN_KEY, token);
+    target.setItem(VJEMMA_IS_ADMIN_KEY, isAdmin ? '1' : '0');
+    if (user) {
+      target.setItem(VJEMMA_USER_KEY, JSON.stringify({ ...user, isAdmin }));
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function loadStoredAuth(): StoredAuthRecord | null {
+  try {
+    for (const store of [localStorage, sessionStorage]) {
+      const token = store.getItem(VJEMMA_TOKEN_KEY)?.trim();
+      if (!token) continue;
+      const rawUser = store.getItem(VJEMMA_USER_KEY);
+      let user: UserAccount | null = null;
+      if (rawUser) {
+        try {
+          user = JSON.parse(rawUser) as UserAccount;
+        } catch {
+          user = null;
+        }
+      }
+      const isAdmin =
+        store.getItem(VJEMMA_IS_ADMIN_KEY) === '1' ||
+        user?.role === 'admin' ||
+        Boolean((user as unknown as { isAdmin?: boolean } | null)?.isAdmin);
+      return { token, user, isAdmin };
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return null;
+}
+
+export function clearStoredAuth(): void {
+  try {
+    for (const store of [localStorage, sessionStorage]) {
+      store.removeItem(VJEMMA_TOKEN_KEY);
+      store.removeItem(VJEMMA_USER_KEY);
+      store.removeItem(VJEMMA_IS_ADMIN_KEY);
+      store.removeItem(SESSION_KEY);
+    }
+  } catch {
+    // Ignore
+  }
+}
+
 export function loadState(): AppState {
   const defaults = createDefaultState();
   try {
     // Clean up all legacy localStorage catalog/cache keys so movies/posters/links ALWAYS load fresh from R2
     localStorage.removeItem(DB_KEY);
     localStorage.removeItem('vj_emma_catalog_cache_v1');
+
+    const storedAuth = loadStoredAuth();
+    if (storedAuth?.token) {
+      const hydratedUser = storedAuth.isAdmin
+        ? {
+            id: storedAuth.user?.id || 'admin_primary',
+            name: storedAuth.user?.name || 'Admin',
+            phone: storedAuth.user?.phone || 'Admin',
+            email: storedAuth.user?.email || LOCKED_ADMIN_EMAIL,
+            role: 'admin' as const,
+            subscribed: true,
+            plan: 'Admin',
+            status: 'approved' as const,
+            expiry: Date.now() + 365 * 86400000,
+          }
+        : storedAuth.user
+          ? {
+              id: storedAuth.user.id,
+              name: storedAuth.user.name,
+              phone: storedAuth.user.phone || '',
+              email: storedAuth.user.email || '',
+              role: 'customer' as const,
+              subscribed: Boolean(storedAuth.user.subscribed),
+              plan: storedAuth.user.plan ?? null,
+              status: storedAuth.user.status || 'approved',
+              expiry: Number(storedAuth.user.expiry || 0),
+            }
+          : defaults.currentUser;
+      return {
+        ...defaults,
+        adminEmail:
+          storedAuth.isAdmin && storedAuth.user?.email
+            ? storedAuth.user.email
+            : LOCKED_ADMIN_EMAIL,
+        currentUser: hydratedUser,
+        isAdminLoggedIn: Boolean(storedAuth.isAdmin),
+      };
+    }
+
     const raw = localStorage.getItem(SESSION_KEY);
     if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Partial<AppState>;
@@ -309,7 +420,6 @@ export function loadState(): AppState {
 
 export function saveState(state: AppState): void {
   try {
-    // Persist non-privileged customer session locally; Admin auth stays in memory and movies load from the R2 Worker
     const sessionPayload = {
       currentUser: state.currentUser && state.currentUser.role !== 'admin' ? state.currentUser : null,
     };
@@ -465,5 +575,23 @@ export function triggerDirectFileDownload(videoUrl: string, fileName: string): v
       a.parentNode.removeChild(a);
     }
   }, 1500);
+}
+
+export function triggerUrlDownloadOnly(downloadUrl: string, fileName: string): void {
+  const cleanUrl = (downloadUrl || '').trim();
+  if (!cleanUrl || typeof document === 'undefined' || typeof window === 'undefined') return;
+  const safeName = sanitizeDownloadFileName(fileName);
+  const a = document.createElement('a');
+  a.href = cleanUrl;
+  a.download = safeName;
+  a.rel = 'noopener noreferrer';
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  window.setTimeout(() => {
+    if (a.parentNode) {
+      a.parentNode.removeChild(a);
+    }
+  }, 2000);
 }
 

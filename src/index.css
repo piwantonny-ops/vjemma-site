@@ -27,3 +27,21 @@
     letter-spacing: 0.06em;
   }
 }
+
+:root {
+  --plyr-color-main: #d4af37;
+  --plyr-video-background: #050507;
+  --plyr-menu-background: rgba(17, 16, 24, 0.96);
+  --plyr-menu-color: #ffffff;
+  --plyr-menu-border-color: rgba(212, 175, 55, 0.35);
+  --plyr-badge-background: #6a0dad;
+  --plyr-badge-text-color: #ffffff;
+  --plyr-tooltip-background: #1a102b;
+  --plyr-tooltip-color: #f0cf65;
+  --plyr-control-radius: 8px;
+}
+
+.plyr--video {
+  border-radius: 10px;
+}
+

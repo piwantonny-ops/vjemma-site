@@ -4,12 +4,15 @@ import {
   DEFAULT_CATEGORY_LINE,
   DEFAULT_GENRES_LIST,
   DEFAULT_GENRE_LINE,
+  clearStoredAuth,
+  loadStoredAuth,
   mergeTagLines,
   normalizeSocialUrl,
   parseCategoryLine,
   parseGenreLine,
   parseMovieGenres,
   sanitizeAssetUrl,
+  saveStoredAuth,
 } from './storage';
 import type {
   AccountStatus,
@@ -27,9 +30,26 @@ import type {
   WalletTransaction,
 } from './types';
 
-// In-memory Admin & Customer Bearer tokens (never persisted in localStorage/sessionStorage)
 let adminBearerToken: string | null = null;
 let customerBearerToken: string | null = null;
+let unauthorizedHandler: ((status: number) => void) | null = null;
+
+// Hydrate stored JWT token immediately on module evaluation
+(() => {
+  const stored = loadStoredAuth();
+  if (stored?.token) {
+    if (stored.isAdmin) {
+      adminBearerToken = stored.token;
+      setR2UploadAuthToken(stored.token);
+    } else {
+      customerBearerToken = stored.token;
+    }
+  }
+})();
+
+export function setUnauthorizedHandler(handler: ((status: number) => void) | null): void {
+  unauthorizedHandler = handler;
+}
 
 export function setAdminBearerToken(token: string | null): void {
   adminBearerToken = token ? token.trim() : null;
@@ -40,23 +60,181 @@ export function setCustomerBearerToken(token: string | null): void {
   customerBearerToken = token ? token.trim() : null;
 }
 
+export function logoutAuthSession(): void {
+  adminBearerToken = null;
+  customerBearerToken = null;
+  setR2UploadAuthToken(null);
+  clearStoredAuth();
+}
+
+export function getActiveBearerToken(): string | null {
+  if (adminBearerToken) return adminBearerToken;
+  if (customerBearerToken) return customerBearerToken;
+  const stored = loadStoredAuth();
+  if (stored?.token) {
+    if (stored.isAdmin) {
+      adminBearerToken = stored.token;
+      setR2UploadAuthToken(stored.token);
+    } else {
+      customerBearerToken = stored.token;
+    }
+    return stored.token;
+  }
+  return null;
+}
+
 export function hasAdminBearerToken(): boolean {
-  return Boolean(adminBearerToken);
+  if (adminBearerToken) return true;
+  const stored = loadStoredAuth();
+  if (stored?.token && stored.isAdmin) {
+    adminBearerToken = stored.token;
+    setR2UploadAuthToken(stored.token);
+    return true;
+  }
+  return false;
 }
 
 export function hasCustomerBearerToken(): boolean {
-  return Boolean(customerBearerToken);
+  return Boolean(customerBearerToken || loadStoredAuth()?.token);
 }
 
 function authHeaders(extra: Record<string, string> = {}): Record<string, string> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
+    'Cache-Control': 'no-cache, no-store',
     ...extra,
   };
-  if (adminBearerToken) {
-    headers.Authorization = `Bearer ${adminBearerToken}`;
+  const tok = getActiveBearerToken();
+  if (tok && !headers.Authorization) {
+    headers.Authorization = `Bearer ${tok}`;
   }
   return headers;
+}
+
+export async function apiFetch(
+  input: string,
+  init: RequestInit = {},
+  options: { skipUnauthorizedRedirect?: boolean } = {}
+): Promise<Response> {
+  const headers = new Headers(init.headers || {});
+  if (!headers.has('Cache-Control')) {
+    headers.set('Cache-Control', 'no-cache, no-store');
+  }
+  const tok = getActiveBearerToken();
+  if (tok && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${tok}`);
+  }
+  const res = await fetch(input, {
+    ...init,
+    cache: 'no-store',
+    headers,
+  });
+
+  if (res.status === 401 && !options.skipUnauthorizedRedirect && tok) {
+    logoutAuthSession();
+    unauthorizedHandler?.(401);
+  }
+  return res;
+}
+
+export interface MeUserPayload {
+  id: string;
+  name?: string;
+  email: string;
+  phone: string;
+  role: 'admin' | 'customer';
+  isAdmin: boolean;
+  subscribed: boolean;
+  plan: string | null;
+  status: AccountStatus;
+  expiry: number;
+  subscription?: {
+    active: boolean;
+    plan: string | null;
+    status: AccountStatus;
+    expiry: number;
+  };
+}
+
+export async function fetchCurrentMe(): Promise<{
+  ok: boolean;
+  status: number;
+  user?: MeUserPayload;
+  error?: string;
+}> {
+  const tok = getActiveBearerToken();
+  if (!tok) {
+    return { ok: false, status: 401, error: 'No stored session token.' };
+  }
+  try {
+    const res = await apiFetch('/api/me', { method: 'GET' }, { skipUnauthorizedRedirect: true });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      user?: MeUserPayload;
+      error?: string;
+    };
+    if (res.status === 401) {
+      logoutAuthSession();
+      return { ok: false, status: 401, error: data.error || 'Session expired.' };
+    }
+    if (!res.ok || !data.ok || !data.user) {
+      // Do NOT clear token on 403 or server busy
+      return {
+        ok: false,
+        status: res.status,
+        error: data.error || `Session check returned HTTP ${res.status}.`,
+      };
+    }
+    if (data.user.isAdmin || data.user.role === 'admin') {
+      setAdminBearerToken(tok);
+      saveStoredAuth(
+        tok,
+        {
+          id: data.user.id || 'admin_primary',
+          name: data.user.name || 'Admin',
+          phone: data.user.phone || '',
+          email: data.user.email || '',
+          password: '',
+          role: 'admin',
+          subscribed: true,
+          plan: 'Admin',
+          status: 'approved',
+          expiry: 0,
+          createdAt: Date.now(),
+        },
+        true,
+        true
+      );
+    } else {
+      setCustomerBearerToken(tok);
+      saveStoredAuth(
+        tok,
+        {
+          id: data.user.id,
+          name: data.user.name,
+          phone: data.user.phone,
+          email: data.user.email,
+          password: '',
+          role: 'customer',
+          subscribed: Boolean(data.user.subscribed),
+          plan: data.user.plan,
+          status: data.user.status || 'approved',
+          expiry: Number(data.user.expiry || 0),
+          createdAt: Date.now(),
+        },
+        false,
+        true
+      );
+    }
+    return { ok: true, status: res.status, user: data.user };
+  } catch (err) {
+    // Do NOT logout on network error
+    return {
+      ok: false,
+      status: 0,
+      error: err instanceof Error ? err.message : 'Network error checking session.',
+    };
+  }
 }
 
 export async function checkAdminServerStatus(): Promise<{
@@ -68,7 +246,7 @@ export async function checkAdminServerStatus(): Promise<{
     const res = await fetch('/api/admin/status', {
       method: 'GET',
       cache: 'no-store',
-      headers: adminBearerToken ? { Authorization: `Bearer ${adminBearerToken}` } : {},
+      headers: getActiveBearerToken() ? { Authorization: `Bearer ${getActiveBearerToken()}` } : {},
     });
     if (!res.ok) return { configured: true, envLocked: false, authenticated: false };
     const data = (await res.json()) as {
@@ -128,20 +306,29 @@ export function invalidateCatalogCache(): void {
 export async function loginAdmin(
   identifier: string,
   password: string,
-  phone?: string
-): Promise<{ ok: boolean; email?: string; phone?: string; error?: string }> {
+  phone?: string,
+  rememberMe = true
+): Promise<{
+  ok: boolean;
+  token?: string;
+  email?: string;
+  phone?: string;
+  user?: UserAccount;
+  error?: string;
+}> {
   const bodyJson = JSON.stringify({
     identifier,
     email: identifier.includes('@') ? identifier : undefined,
     phone: phone?.trim() || undefined,
     password,
+    rememberMe,
   });
 
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const res = await fetch('/api/admin-login', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache, no-store' },
         cache: 'no-store',
         body: bodyJson,
       });
@@ -162,6 +349,14 @@ export async function loginAdmin(
         token?: string;
         email?: string;
         phone?: string;
+        user?: {
+          id?: string;
+          name?: string;
+          email?: string;
+          phone?: string;
+          role?: 'admin';
+          isAdmin?: boolean;
+        };
         error?: string;
       } = {};
       try {
@@ -176,8 +371,28 @@ export async function loginAdmin(
       if (!res.ok || !data.ok || !data.token) {
         return { ok: false, error: data.error || `Admin login failed (HTTP ${res.status}).` };
       }
+      const adminUser: UserAccount = {
+        id: data.user?.id || 'admin_primary',
+        name: data.user?.name || 'Admin',
+        email: data.user?.email || data.email || identifier,
+        phone: data.user?.phone || data.phone || phone || '',
+        password: '',
+        role: 'admin',
+        subscribed: true,
+        plan: 'Admin',
+        status: 'approved',
+        expiry: 0,
+        createdAt: Date.now(),
+      };
       setAdminBearerToken(data.token);
-      return { ok: true, email: data.email, phone: data.phone };
+      saveStoredAuth(data.token, adminUser, true, rememberMe);
+      return {
+        ok: true,
+        token: data.token,
+        email: adminUser.email,
+        phone: adminUser.phone,
+        user: adminUser,
+      };
     } catch (err) {
       if (attempt === 0) {
         await waitMs(RETRY_DELAY_MS);
@@ -199,6 +414,7 @@ export async function loginCustomer(
   name?: string
 ): Promise<{
   ok: boolean;
+  token?: string;
   user?: {
     id: string;
     name?: string;
@@ -218,7 +434,7 @@ export async function loginCustomer(
     try {
       const res = await fetch('/api/customer-login', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache, no-store' },
         cache: 'no-store',
         body: bodyJson,
       });
@@ -264,8 +480,18 @@ export async function loginCustomer(
       }
       if (data.token) {
         setCustomerBearerToken(data.token);
+        saveStoredAuth(
+          data.token,
+          {
+            ...data.user,
+            password: '',
+            createdAt: Date.now(),
+          },
+          false,
+          true
+        );
       }
-      return { ok: true, user: data.user };
+      return { ok: true, token: data.token, user: data.user };
     } catch (err) {
       if (attempt === 0) {
         await waitMs(RETRY_DELAY_MS);
@@ -384,6 +610,8 @@ function buildCategoriesAndGenres(genreLine: string, categoryLine?: string) {
 
 interface CatalogApiResponse {
   ok?: boolean;
+  version?: number;
+  updatedAt?: number;
   error?: string;
   movies?: Movie[];
   pagination?: {
@@ -400,6 +628,76 @@ interface CatalogApiResponse {
   liveTvChannels?: LiveTvChannel[];
   likes?: Record<string, LikeRecord>;
   comments?: Record<string, CommentItem[]>;
+}
+
+export async function fetchAppVersion(): Promise<{
+  ok: boolean;
+  version: number;
+  updatedAt: number;
+}> {
+  try {
+    const res = await fetch(`/api/version?t=${Date.now()}`, {
+      method: 'GET',
+      cache: 'no-store',
+      headers: { 'Cache-Control': 'no-cache, no-store' },
+    });
+    if (!res.ok) return { ok: false, version: 0, updatedAt: 0 };
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      version?: number;
+      updatedAt?: number;
+    };
+    return {
+      ok: Boolean(data.ok),
+      version: Number(data.version || 0),
+      updatedAt: Number(data.updatedAt || 0),
+    };
+  } catch {
+    return { ok: false, version: 0, updatedAt: 0 };
+  }
+}
+
+export async function requestPresignedDownloadUrl(
+  videoUrlOrKey: string,
+  fileName: string
+): Promise<{
+  ok: boolean;
+  status: number;
+  downloadUrl?: string;
+  error?: string;
+}> {
+  try {
+    const params = new URLSearchParams({
+      url: videoUrlOrKey,
+      filename: fileName,
+      t: String(Date.now()),
+    });
+    if (!/^https?:\/\//i.test(videoUrlOrKey)) {
+      params.set('key', videoUrlOrKey);
+    }
+    const res = await apiFetch(`/api/download-url?${params.toString()}`, {
+      method: 'GET',
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      downloadUrl?: string;
+      error?: string;
+    };
+    if (!res.ok || !data.ok || !data.downloadUrl) {
+      return {
+        ok: false,
+        status: res.status,
+        error: data.error || `Could not get download link (HTTP ${res.status}).`,
+      };
+    }
+    return { ok: true, status: res.status, downloadUrl: data.downloadUrl };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 0,
+      error: err instanceof Error ? err.message : 'Download link request failed.',
+    };
+  }
 }
 
 function hydrateCatalogPatch(
@@ -643,12 +941,15 @@ export async function fetchPublicCatalog(
     isHomepage?: boolean;
     limit?: number;
     offset?: number;
+    version?: number;
     onMoviesReady?: (patch: Partial<AppState>, pagination: CatalogPaginationInfo) => void;
   } = {}
 ): Promise<{
   ok: boolean;
   patch?: Partial<AppState>;
   pagination: CatalogPaginationInfo;
+  version?: number;
+  updatedAt?: number;
   fromCache: boolean;
   offlineMode?: boolean;
   overloaded?: boolean;
@@ -662,22 +963,29 @@ export async function fetchPublicCatalog(
     console.log('Homepage fetch count:', homepageFetchCount);
   }
 
-  // Always fetch live directly from Cloudflare R2 bucket (no localStorage/browser cache)
-  const r2Result = await fetchCatalogFromR2Worker(limit, offset, options.onMoviesReady);
-  let data = r2Result.ok ? r2Result.data : undefined;
+  let data: CatalogApiResponse | undefined;
   let busy = false;
   let lastErr: string | undefined;
+  let usedWorkerDirectly = false;
 
-  if (!data) {
-    const params = new URLSearchParams({
-      limit: String(limit),
-      offset: String(offset),
-      includeMeta: offset === 0 ? '1' : '0',
-      t: String(Date.now()),
-    });
-    const fallbackRes = await fetchCatalogFromApiFallback(`/api/catalog?${params.toString()}`);
-    if (fallbackRes.ok && fallbackRes.data) {
-      data = fallbackRes.data;
+  // Hit /api/catalog first so version, updatedAt, and instant Admin updates are never delayed by CDN worker caching
+  const params = new URLSearchParams({
+    limit: String(limit),
+    offset: String(offset),
+    includeMeta: offset === 0 ? '1' : '0',
+    t: String(Date.now()),
+  });
+  if (options.version) params.set('v', String(options.version));
+
+  const apiRes = await fetchCatalogFromApiFallback(`/api/catalog?${params.toString()}`);
+  if (apiRes.ok && apiRes.data) {
+    data = apiRes.data;
+  } else {
+    // Fallback to R2 Worker direct JSON / /api/movies
+    const r2Result = await fetchCatalogFromR2Worker(limit, offset, options.onMoviesReady);
+    if (r2Result.ok && r2Result.data) {
+      data = r2Result.data;
+      usedWorkerDirectly = true;
     } else {
       const moviesFallback = await fetchCatalogFromApiFallback(
         `/api/movies?limit=${limit}&offset=${offset}&t=${Date.now()}`
@@ -685,8 +993,8 @@ export async function fetchPublicCatalog(
       if (moviesFallback.ok && moviesFallback.data) {
         data = moviesFallback.data;
       } else {
-        busy = fallbackRes.busy || moviesFallback.busy;
-        lastErr = moviesFallback.error || fallbackRes.error;
+        busy = apiRes.busy || moviesFallback.busy;
+        lastErr = moviesFallback.error || apiRes.error;
       }
     }
   }
@@ -707,7 +1015,7 @@ export async function fetchPublicCatalog(
   }
 
   const movies = Array.isArray(data.movies) ? data.movies.map(sanitizeMovieForClient) : [];
-  if (!r2Result.ok) {
+  if (!usedWorkerDirectly) {
     sessionAllMovies = [];
   }
   const total = Number(data.pagination?.total ?? movies.length);
@@ -730,6 +1038,8 @@ export async function fetchPublicCatalog(
     ok: true,
     patch,
     pagination,
+    version: data.version,
+    updatedAt: data.updatedAt,
     fromCache: false,
     offlineMode: false,
   };
@@ -815,7 +1125,7 @@ export async function fetchMoreMovies(
 export async function syncStateChangesToServer(
   prev: AppState,
   next: AppState
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: boolean; version?: number; updatedAt?: number; error?: string }> {
   try {
     const payload: Record<string, unknown> = {};
 
@@ -902,18 +1212,22 @@ export async function syncStateChangesToServer(
 
     if (Object.keys(payload).length === 0) return { ok: true };
 
-    const res = await fetch('/api/catalog/sync', {
+    const res = await apiFetch('/api/catalog/sync', {
       method: 'POST',
       headers: authHeaders(),
-      cache: 'no-store',
       body: JSON.stringify(payload),
     });
-    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      version?: number;
+      updatedAt?: number;
+      error?: string;
+    };
     if (!res.ok || !data.ok) {
       return { ok: false, error: data.error || `Could not save changes (HTTP ${res.status}).` };
     }
     invalidateCatalogCache();
-    return { ok: true };
+    return { ok: true, version: data.version, updatedAt: data.updatedAt };
   } catch (err) {
     return {
       ok: false,
@@ -1053,11 +1367,12 @@ export async function fetchPaymentRequests(lookup?: {
     if (cleanEmail) params.set('email', cleanEmail);
   }
 
+  const tok = getActiveBearerToken();
   const res = await fetchPaymentApi<{ rows?: PaymentRequestRecord[] }>(
     `/api/payment-requests?${params.toString()}`,
     {
       method: 'GET',
-      headers: adminBearerToken ? { Authorization: `Bearer ${adminBearerToken}` } : {},
+      headers: tok ? { Authorization: `Bearer ${tok}` } : {},
     },
     'Failed to load payment requests'
   );
@@ -1237,10 +1552,9 @@ export async function fetchAdminIntegrations(): Promise<{
   error?: string;
 }> {
   try {
-    const res = await fetch('/api/admin/integrations', {
+    const res = await apiFetch('/api/admin/integrations', {
       method: 'GET',
-      cache: 'no-store',
-      headers: adminBearerToken ? { Authorization: `Bearer ${adminBearerToken}` } : {},
+      headers: authHeaders(),
     });
     const parsed = (await res.json().catch(() => ({}))) as Partial<AdminIntegrationsView> & {
       ok?: boolean;

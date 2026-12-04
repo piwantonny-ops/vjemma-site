@@ -1,4 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
+import Plyr from 'plyr';
+import 'plyr/dist/plyr.css';
+import Hls from 'hls.js';
 import {
   X,
   Play,
@@ -24,14 +27,20 @@ import {
   Copy,
   Check,
   CreditCard,
+  RotateCcw,
+  RotateCw,
+  PictureInPicture2,
+  Captions,
+  ExternalLink,
 } from 'lucide-react';
-import { checkAdminServerStatus } from '../apiClient';
+import { checkAdminServerStatus, requestPresignedDownloadUrl } from '../apiClient';
 import {
   getSocialPlatformItems,
   isVipLabel,
   normalizeSocialUrl,
   parseMovieGenres,
   triggerDirectFileDownload,
+  triggerUrlDownloadOnly,
   useResolvedMedia,
   WHATSAPP_ADMIN_PHONE,
   WHATSAPP_DISPLAY_PHONE,
@@ -188,13 +197,19 @@ function openWhatsappTab(whatsappHref: string): void {
 }
 
 interface AdminLoginPageProps {
-  onSubmit: (email: string, password: string, phone?: string) => Promise<void> | void;
+  onSubmit: (
+    email: string,
+    password: string,
+    phone?: string,
+    rememberMe?: boolean
+  ) => Promise<void> | void;
   onReturnSite: () => void;
 }
 
 export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({ onSubmit, onReturnSite }) => {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [rememberMe, setRememberMe] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [needsSetup, setNeedsSetup] = useState(false);
 
@@ -213,7 +228,7 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({ onSubmit, onRetu
     if (submitting) return;
     setSubmitting(true);
     try {
-      await onSubmit(email.trim(), password);
+      await onSubmit(email.trim(), password, undefined, rememberMe);
     } finally {
       setSubmitting(false);
     }
@@ -261,6 +276,7 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({ onSubmit, onRetu
             </label>
             <input
               type="password"
+              autoComplete="current-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder={needsSetup ? 'Create admin password (min 4 chars)' : 'Enter admin password'}
@@ -268,6 +284,15 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({ onSubmit, onRetu
               className="w-full min-h-[44px] rounded-lg border border-[#6a0dad]/60 bg-[#08070c] px-3 py-2.5 text-sm text-white placeholder-white/40 focus:border-[#d4af37] focus:outline-none"
             />
           </div>
+          <label className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-[#6a0dad]/40 bg-[#08070c] px-3 py-2 text-xs font-semibold text-white/90">
+            <input
+              type="checkbox"
+              checked={rememberMe}
+              onChange={(e) => setRememberMe(e.target.checked)}
+              className="h-4 w-4 accent-[#d4af37]"
+            />
+            <span>Stay Logged In / Remember Me (7 Days)</span>
+          </label>
           <button
             type="submit"
             disabled={submitting}
@@ -1135,6 +1160,59 @@ interface PlayerModalProps {
   onClose: () => void;
   onNotify: (msg: string) => void;
   onRequireVipPay?: () => void;
+  onDownloadMedia?: (media: PlayerMedia) => Promise<void> | void;
+}
+
+const WATCH_POS_STORAGE_KEY = 'vjemma_watch_pos_v1';
+
+function readWatchPosition(mediaUrl: string): number {
+  try {
+    const raw = localStorage.getItem(WATCH_POS_STORAGE_KEY);
+    if (!raw) return 0;
+    const map = JSON.parse(raw) as Record<string, { time: number; updatedAt: number }>;
+    const entry = map[mediaUrl];
+    if (entry && Number.isFinite(entry.time) && entry.time > 5) {
+      return entry.time;
+    }
+  } catch {
+    // Ignore storage issues
+  }
+  return 0;
+}
+
+function saveWatchPosition(mediaUrl: string, time: number, duration: number): void {
+  try {
+    if (!mediaUrl || !Number.isFinite(time) || time < 3) return;
+    const raw = localStorage.getItem(WATCH_POS_STORAGE_KEY);
+    const map: Record<string, { time: number; updatedAt: number }> = raw ? JSON.parse(raw) : {};
+    if (duration > 0 && time >= duration - 12) {
+      delete map[mediaUrl];
+    } else {
+      map[mediaUrl] = { time, updatedAt: Date.now() };
+    }
+    const keys = Object.keys(map);
+    if (keys.length > 60) {
+      keys
+        .sort((a, b) => (map[a]?.updatedAt || 0) - (map[b]?.updatedAt || 0))
+        .slice(0, keys.length - 50)
+        .forEach((k) => delete map[k]);
+    }
+    localStorage.setItem(WATCH_POS_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore
+  }
+}
+
+function formatTimeShort(secs: number): string {
+  if (!Number.isFinite(secs) || secs <= 0) return '0:00';
+  const s = Math.floor(secs);
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const rem = s % 60;
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+  }
+  return `${mins}:${String(rem).padStart(2, '0')}`;
 }
 
 function getYouTubeEmbedUrl(url: string): string | null {
@@ -1171,43 +1249,237 @@ function isDirectVideoFile(url: string): boolean {
   return /\.(mp4|mkv|avi|mov|webm|m4v|flv|wmv|3gp|ts|ogg|ogv|mpeg|mpg|m3u8)(\?|#|$)/i.test(url);
 }
 
+function isMkvOrAviUrl(url: string): boolean {
+  return /\.(mkv|avi)(\?|#|$)/i.test((url || '').trim());
+}
+
+function isHlsStreamUrl(url: string): boolean {
+  return /\.m3u8(\?|#|$)/i.test((url || '').trim());
+}
+
 export const PlayerModal: React.FC<PlayerModalProps> = ({
   media,
   canDownload = false,
   onClose,
   onNotify,
   onRequireVipPay,
+  onDownloadMedia,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const plyrRef = useRef<Plyr | null>(null);
+  const hlsRef = useRef<Hls | null>(null);
   const wrapperRef = useRef<HTMLDivElement | null>(null);
+  const subInputRef = useRef<HTMLInputElement | null>(null);
+
   const [enlarged, setEnlarged] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [playbackSpeed, setPlaybackSpeed] = useState(1);
   const [videoPlaybackError, setVideoPlaybackError] = useState(false);
+  const [isMkvCompatFormat, setIsMkvCompatFormat] = useState(false);
+  const [transmuxedUrl, setTransmuxedUrl] = useState<string | null>(null);
+  const [transmuxBusy, setTransmuxBusy] = useState(false);
+  const [transmuxStatus, setTransmuxStatus] = useState('');
+  const [resumedBanner, setResumedBanner] = useState('');
+  const [subtitleBlobUrl, setSubtitleBlobUrl] = useState<string>('');
+  const [subtitleLabel, setSubtitleLabel] = useState<string>('');
+  const [downloadingNow, setDownloadingNow] = useState(false);
 
   const ytEmbed = media ? getYouTubeEmbedUrl(media.videoUrl) : null;
   const useIframe = Boolean(media && (ytEmbed || (media.isLive && !isDirectVideoFile(media.videoUrl))));
   const iframeSrc = ytEmbed || media?.videoUrl || '';
+  const activeVideoSrc = transmuxedUrl || media?.videoUrl || '';
+
+  useEffect(() => {
+    return () => {
+      if (transmuxedUrl && transmuxedUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(transmuxedUrl);
+      }
+      if (subtitleBlobUrl && subtitleBlobUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(subtitleBlobUrl);
+      }
+    };
+  }, [transmuxedUrl, subtitleBlobUrl]);
 
   useEffect(() => {
     setVideoPlaybackError(false);
+    setResumedBanner('');
+    setTransmuxStatus('');
+    setTransmuxBusy(false);
+    setPlaybackSpeed(1);
+    setTransmuxedUrl((prev) => {
+      if (prev && prev.startsWith('blob:')) URL.revokeObjectURL(prev);
+      return null;
+    });
+    setSubtitleBlobUrl((prev) => {
+      if (prev && prev.startsWith('blob:')) URL.revokeObjectURL(prev);
+      return '';
+    });
+    setSubtitleLabel('');
+
     if (!media) {
       setEnlarged(false);
       setIsPlaying(false);
+      setIsMkvCompatFormat(false);
       return;
     }
-    if (useIframe) {
-      setIsPlaying(true);
-      return;
-    }
+
+    setIsMkvCompatFormat(isMkvOrAviUrl(media.videoUrl));
+  }, [media]);
+
+  useEffect(() => {
+    if (!media || useIframe || !canDownload) return;
     const videoEl = videoRef.current;
-    if (videoEl) {
-      videoEl.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
+    if (!videoEl || !activeVideoSrc) return;
+
+    // Clean up previous instances cleanly
+    if (hlsRef.current) {
+      hlsRef.current.destroy();
+      hlsRef.current = null;
     }
-  }, [media, useIframe]);
+    if (plyrRef.current) {
+      try {
+        plyrRef.current.destroy();
+      } catch {
+        // Ignore
+      }
+      plyrRef.current = null;
+    }
+
+    const plyr = new Plyr(videoEl, {
+      controls: [
+        'play-large',
+        'rewind',
+        'play',
+        'fast-forward',
+        'progress',
+        'current-time',
+        'duration',
+        'mute',
+        'volume',
+        'captions',
+        'settings',
+        'pip',
+        'fullscreen',
+      ],
+      seekTime: 10,
+      speed: { selected: 1, options: [0.5, 0.75, 1, 1.25, 1.5, 2] },
+      settings: ['captions', 'quality', 'speed', 'loop'],
+      tooltips: { controls: true, seek: true },
+      captions: { active: true, update: true },
+      storage: { enabled: false },
+      keyboard: { focused: true, global: true },
+    });
+    plyrRef.current = plyr;
+
+    if (isHlsStreamUrl(activeVideoSrc)) {
+      if (Hls.isSupported()) {
+        const hls = new Hls({
+          enableWorker: true,
+          lowLatencyMode: Boolean(media.isLive),
+        });
+        hlsRef.current = hls;
+        hls.loadSource(activeVideoSrc);
+        hls.attachMedia(videoEl);
+        hls.on(Hls.Events.ERROR, (_ev, data) => {
+          if (data.fatal) {
+            setVideoPlaybackError(true);
+            setIsPlaying(false);
+          }
+        });
+      } else if (videoEl.canPlayType('application/vnd.apple.mpegurl')) {
+        videoEl.src = activeVideoSrc;
+      } else {
+        setVideoPlaybackError(true);
+      }
+    } else {
+      videoEl.src = activeVideoSrc;
+    }
+
+    let restoredOnce = false;
+    let lastSaveAt = 0;
+
+    const onLoadedMetadata = () => {
+      setVideoPlaybackError(false);
+      setIsMkvCompatFormat(false);
+      if (!restoredOnce && !media.isLive) {
+        restoredOnce = true;
+        const savedPos = readWatchPosition(media.videoUrl);
+        const dur = Number(videoEl.duration || 0);
+        if (savedPos > 5 && (!dur || savedPos < dur - 12)) {
+          try {
+            videoEl.currentTime = savedPos;
+            setResumedBanner(`Resumed from ${formatTimeShort(savedPos)}`);
+            window.setTimeout(() => setResumedBanner(''), 4000);
+          } catch {
+            // Ignore seek failure
+          }
+        }
+      }
+      videoEl.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
+    };
+
+    const onTimeUpdate = () => {
+      if (media.isLive) return;
+      const now = Date.now();
+      if (now - lastSaveAt >= 3000) {
+        lastSaveAt = now;
+        saveWatchPosition(media.videoUrl, videoEl.currentTime, videoEl.duration || 0);
+      }
+    };
+
+    const onPlay = () => {
+      setVideoPlaybackError(false);
+      setIsPlaying(true);
+    };
+
+    const onPause = () => {
+      setIsPlaying(false);
+      if (!media.isLive) {
+        saveWatchPosition(media.videoUrl, videoEl.currentTime, videoEl.duration || 0);
+      }
+    };
+
+    const onError = () => {
+      setVideoPlaybackError(true);
+      setIsPlaying(false);
+    };
+
+    videoEl.addEventListener('loadedmetadata', onLoadedMetadata);
+    videoEl.addEventListener('timeupdate', onTimeUpdate);
+    videoEl.addEventListener('play', onPlay);
+    videoEl.addEventListener('pause', onPause);
+    videoEl.addEventListener('error', onError);
+
+    return () => {
+      if (!media.isLive && videoEl.currentTime > 3) {
+        saveWatchPosition(media.videoUrl, videoEl.currentTime, videoEl.duration || 0);
+      }
+      videoEl.removeEventListener('loadedmetadata', onLoadedMetadata);
+      videoEl.removeEventListener('timeupdate', onTimeUpdate);
+      videoEl.removeEventListener('play', onPlay);
+      videoEl.removeEventListener('pause', onPause);
+      videoEl.removeEventListener('error', onError);
+      if (hlsRef.current) {
+        hlsRef.current.destroy();
+        hlsRef.current = null;
+      }
+      if (plyrRef.current) {
+        try {
+          plyrRef.current.destroy();
+        } catch {
+          // Ignore
+        }
+        plyrRef.current = null;
+      }
+    };
+  }, [media, useIframe, canDownload, activeVideoSrc]);
 
   const handleClose = () => {
     const videoEl = videoRef.current;
     if (videoEl) {
+      if (media && !media.isLive) {
+        saveWatchPosition(media.videoUrl, videoEl.currentTime, videoEl.duration || 0);
+      }
       videoEl.pause();
       videoEl.removeAttribute('src');
       videoEl.load();
@@ -1231,9 +1503,122 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
     }
   };
 
-  const handleDownload = () => {
+  const skipSeconds = (delta: number) => {
+    const videoEl = videoRef.current;
+    if (!videoEl) return;
+    const dur = Number.isFinite(videoEl.duration) ? videoEl.duration : Infinity;
+    videoEl.currentTime = Math.max(0, Math.min(dur, videoEl.currentTime + delta));
+  };
+
+  const cyclePlaybackSpeed = () => {
+    const speeds = [0.5, 0.75, 1, 1.25, 1.5, 2];
+    const nextIdx = (speeds.indexOf(playbackSpeed) + 1) % speeds.length;
+    const nextSpeed = speeds[nextIdx];
+    setPlaybackSpeed(nextSpeed);
+    if (videoRef.current) videoRef.current.playbackRate = nextSpeed;
+    if (plyrRef.current) plyrRef.current.speed = nextSpeed;
+  };
+
+  const togglePictureInPicture = async () => {
+    const videoEl = videoRef.current as (HTMLVideoElement & {
+      requestPictureInPicture?: () => Promise<void>;
+    }) | null;
+    if (!videoEl) return;
+    try {
+      if (document.pictureInPictureElement) {
+        await document.exitPictureInPicture();
+      } else if (typeof videoEl.requestPictureInPicture === 'function') {
+        await videoEl.requestPictureInPicture();
+      } else {
+        onNotify('Picture-in-Picture is not supported on this browser.');
+      }
+    } catch {
+      onNotify('Tap Play first to enable Picture-in-Picture.');
+    }
+  };
+
+  const handleLoadSubtitleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      let vttText = text;
+      if (/\.srt$/i.test(file.name) || !text.trimStart().startsWith('WEBVTT')) {
+        vttText =
+          'WEBVTT\n\n' +
+          text
+            .replace(/\r+/g, '')
+            .replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2');
+      }
+      const blob = new Blob([vttText], { type: 'text/vtt' });
+      const blobUrl = URL.createObjectURL(blob);
+      setSubtitleBlobUrl((prev) => {
+        if (prev && prev.startsWith('blob:')) URL.revokeObjectURL(prev);
+        return blobUrl;
+      });
+      setSubtitleLabel(file.name);
+      onNotify(`Subtitles loaded: ${file.name}`);
+    } catch {
+      onNotify('Could not load subtitle file.');
+    }
+  };
+
+  const handleFfmpegTransmuxMkv = async () => {
+    if (!media?.videoUrl || transmuxBusy) return;
+    setTransmuxBusy(true);
+    setTransmuxStatus('Loading converter engine...');
+    try {
+      const [{ FFmpeg }, { fetchFile, toBlobURL }] = await Promise.all([
+        import('@ffmpeg/ffmpeg'),
+        import('@ffmpeg/util'),
+      ]);
+      const ffmpeg = new FFmpeg();
+      ffmpeg.on('progress', ({ progress }) => {
+        const pct = Math.min(99, Math.max(1, Math.round((progress || 0) * 100)));
+        setTransmuxStatus(`Converting MKV/AVI to MP4: ${pct}%`);
+      });
+
+      const baseURL = 'https://unpkg.com/@ffmpeg/core@0.12.6/dist/esm';
+      await ffmpeg.load({
+        coreURL: await toBlobURL(`${baseURL}/ffmpeg-core.js`, 'text/javascript'),
+        wasmURL: await toBlobURL(`${baseURL}/ffmpeg-core.wasm`, 'application/wasm'),
+      });
+
+      setTransmuxStatus('Fetching movie stream for browser conversion...');
+      const inExt = isMkvOrAviUrl(media.videoUrl)
+        ? media.videoUrl.match(/\.(mkv|avi)/i)?.[0]?.toLowerCase() || '.mkv'
+        : '.mkv';
+      const inName = `input${inExt}`;
+      await ffmpeg.writeFile(inName, await fetchFile(media.videoUrl));
+
+      setTransmuxStatus('Converting video container to MP4...');
+      await ffmpeg.exec(['-i', inName, '-c', 'copy', '-movflags', 'faststart', 'output.mp4']);
+      const data = await ffmpeg.readFile('output.mp4');
+      let mp4Blob: Blob;
+      if (data instanceof Uint8Array) {
+        const ab = new ArrayBuffer(data.byteLength);
+        new Uint8Array(ab).set(data);
+        mp4Blob = new Blob([ab], { type: 'video/mp4' });
+      } else {
+        mp4Blob = new Blob([String(data)], { type: 'video/mp4' });
+      }
+      const blobUrl = URL.createObjectURL(mp4Blob);
+      setTransmuxedUrl(blobUrl);
+      setIsMkvCompatFormat(false);
+      setVideoPlaybackError(false);
+      setTransmuxStatus('');
+      onNotify('Converted! Playing video now.');
+    } catch {
+      setTransmuxStatus('Browser conversion unavailable for this file size/codec. Use VLC / MX Player or Download below.');
+    } finally {
+      setTransmuxBusy(false);
+    }
+  };
+
+  const handleDownload = async () => {
     if (!canDownload) {
-      onNotify('This is VIP Movie. You need to pay to Watch / Download.');
+      onNotify('Pay to Download: Subscribe to unlock downloads.');
       onRequireVipPay?.();
       return;
     }
@@ -1245,8 +1630,30 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
       onNotify('Direct download is only available for uploaded video files.');
       return;
     }
-    triggerDirectFileDownload(media.videoUrl, media.fileName || 'vj-emma-video.mp4');
-    onNotify('Starting download...');
+    if (onDownloadMedia) {
+      await onDownloadMedia(media);
+      return;
+    }
+    if (downloadingNow) return;
+    setDownloadingNow(true);
+    try {
+      const safeFile = media.fileName || `${media.title || 'vj-emma-video'}.mp4`;
+      const res = await requestPresignedDownloadUrl(media.videoUrl, safeFile);
+      if (res.ok && res.downloadUrl) {
+        triggerUrlDownloadOnly(res.downloadUrl, safeFile);
+        onNotify('Starting direct download...');
+        return;
+      }
+      if (res.status === 401 || res.status === 403) {
+        onNotify(res.error || 'Pay to Download: Please subscribe first.');
+        onRequireVipPay?.();
+        return;
+      }
+      triggerDirectFileDownload(media.videoUrl, safeFile);
+      onNotify('Starting download...');
+    } finally {
+      setDownloadingNow(false);
+    }
   };
 
   const toggleEnlarge = () => {
@@ -1290,22 +1697,40 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
     );
   }
 
+  const rawVideoUrl = media.videoUrl || '';
+  const urlWithoutScheme = rawVideoUrl.replace(/^https?:\/\//i, '');
+  const vlcLink = `vlc://${urlWithoutScheme || rawVideoUrl}`;
+  const mxIntentLink = `intent://${urlWithoutScheme}#Intent;scheme=${
+    rawVideoUrl.startsWith('http://') ? 'http' : 'https'
+  };package=com.mxtech.videoplayer.ad;type=video/*;S.title=${encodeURIComponent(media.title)};end`;
+  const androidGenericIntent = `intent://${urlWithoutScheme}#Intent;scheme=${
+    rawVideoUrl.startsWith('http://') ? 'http' : 'https'
+  };type=video/*;end`;
+
+  const showMkvFallbackCard = !useIframe && (videoPlaybackError || isMkvCompatFormat);
+
   return (
-    <ModalShell open={Boolean(media)} onClose={handleClose} title={media.title} maxWidthClass="max-w-[760px]">
+    <ModalShell open={Boolean(media)} onClose={handleClose} title={media.title} maxWidthClass="max-w-[820px]">
       <div
         ref={wrapperRef}
         className={
           enlarged
-            ? 'fixed inset-0 z-[1500] flex flex-col justify-center bg-black'
-            : 'relative w-full overflow-hidden rounded-xl border border-[#d4af37] bg-black'
+            ? 'fixed inset-0 z-[1500] flex flex-col justify-center bg-[#050507]'
+            : 'relative w-full overflow-hidden rounded-xl border border-[#d4af37] bg-[#050507]'
         }
       >
-        <div className="pointer-events-none absolute right-3 top-3 z-20 flex select-none items-center gap-1.5 rounded-md border border-[#d4af37]/60 bg-black/65 px-2.5 py-1 text-xs font-black tracking-widest text-[#d4af37]">
+        <div className="pointer-events-none absolute right-3 top-3 z-20 flex select-none items-center gap-1.5 rounded-md border border-[#d4af37]/60 bg-black/75 px-2.5 py-1 text-xs font-black tracking-widest text-[#d4af37]">
           {media.isLive && (
             <span className="inline-block h-2 w-2 rounded-full bg-red-500 animate-pulse" />
           )}
           <span>{media.isLive ? 'LIVE · VJ EMMA' : 'VJ EMMA'}</span>
         </div>
+
+        {resumedBanner && (
+          <div className="pointer-events-none absolute left-3 top-3 z-20 rounded-md border border-[#d4af37]/70 bg-[#2a0c4a]/90 px-2.5 py-1 text-[11px] font-bold text-[#f0cf65] shadow">
+            {resumedBanner}
+          </div>
+        )}
 
         {useIframe ? (
           <iframe
@@ -1315,74 +1740,189 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
             allowFullScreen
             className={
               enlarged
-                ? 'h-full max-h-[calc(100vh-68px)] w-full border-0 bg-black'
-                : 'aspect-video w-full border-0 bg-black'
+                ? 'h-full max-h-[calc(100vh-76px)] w-full border-0 bg-[#050507]'
+                : 'aspect-video w-full border-0 bg-[#050507]'
             }
           />
         ) : (
-          <video
-            ref={videoRef}
-            src={media.videoUrl}
-            controls
-            controlsList="nodownload"
-            playsInline
-            preload="none"
-            onPlay={() => {
-              setVideoPlaybackError(false);
-              setIsPlaying(true);
-            }}
-            onPause={() => setIsPlaying(false)}
-            onError={() => {
-              setVideoPlaybackError(true);
-              setIsPlaying(false);
-            }}
-            className={enlarged ? 'h-full max-h-[calc(100vh-68px)] w-full bg-black' : 'block max-h-[56vh] w-full bg-black'}
-          />
-        )}
-
-        {videoPlaybackError && !useIframe && (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-amber-500/40 bg-amber-950/70 px-3 py-2 text-xs text-amber-100">
-            <span>
-              Browser could not decode this video format directly. Tap Download to save &amp; play offline.
-            </span>
-            <button
-              type="button"
-              onClick={handleDownload}
-              className="rounded-md bg-[#d4af37] px-3 py-1 font-extrabold text-black"
+          <div className="relative w-full bg-[#050507]">
+            <video
+              ref={videoRef}
+              playsInline
+              crossOrigin="anonymous"
+              preload="metadata"
+              className={
+                enlarged ? 'h-full max-h-[calc(100vh-84px)] w-full' : 'block max-h-[60vh] w-full'
+              }
             >
-              Download Video
-            </button>
+              {subtitleBlobUrl && (
+                <track
+                  kind="captions"
+                  label={subtitleLabel || 'Subtitles'}
+                  srcLang="en"
+                  src={subtitleBlobUrl}
+                  default
+                />
+              )}
+            </video>
+
+            {showMkvFallbackCard && (
+              <div className="border-t border-[#d4af37]/50 bg-gradient-to-br from-[#230b3f] via-[#120b1f] to-[#0a0811] p-4 text-white">
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-[#f0cf65]" />
+                  <div className="min-w-0 flex-1">
+                    <div className="font-display text-sm font-black text-[#f0cf65]">
+                      {isMkvCompatFormat
+                        ? 'MKV / AVI Video Detected — Extra Player Options Ready'
+                        : 'Video Format Needs External Player or Direct Download'}
+                    </div>
+                    <p className="mt-1 text-xs leading-relaxed text-white/85">
+                      {transmuxStatus ||
+                        'Browsers play MP4/WEBM/HLS natively. For MKV/AVI or unsupported codecs, tap Open in VLC / MX Player, try browser conversion, or Download directly.'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                  <a
+                    href={vlcLink}
+                    className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg bg-gradient-to-r from-[#d4af37] to-[#f0cf65] px-3 py-2 text-xs font-black text-black shadow"
+                  >
+                    <ExternalLink className="h-4 w-4 shrink-0" />
+                    <span>Open in VLC Player</span>
+                  </a>
+                  <a
+                    href={mxIntentLink}
+                    className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-[#d4af37] bg-[#6a0dad] px-3 py-2 text-xs font-extrabold text-white shadow"
+                  >
+                    <ExternalLink className="h-4 w-4 shrink-0" />
+                    <span>Open in MX Player</span>
+                  </a>
+                  <button
+                    type="button"
+                    disabled={transmuxBusy}
+                    onClick={handleFfmpegTransmuxMkv}
+                    className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-emerald-400/70 bg-emerald-800/80 px-3 py-2 text-xs font-extrabold text-white disabled:opacity-60"
+                  >
+                    {transmuxBusy ? (
+                      <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+                    ) : (
+                      <Play className="h-4 w-4 shrink-0" />
+                    )}
+                    <span>{transmuxBusy ? 'Converting...' : 'Convert to MP4'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownload}
+                    disabled={downloadingNow}
+                    className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-white/30 bg-[#1a1326] px-3 py-2 text-xs font-extrabold text-[#f0cf65]"
+                  >
+                    <Download className="h-4 w-4 shrink-0" />
+                    <span>{downloadingNow ? 'Preparing...' : 'Download File'}</span>
+                  </button>
+                </div>
+
+                <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-white/75">
+                  <a
+                    href={androidGenericIntent}
+                    className="underline decoration-[#d4af37] hover:text-[#f0cf65]"
+                  >
+                    Android System Video Intent
+                  </a>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
         <div className="flex flex-wrap items-center gap-2 border-t border-[#d4af37]/25 bg-[#0c0a12] p-2.5">
           {!useIframe && (
-            <button
-              type="button"
-              onClick={togglePlay}
-              className="flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-gradient-to-br from-[#d4af37] to-[#b58d1e] px-4 py-2 text-xs font-extrabold text-black whitespace-nowrap"
-            >
-              {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
-              <span>{isPlaying ? 'Pause' : 'Play'}</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={togglePlay}
+                className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg bg-gradient-to-br from-[#d4af37] to-[#b58d1e] px-3.5 py-1.5 text-xs font-extrabold text-black whitespace-nowrap"
+              >
+                {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+                <span>{isPlaying ? 'Pause' : 'Play'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => skipSeconds(-10)}
+                className="flex min-h-[40px] items-center justify-center gap-1 rounded-lg border border-[#6a0dad] bg-[#160f24] px-2.5 py-1.5 text-xs font-bold text-white"
+                title="Rewind 10 seconds"
+              >
+                <RotateCcw className="h-3.5 w-3.5 text-[#f0cf65]" />
+                <span>-10s</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => skipSeconds(10)}
+                className="flex min-h-[40px] items-center justify-center gap-1 rounded-lg border border-[#6a0dad] bg-[#160f24] px-2.5 py-1.5 text-xs font-bold text-white"
+                title="Forward 10 seconds"
+              >
+                <RotateCw className="h-3.5 w-3.5 text-[#f0cf65]" />
+                <span>+10s</span>
+              </button>
+              <button
+                type="button"
+                onClick={cyclePlaybackSpeed}
+                className="flex min-h-[40px] items-center justify-center rounded-lg border border-[#6a0dad] bg-[#160f24] px-2.5 py-1.5 text-xs font-bold text-[#f0cf65] tabular-nums"
+                title="Change speed (0.5x - 2x)"
+              >
+                {playbackSpeed}x
+              </button>
+              <button
+                type="button"
+                onClick={togglePictureInPicture}
+                className="flex min-h-[40px] items-center justify-center gap-1 rounded-lg border border-[#6a0dad] bg-[#160f24] px-2.5 py-1.5 text-xs font-bold text-white"
+                title="Picture-in-Picture"
+              >
+                <PictureInPicture2 className="h-3.5 w-3.5 text-[#f0cf65]" />
+                <span className="hidden sm:inline">PiP</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => subInputRef.current?.click()}
+                className="flex min-h-[40px] items-center justify-center gap-1 rounded-lg border border-[#6a0dad] bg-[#160f24] px-2.5 py-1.5 text-xs font-bold text-white"
+                title="Load .srt or .vtt subtitles"
+              >
+                <Captions className="h-3.5 w-3.5 text-[#f0cf65]" />
+                <span className="hidden sm:inline">{subtitleLabel ? 'Subs ✓' : 'Subtitles'}</span>
+              </button>
+              <input
+                ref={subInputRef}
+                type="file"
+                accept=".vtt,.srt,text/vtt"
+                onChange={handleLoadSubtitleFile}
+                className="hidden"
+              />
+            </>
           )}
           {!media.isLive && (
             <button
               type="button"
               onClick={handleDownload}
-              className="flex min-h-[44px] items-center justify-center gap-2 rounded-lg border border-[#d4af37] bg-gradient-to-br from-[#6a0dad] to-[#4b077e] px-4 py-2 text-xs font-bold text-white whitespace-nowrap"
+              disabled={downloadingNow}
+              className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-[#d4af37] bg-gradient-to-br from-[#6a0dad] to-[#4b077e] px-3.5 py-1.5 text-xs font-bold text-white whitespace-nowrap disabled:opacity-65"
             >
-              {canDownload ? <Download className="h-4 w-4" /> : <Lock className="h-4 w-4" />}
-              <span>Download</span>
+              {downloadingNow ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : canDownload ? (
+                <Download className="h-4 w-4" />
+              ) : (
+                <Lock className="h-4 w-4" />
+              )}
+              <span>{downloadingNow ? 'Preparing...' : 'Download'}</span>
             </button>
           )}
           <button
             type="button"
             onClick={toggleEnlarge}
-            className="flex min-h-[44px] items-center justify-center gap-2 rounded-lg border border-[#d4af37] bg-gradient-to-br from-[#6a0dad] to-[#4b077e] px-4 py-2 text-xs font-bold text-white whitespace-nowrap"
+            className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-[#d4af37] bg-gradient-to-br from-[#6a0dad] to-[#4b077e] px-3 py-1.5 text-xs font-bold text-white whitespace-nowrap"
           >
             {enlarged ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
-            <span>{enlarged ? 'Shrink' : 'Enlarge'}</span>
+            <span>{enlarged ? 'Shrink' : 'Fullscreen'}</span>
           </button>
         </div>
       </div>

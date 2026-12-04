@@ -122,6 +122,7 @@ export interface UserAccount {
   phone: string;
   email: string;
   password: string;
+  role?: 'admin' | 'customer';
   subscribed: boolean;
   plan: string | null;
   pendingPlan?: string | null;

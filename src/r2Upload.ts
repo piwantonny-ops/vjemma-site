@@ -7,8 +7,22 @@ export const R2_UPLOAD_WORKER_URL = (
 
 export const R2_BUCKET_NAME = (import.meta.env.VITE_R2_BUCKET || 'vj-emma-movies').trim();
 
-const R2_MULTIPART_CHUNK_SIZE = 5 * 1024 * 1024; // 5 MiB exact minimum required by R2/S3
+export const R2_CHUNK_SIZE = 10 * 1024 * 1024; // 10 MiB chunks (5GB = 500 parts)
+export const R2_MAX_FILE_BYTES = 10 * 1024 * 1024 * 1024; // 10 GB max
 const R2_RESUME_STORAGE_KEY = 'vjemma_r2_resume_v1';
+
+const ALLOWED_EXTENSIONS = new Set([
+  '.mp4',
+  '.mkv',
+  '.avi',
+  '.mov',
+  '.webm',
+  '.mp3',
+  '.jpg',
+  '.jpeg',
+  '.png',
+  '.webp',
+]);
 
 let adminAuthTokenForUpload: string | null = null;
 
@@ -16,13 +30,23 @@ export function setR2UploadAuthToken(token: string | null): void {
   adminAuthTokenForUpload = token ? token.trim() : null;
 }
 
+function getEffectiveUploadToken(): string | null {
+  if (adminAuthTokenForUpload) return adminAuthTokenForUpload;
+  try {
+    return localStorage.getItem('vjemma_token');
+  } catch {
+    return null;
+  }
+}
+
 function getUploadAuthHeaders(extra: Record<string, string> = {}): Record<string, string> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...extra,
   };
-  if (adminAuthTokenForUpload) {
-    headers.Authorization = `Bearer ${adminAuthTokenForUpload}`;
+  const tok = getEffectiveUploadToken();
+  if (tok) {
+    headers.Authorization = `Bearer ${tok}`;
   }
   return headers;
 }
@@ -38,12 +62,25 @@ export function isSafeHttpUrl(url?: string): boolean {
 }
 
 function sanitizeUploadFileName(fileName: string, folder: string): string {
-  const cleanFolder = folder.replace(/[^a-zA-Z0-9_-]/g, '') || 'media';
+  const cleanFolder = folder.replace(/[^a-zA-Z0-9_-]/g, '') || 'movies';
   const cleanName = (fileName || 'file')
     .trim()
     .replace(/[^a-zA-Z0-9._-]/g, '_')
     .replace(/_+/g, '_');
   return `${cleanFolder}_${Date.now()}_${cleanName || 'upload.bin'}`;
+}
+
+export function validateUploadFile(file: File): string | null {
+  if (!file) return 'No file selected.';
+  if (file.size > R2_MAX_FILE_BYTES) {
+    return `File is too large (${formatBytesShort(file.size)}). Max allowed is 10 GB.`;
+  }
+  const match = (file.name || '').trim().toLowerCase().match(/\.[a-z0-9]+$/);
+  const ext = match ? match[0] : '';
+  if (!ext || !ALLOWED_EXTENSIONS.has(ext)) {
+    return `Unsupported file format "${ext || 'unknown'}". Supported: .mp4, .mkv, .avi, .mov, .webm, .mp3, .jpg, .png, .webp.`;
+  }
+  return null;
 }
 
 export function formatBytesShort(bytes?: number): string {
@@ -58,19 +95,60 @@ export function formatBytesShort(bytes?: number): string {
 export function formatMbShort(bytes?: number): string {
   if (bytes === undefined || bytes === null || !Number.isFinite(bytes) || bytes <= 0) return '0MB';
   const mb = bytes / (1024 * 1024);
+  if (mb >= 1024) return `${(mb / 1024).toFixed(2)}GB`;
   return mb >= 10 ? `${Math.round(mb)}MB` : `${mb.toFixed(1)}MB`;
+}
+
+export function formatSpeedShort(bytesPerSec?: number): string {
+  if (!bytesPerSec || !Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return '';
+  if (bytesPerSec < 1024 * 1024) return `${(bytesPerSec / 1024).toFixed(0)} KB/s`;
+  return `${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`;
+}
+
+export function formatEtaShort(seconds?: number | null): string {
+  if (seconds === undefined || seconds === null || !Number.isFinite(seconds) || seconds <= 0) return '';
+  const s = Math.ceil(seconds);
+  if (s < 60) return `${s}s left`;
+  const mins = Math.floor(s / 60);
+  const rem = s % 60;
+  if (mins < 60) return `${mins}m ${rem}s left`;
+  const hrs = Math.floor(mins / 60);
+  return `${hrs}h ${mins % 60}m left`;
+}
+
+export interface UploadProgressMeta {
+  pct: number;
+  loadedBytes: number;
+  totalBytes: number;
+  speedBps: number;
+  etaSeconds: number | null;
+  partNumber?: number;
+  totalParts?: number;
+  bannerText: string;
 }
 
 export function formatUploadProgressBanner(
   pct: number,
   loadedBytes?: number,
-  totalBytes?: number
+  totalBytes?: number,
+  meta?: Partial<UploadProgressMeta>
 ): string {
   const safePct = Math.max(0, Math.min(100, Math.round(pct)));
+  const speedStr = formatSpeedShort(meta?.speedBps);
+  const etaStr = formatEtaShort(meta?.etaSeconds);
+  const extras = [speedStr, etaStr].filter(Boolean).join(' · ');
+
   if (totalBytes && totalBytes > 0) {
-    return `Uploading ${safePct}% - ${formatMbShort(loadedBytes)} / ${formatMbShort(totalBytes)} - Do not close`;
+    return `Uploading ${safePct}% - ${formatMbShort(loadedBytes)} / ${formatMbShort(totalBytes)}${
+      extras ? ` · ${extras}` : ''
+    } - Do not close`;
   }
-  return `Uploading ${safePct}% - Do not close`;
+  return `Uploading ${safePct}%${extras ? ` · ${extras}` : ''} - Do not close`;
+}
+
+export interface SavedPartETag {
+  PartNumber: number;
+  ETag: string;
 }
 
 interface ResumeEntry {
@@ -78,7 +156,13 @@ interface ResumeEntry {
   key: string;
   uploadId: string;
   publicUrl: string;
+  chunkSize: number;
+  completedParts: SavedPartETag[];
   updatedAt: number;
+}
+
+function getFileFingerprint(file: File, folder: string): string {
+  return `${folder}:${file.name}:${file.size}:${file.lastModified}`;
 }
 
 function readResumeMap(): Record<string, ResumeEntry> {
@@ -95,7 +179,7 @@ function readResumeMap(): Record<string, ResumeEntry> {
 function writeResumeEntry(entry: ResumeEntry): void {
   try {
     const map = readResumeMap();
-    const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+    const cutoff = Date.now() - 48 * 60 * 60 * 1000;
     for (const k of Object.keys(map)) {
       if ((map[k]?.updatedAt || 0) < cutoff) delete map[k];
     }
@@ -106,11 +190,12 @@ function writeResumeEntry(entry: ResumeEntry): void {
   }
 }
 
-function clearResumeEntry(fingerprint: string): void {
+export function clearResumableUpload(file: File, folder = 'movies'): void {
   try {
+    const fp = getFileFingerprint(file, folder);
     const map = readResumeMap();
-    if (map[fingerprint]) {
-      delete map[fingerprint];
+    if (map[fp]) {
+      delete map[fp];
       localStorage.setItem(R2_RESUME_STORAGE_KEY, JSON.stringify(map));
     }
   } catch {
@@ -118,14 +203,37 @@ function clearResumeEntry(fingerprint: string): void {
   }
 }
 
-function makeAbortError(): Error {
-  const err = new Error('Upload cancelled.');
-  err.name = 'AbortError';
+export function getResumableUploadInfo(
+  file: File,
+  folder = 'movies'
+): { uploadedBytes: number; pct: number; completedParts: number } | null {
+  try {
+    const fp = getFileFingerprint(file, folder);
+    const entry = readResumeMap()[fp];
+    if (!entry || !entry.uploadId || !Array.isArray(entry.completedParts) || entry.completedParts.length === 0) {
+      return null;
+    }
+    const chunkSz = entry.chunkSize || R2_CHUNK_SIZE;
+    const uploadedBytes = Math.min(file.size, entry.completedParts.length * chunkSz);
+    const pct = file.size > 0 ? Math.min(99, Math.round((uploadedBytes / file.size) * 100)) : 0;
+    return { uploadedBytes, pct, completedParts: entry.completedParts.length };
+  } catch {
+    return null;
+  }
+}
+
+function makeAbortError(isPause = false): Error {
+  const err = new Error(isPause ? 'Upload paused.' : 'Upload cancelled.');
+  err.name = isPause ? 'PausedError' : 'AbortError';
   return err;
 }
 
-async function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
-  if (signal?.aborted) throw makeAbortError();
+async function sleepWithSignal(
+  ms: number,
+  signal?: AbortSignal,
+  shouldPause?: () => boolean
+): Promise<void> {
+  if (signal?.aborted) throw makeAbortError(shouldPause?.());
   await new Promise<void>((resolve, reject) => {
     const timer = window.setTimeout(() => {
       signal?.removeEventListener('abort', onAbort);
@@ -133,7 +241,7 @@ async function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> 
     }, ms);
     const onAbort = () => {
       window.clearTimeout(timer);
-      reject(makeAbortError());
+      reject(makeAbortError(shouldPause?.()));
     };
     signal?.addEventListener('abort', onAbort, { once: true });
   });
@@ -160,18 +268,19 @@ function putBlobViaXhr(
   opts: {
     onProgress?: (loadedBytes: number) => void;
     signal?: AbortSignal;
+    shouldPause?: () => boolean;
     timeoutMs?: number;
   }
 ): Promise<{ etag: string }> {
   return new Promise((resolve, reject) => {
     if (opts.signal?.aborted) {
-      reject(makeAbortError());
+      reject(makeAbortError(opts.shouldPause?.()));
       return;
     }
 
     const xhr = new XMLHttpRequest();
     xhr.open('PUT', url, true);
-    xhr.timeout = opts.timeoutMs ?? 120000;
+    xhr.timeout = opts.timeoutMs ?? 180000;
 
     const onAbort = () => {
       try {
@@ -179,7 +288,7 @@ function putBlobViaXhr(
       } catch {
         // Ignore
       }
-      reject(makeAbortError());
+      reject(makeAbortError(opts.shouldPause?.()));
     };
     opts.signal?.addEventListener('abort', onAbort, { once: true });
 
@@ -225,72 +334,150 @@ function putBlobViaXhr(
 async function uploadDirectS3Single(
   file: File,
   folder: string,
-  onProgress?: (pct: number, loadedBytes?: number, totalBytes?: number) => void,
-  signal?: AbortSignal
+  onProgress?: (pct: number, loadedBytes?: number, totalBytes?: number, meta?: UploadProgressMeta) => void,
+  options?: { signal?: AbortSignal; shouldPause?: () => boolean }
 ): Promise<string> {
-  onProgress?.(1, 0, file.size);
+  const startedAt = Date.now();
+  const emit = (pct: number, loaded: number) => {
+    const elapsedSec = Math.max(0.25, (Date.now() - startedAt) / 1000);
+    const speedBps = loaded / elapsedSec;
+    const etaSeconds = speedBps > 0 ? Math.max(0, (file.size - loaded) / speedBps) : null;
+    const meta: UploadProgressMeta = {
+      pct,
+      loadedBytes: loaded,
+      totalBytes: file.size,
+      speedBps,
+      etaSeconds,
+      partNumber: 1,
+      totalParts: 1,
+      bannerText: formatUploadProgressBanner(pct, loaded, file.size, { speedBps, etaSeconds }),
+    };
+    onProgress?.(pct, loaded, file.size, meta);
+  };
+
+  emit(1, 0);
   const ticket = await apiJsonPost<{
     key: string;
     uploadUrl: string;
     publicUrl: string;
-  }>('/api/r2/presign-single', { folder, fileName: file.name }, signal);
+  }>(
+    '/api/upload/single-url',
+    {
+      folder,
+      fileName: file.name,
+      contentType: file.type || 'application/octet-stream',
+      fileSize: file.size,
+    },
+    options?.signal
+  );
 
   let lastErr: unknown = null;
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       await putBlobViaXhr(ticket.uploadUrl, file, {
-        signal,
+        signal: options?.signal,
+        shouldPause: options?.shouldPause,
         onProgress: (loaded) => {
-          const pct = file.size > 0 ? Math.min(99, Math.max(1, Math.round((loaded / file.size) * 99))) : 50;
-          onProgress?.(pct, loaded, file.size);
+          const pct =
+            file.size > 0 ? Math.min(99, Math.max(1, Math.round((loaded / file.size) * 99))) : 50;
+          emit(pct, loaded);
         },
       });
-      onProgress?.(100, file.size, file.size);
+      emit(100, file.size);
       return ticket.publicUrl;
     } catch (err) {
-      if ((err as Error)?.name === 'AbortError') throw err;
+      if ((err as Error)?.name === 'AbortError' || (err as Error)?.name === 'PausedError') {
+        throw err;
+      }
       lastErr = err;
-      if (attempt < 2) await sleepWithSignal(1200 * (attempt + 1), signal);
+      if (attempt < 2) await sleepWithSignal(1200 * (attempt + 1), options?.signal, options?.shouldPause);
     }
   }
   throw lastErr instanceof Error ? lastErr : new Error('Direct R2 upload failed.');
 }
 
-async function uploadDirectS3Multipart(
+export async function uploadLargeFile(
   file: File,
-  folder: string,
-  chunkSize: number,
-  onProgress?: (pct: number, loadedBytes?: number, totalBytes?: number) => void,
-  signal?: AbortSignal
+  folder = 'movies',
+  onProgress?: (
+    pct: number,
+    loadedBytes?: number,
+    totalBytes?: number,
+    meta?: UploadProgressMeta
+  ) => void,
+  options?: { signal?: AbortSignal; shouldPause?: () => boolean }
 ): Promise<string> {
-  const effectiveChunk = Math.max(R2_MULTIPART_CHUNK_SIZE, chunkSize || R2_MULTIPART_CHUNK_SIZE);
+  const fileErr = validateUploadFile(file);
+  if (fileErr) {
+    throw new Error(fileErr);
+  }
+
+  let modeInfo: { mode?: string; chunkSize?: number } = { mode: 'worker' };
+  try {
+    const modeRes = await fetch('/api/r2/upload-mode', {
+      method: 'GET',
+      cache: 'no-store',
+      headers: getUploadAuthHeaders(),
+      signal: options?.signal,
+    });
+    if (modeRes.ok) {
+      modeInfo = (await modeRes.json()) as { mode?: string; chunkSize?: number };
+    }
+  } catch (err) {
+    if ((err as Error)?.name === 'AbortError') throw err;
+    modeInfo = { mode: 'worker' };
+  }
+
+  if (modeInfo.mode !== 's3') {
+    if (file.size > 15 * 1024 * 1024) {
+      throw new Error(
+        `Large file (${formatMbShort(file.size)}) requires Direct Browser -> R2 S3 upload (otherwise upload stalls). Open Admin > Settings > R2 SETTINGS, fill all 5 boxes, and click "Test Connection".`
+      );
+    }
+    return uploadViaLegacyWorker(file, folder, onProgress, options?.signal);
+  }
+
+  // Files <= 10MB upload in a single direct presigned PUT
+  if (file.size <= R2_CHUNK_SIZE) {
+    return uploadDirectS3Single(file, folder, onProgress, options);
+  }
+
+  const effectiveChunk = Math.max(R2_CHUNK_SIZE, modeInfo.chunkSize || R2_CHUNK_SIZE);
   const totalParts = Math.ceil(file.size / effectiveChunk);
-  const fingerprint = `${folder}:${file.name}:${file.size}:${file.lastModified}`;
+  const fingerprint = getFileFingerprint(file, folder);
 
   let key = '';
   let uploadId = '';
   let publicUrl = '';
   const completedMap = new Map<number, { etag: string; size: number }>();
 
-  // Check if a previous upload of this exact file was interrupted so we can resume!
+  // Resume from localStorage if this exact file was paused or interrupted
   const existingResume = readResumeMap()[fingerprint];
   if (existingResume?.key && existingResume?.uploadId) {
+    key = existingResume.key;
+    uploadId = existingResume.uploadId;
+    publicUrl = existingResume.publicUrl;
+    for (const p of existingResume.completedParts || []) {
+      if (p.PartNumber > 0 && p.ETag) {
+        const start = (p.PartNumber - 1) * effectiveChunk;
+        const end = Math.min(file.size, start + effectiveChunk);
+        completedMap.set(p.PartNumber, { etag: p.ETag, size: end - start });
+      }
+    }
     try {
-      const existingPartsRes = await apiJsonPost<{
+      const serverParts = await apiJsonPost<{
         parts?: { partNumber: number; etag: string; size: number }[];
-      }>(
-        '/api/r2/multipart/parts',
-        { key: existingResume.key, uploadId: existingResume.uploadId },
-        signal
-      );
-      key = existingResume.key;
-      uploadId = existingResume.uploadId;
-      publicUrl = existingResume.publicUrl;
-      for (const p of existingPartsRes.parts || []) {
-        completedMap.set(p.partNumber, { etag: p.etag, size: p.size });
+      }>('/api/r2/multipart/parts', { key, uploadId }, options?.signal);
+      for (const sp of serverParts.parts || []) {
+        if (sp.partNumber > 0 && sp.etag) {
+          completedMap.set(sp.partNumber, { etag: sp.etag, size: sp.size });
+        }
       }
     } catch {
-      clearResumeEntry(fingerprint);
+      if (completedMap.size === 0) {
+        clearResumableUpload(file, folder);
+        uploadId = '';
+      }
     }
   }
 
@@ -300,13 +487,14 @@ async function uploadDirectS3Multipart(
       key: string;
       publicUrl: string;
     }>(
-      '/api/r2/multipart/create',
+      '/api/upload/start',
       {
         folder,
         fileName: file.name,
         contentType: file.type || 'application/octet-stream',
+        fileSize: file.size,
       },
-      signal
+      options?.signal
     );
     uploadId = started.uploadId;
     key = started.key;
@@ -316,30 +504,82 @@ async function uploadDirectS3Multipart(
       key,
       uploadId,
       publicUrl,
+      chunkSize: effectiveChunk,
+      completedParts: [],
       updatedAt: Date.now(),
     });
   }
 
+  const persistCompletedParts = () => {
+    writeResumeEntry({
+      fingerprint,
+      key,
+      uploadId,
+      publicUrl,
+      chunkSize: effectiveChunk,
+      completedParts: Array.from(completedMap.entries())
+        .map(([PartNumber, info]) => ({ PartNumber, ETag: info.etag }))
+        .sort((a, b) => a.PartNumber - b.PartNumber),
+      updatedAt: Date.now(),
+    });
+  };
+
   const inFlightLoaded = new Map<number, number>();
   const getCompletedBytes = () => {
     let sum = 0;
-    for (const [partNum] of completedMap.entries()) {
+    for (const partNum of completedMap.keys()) {
       const start = (partNum - 1) * effectiveChunk;
       const end = Math.min(file.size, start + effectiveChunk);
       sum += end - start;
     }
     return sum;
   };
-  const emitProgress = () => {
+
+  const initialLoadedBytes = getCompletedBytes();
+  let speedSampleTime = Date.now();
+  let speedSampleBytes = initialLoadedBytes;
+  let smoothedSpeedBps = 0;
+  let lastPartShown = Math.max(1, completedMap.size);
+
+  const emitProgress = (currentPart?: number) => {
+    if (currentPart) lastPartShown = currentPart;
     if (!onProgress) return;
     let active = 0;
     for (const v of inFlightLoaded.values()) active += v;
     const totalLoaded = Math.min(file.size, getCompletedBytes() + active);
+
+    const now = Date.now();
+    const dt = (now - speedSampleTime) / 1000;
+    if (dt >= 0.4) {
+      const deltaBytes = Math.max(0, totalLoaded - speedSampleBytes);
+      const instantSpeed = deltaBytes / dt;
+      smoothedSpeedBps =
+        smoothedSpeedBps > 0 ? smoothedSpeedBps * 0.65 + instantSpeed * 0.35 : instantSpeed;
+      speedSampleTime = now;
+      speedSampleBytes = totalLoaded;
+    }
+
+    const etaSeconds =
+      smoothedSpeedBps > 1024 ? Math.max(0, (file.size - totalLoaded) / smoothedSpeedBps) : null;
     const pct =
       file.size > 0
         ? Math.min(99, Math.max(0, Math.round((totalLoaded / file.size) * 99)))
         : 0;
-    onProgress(pct, totalLoaded, file.size);
+
+    const meta: UploadProgressMeta = {
+      pct,
+      loadedBytes: totalLoaded,
+      totalBytes: file.size,
+      speedBps: smoothedSpeedBps,
+      etaSeconds,
+      partNumber: lastPartShown,
+      totalParts,
+      bannerText: formatUploadProgressBanner(pct, totalLoaded, file.size, {
+        speedBps: smoothedSpeedBps,
+        etaSeconds,
+      }),
+    };
+    onProgress(pct, totalLoaded, file.size, meta);
   };
 
   emitProgress();
@@ -347,20 +587,6 @@ async function uploadDirectS3Multipart(
   const missingParts: number[] = [];
   for (let p = 1; p <= totalParts; p++) {
     if (!completedMap.has(p)) missingParts.push(p);
-  }
-
-  // Presign all missing chunk URLs in batches of 50 (never sends file bytes through Vercel!)
-  const presignedUrls = new Map<number, string>();
-  for (let i = 0; i < missingParts.length; i += 50) {
-    const batch = missingParts.slice(i, i + 50);
-    const signed = await apiJsonPost<{ urls: Record<string, string> }>(
-      '/api/r2/multipart/sign-parts',
-      { key, uploadId, partNumbers: batch },
-      signal
-    );
-    for (const [numStr, url] of Object.entries(signed.urls || {})) {
-      presignedUrls.set(Number(numStr), url);
-    }
   }
 
   let nextIdx = 0;
@@ -371,26 +597,26 @@ async function uploadDirectS3Multipart(
     const end = Math.min(file.size, start + effectiveChunk);
     const chunkBlob = file.slice(start, end);
 
-    for (let attempt = 0; attempt < 4; attempt++) {
-      if (signal?.aborted) throw makeAbortError();
+    // Initial attempt + 3 retries = up to 4 tries total
+    for (let attempt = 0; attempt <= 3; attempt++) {
+      if (options?.signal?.aborted) throw makeAbortError(options?.shouldPause?.());
       try {
-        let putUrl = presignedUrls.get(partNumber);
-        if (!putUrl) {
-          const refreshed = await apiJsonPost<{ urls: Record<string, string> }>(
-            '/api/r2/multipart/sign-parts',
-            { key, uploadId, partNumbers: [partNumber] },
-            signal
-          );
-          putUrl = refreshed.urls[String(partNumber)];
+        const partTicket = await apiJsonPost<{ url: string }>(
+          '/api/upload/part-url',
+          { key, uploadId, partNumber },
+          options?.signal
+        );
+        if (!partTicket.url) {
+          throw new Error(`Missing presigned URL for part #${partNumber}`);
         }
-        if (!putUrl) throw new Error(`Missing presigned URL for chunk #${partNumber}`);
 
-        const res = await putBlobViaXhr(putUrl, chunkBlob, {
-          signal,
-          timeoutMs: 120000,
+        const res = await putBlobViaXhr(partTicket.url, chunkBlob, {
+          signal: options?.signal,
+          shouldPause: options?.shouldPause,
+          timeoutMs: 180000,
           onProgress: (loaded) => {
             inFlightLoaded.set(partNumber, loaded);
-            emitProgress();
+            emitProgress(partNumber);
           },
         });
         inFlightLoaded.delete(partNumber);
@@ -398,21 +624,25 @@ async function uploadDirectS3Multipart(
           etag: res.etag,
           size: end - start,
         });
-        emitProgress();
+        persistCompletedParts();
+        emitProgress(partNumber);
         return;
       } catch (err) {
         inFlightLoaded.delete(partNumber);
-        if ((err as Error)?.name === 'AbortError') throw err;
+        if ((err as Error)?.name === 'AbortError' || (err as Error)?.name === 'PausedError') {
+          throw err;
+        }
         if (attempt === 3) throw err;
-        await sleepWithSignal(1200 * (attempt + 1), signal);
+        await sleepWithSignal(1500 * (attempt + 1), options?.signal, options?.shouldPause);
       }
     }
   };
 
-  const workerCount = Math.min(2, missingParts.length);
+  // Upload 3 parts in parallel
+  const workerCount = Math.min(3, missingParts.length);
   const runners = Array.from({ length: workerCount }, async () => {
     while (!fatalError) {
-      if (signal?.aborted) throw makeAbortError();
+      if (options?.signal?.aborted) throw makeAbortError(options?.shouldPause?.());
       const idx = nextIdx++;
       if (idx >= missingParts.length) break;
       const partNumber = missingParts[idx];
@@ -428,9 +658,15 @@ async function uploadDirectS3Multipart(
   try {
     await Promise.all(runners);
   } catch (err) {
-    if ((err as Error)?.name === 'AbortError') {
-      clearResumeEntry(fingerprint);
-      fetch('/api/r2/multipart/abort', {
+    const errName = (err as Error)?.name;
+    if (errName === 'PausedError' || options?.shouldPause?.()) {
+      // Keep localStorage resume state intact so user can Resume without losing progress!
+      persistCompletedParts();
+      throw err;
+    }
+    if (errName === 'AbortError') {
+      clearResumableUpload(file, folder);
+      fetch('/api/upload/abort', {
         method: 'POST',
         headers: getUploadAuthHeaders(),
         body: JSON.stringify({ key, uploadId }),
@@ -439,36 +675,50 @@ async function uploadDirectS3Multipart(
     throw err;
   }
 
-  // Fallback check if any part response didn't expose ETag header due to browser policy
+  // Fallback check if any ETag header wasn't exposed cleanly
   const needsEtagLookup = Array.from(completedMap.values()).some((v) => !v.etag);
   if (needsEtagLookup) {
     const listed = await apiJsonPost<{
       parts?: { partNumber: number; etag: string; size: number }[];
-    }>('/api/r2/multipart/parts', { key, uploadId }, signal);
+    }>('/api/r2/multipart/parts', { key, uploadId }, options?.signal);
     for (const p of listed.parts || []) {
       completedMap.set(p.partNumber, { etag: p.etag, size: p.size });
     }
   }
 
-  const finalParts = Array.from(completedMap.entries())
-    .map(([partNumber, info]) => ({ partNumber, etag: info.etag }))
-    .sort((a, b) => a.partNumber - b.partNumber);
+  const finalParts: SavedPartETag[] = Array.from(completedMap.entries())
+    .map(([PartNumber, info]) => ({ PartNumber, ETag: info.etag }))
+    .sort((a, b) => a.PartNumber - b.PartNumber);
 
   const completed = await apiJsonPost<{ publicUrl: string }>(
-    '/api/r2/multipart/complete',
+    '/api/upload/complete',
     { key, uploadId, parts: finalParts },
-    signal
+    options?.signal
   );
 
-  clearResumeEntry(fingerprint);
-  onProgress?.(100, file.size, file.size);
+  clearResumableUpload(file, folder);
+  onProgress?.(100, file.size, file.size, {
+    pct: 100,
+    loadedBytes: file.size,
+    totalBytes: file.size,
+    speedBps: smoothedSpeedBps,
+    etaSeconds: 0,
+    partNumber: totalParts,
+    totalParts,
+    bannerText: `Uploaded 100% - ${formatMbShort(file.size)}`,
+  });
   return completed.publicUrl || publicUrl;
 }
 
 async function uploadViaLegacyWorker(
   file: File,
   folder: string,
-  onProgress?: (pct: number, loadedBytes?: number, totalBytes?: number) => void,
+  onProgress?: (
+    pct: number,
+    loadedBytes?: number,
+    totalBytes?: number,
+    meta?: UploadProgressMeta
+  ) => void,
   signal?: AbortSignal
 ): Promise<string> {
   const uploadUrl = `${R2_UPLOAD_WORKER_URL}/upload`;
@@ -478,6 +728,8 @@ async function uploadViaLegacyWorker(
   formData.append('file', file, uniqueName);
   formData.append('bucket', R2_BUCKET_NAME);
   formData.append('folder', folder);
+
+  const startedAt = Date.now();
 
   return new Promise<string>((resolve, reject) => {
     if (signal?.aborted) {
@@ -501,7 +753,20 @@ async function uploadViaLegacyWorker(
       if (!onProgress) return;
       if (event.lengthComputable && event.total > 0) {
         const pct = Math.min(98, Math.max(1, Math.round((event.loaded / event.total) * 98)));
-        onProgress(pct, event.loaded, event.total);
+        const elapsed = Math.max(0.25, (Date.now() - startedAt) / 1000);
+        const speedBps = event.loaded / elapsed;
+        const etaSeconds = speedBps > 0 ? Math.max(0, (event.total - event.loaded) / speedBps) : null;
+        onProgress(pct, event.loaded, event.total, {
+          pct,
+          loadedBytes: event.loaded,
+          totalBytes: event.total,
+          speedBps,
+          etaSeconds,
+          bannerText: formatUploadProgressBanner(pct, event.loaded, event.total, {
+            speedBps,
+            etaSeconds,
+          }),
+        });
       } else {
         onProgress(35, event.loaded || 0, file.size || 0);
       }
@@ -540,7 +805,14 @@ async function uploadViaLegacyWorker(
         return;
       }
 
-      onProgress?.(100, file.size, file.size);
+      onProgress?.(100, file.size, file.size, {
+        pct: 100,
+        loadedBytes: file.size,
+        totalBytes: file.size,
+        speedBps: 0,
+        etaSeconds: 0,
+        bannerText: `Uploaded 100% - ${formatMbShort(file.size)}`,
+      });
       resolve(rawUrl);
     };
 
@@ -562,48 +834,13 @@ async function uploadViaLegacyWorker(
 export async function uploadFileToR2(
   file: File,
   folder = 'movies',
-  onProgress?: (pct: number, loadedBytes?: number, totalBytes?: number) => void,
-  options?: { signal?: AbortSignal }
+  onProgress?: (
+    pct: number,
+    loadedBytes?: number,
+    totalBytes?: number,
+    meta?: UploadProgressMeta
+  ) => void,
+  options?: { signal?: AbortSignal; shouldPause?: () => boolean }
 ): Promise<string> {
-  if (!file) {
-    throw new Error('No file selected for R2 upload.');
-  }
-
-  let modeInfo: { mode?: string; chunkSize?: number } = { mode: 'worker' };
-  try {
-    const modeRes = await fetch('/api/r2/upload-mode', {
-      method: 'GET',
-      cache: 'no-store',
-      headers: adminAuthTokenForUpload ? { Authorization: `Bearer ${adminAuthTokenForUpload}` } : {},
-      signal: options?.signal,
-    });
-    if (modeRes.ok) {
-      modeInfo = (await modeRes.json()) as { mode?: string; chunkSize?: number };
-    }
-  } catch (err) {
-    if ((err as Error)?.name === 'AbortError') throw err;
-    modeInfo = { mode: 'worker' };
-  }
-
-  if (modeInfo.mode === 's3') {
-    if (file.size < R2_MULTIPART_CHUNK_SIZE) {
-      return uploadDirectS3Single(file, folder, onProgress, options?.signal);
-    }
-    return uploadDirectS3Multipart(
-      file,
-      folder,
-      modeInfo.chunkSize || R2_MULTIPART_CHUNK_SIZE,
-      onProgress,
-      options?.signal
-    );
-  }
-
-  // Prevent large movies from stalling at ~5% via Worker/proxy limit
-  if (file.size > 15 * 1024 * 1024) {
-    throw new Error(
-      `Large file (${formatMbShort(file.size)}) requires Direct Browser -> R2 S3 upload (otherwise upload gets stuck at 5%). Open Admin > Settings > R2 SETTINGS, fill the 5 boxes, and click "Test Connection".`
-    );
-  }
-
-  return uploadViaLegacyWorker(file, folder, onProgress, options?.signal);
+  return uploadLargeFile(file, folder, onProgress, options);
 }

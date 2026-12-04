@@ -18,15 +18,19 @@ import {
   BRAND_LOGO_URL,
   isVipLabel,
   loadState,
+  loadStoredAuth,
   LOCKED_ADMIN_EMAIL,
   openMediaDB,
   resolveMediaUrl,
   saveState,
   triggerDirectFileDownload,
+  triggerUrlDownloadOnly,
 } from './storage';
 import { clearOldCachesAndCheckUpdates } from './cacheSync';
 import {
   deletePaymentRequest,
+  fetchAppVersion,
+  fetchCurrentMe,
   fetchMoreMovies,
   fetchPaymentRequests,
   fetchPublicCatalog,
@@ -34,8 +38,9 @@ import {
   insertPaymentRequest,
   loginAdmin,
   loginCustomer,
-  setAdminBearerToken,
-  setCustomerBearerToken,
+  logoutAuthSession,
+  requestPresignedDownloadUrl,
+  setUnauthorizedHandler,
   syncStateChangesToServer,
   updatePaymentRequest,
   verifyPesapalPayment,
@@ -85,11 +90,15 @@ export default function App() {
   const [isOfflineMode, setIsOfflineMode] = useState(false);
   const [retryCooldownSeconds, setRetryCooldownSeconds] = useState(0);
   const [paymentRequestsError, setPaymentRequestsError] = useState<string | null>(null);
+  const [authLoading, setAuthLoading] = useState<boolean>(() => Boolean(loadStoredAuth()?.token));
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<number>(() => Date.now());
   const latestStateRef = useRef<AppState>(state);
   latestStateRef.current = state;
   const initialMountFetchedRef = useRef(false);
   const isFetchingCatalogRef = useRef(false);
   const isLoadingMoreRef = useRef(false);
+  const knownVersionRef = useRef<number>(0);
+  const suppressNextLiveToastRef = useRef<boolean>(false);
 
   useEffect(() => {
     openMediaDB();
@@ -109,6 +118,7 @@ export default function App() {
       preferCacheFirst?: boolean;
       isHomepage?: boolean;
       limit?: number;
+      version?: number;
     }) => {
       if (isFetchingCatalogRef.current && !options?.bypassCache) return false;
       isFetchingCatalogRef.current = true;
@@ -119,6 +129,7 @@ export default function App() {
           isHomepage: Boolean(options?.isHomepage),
           limit: options?.limit ?? 20,
           offset: 0,
+          version: options?.version,
           onMoviesReady: (moviesPatch, pagination) => {
             setCatalogError(null);
             setIsOfflineMode(false);
@@ -143,6 +154,14 @@ export default function App() {
               : res.error || null
           );
           return false;
+        }
+        if (typeof res.version === 'number' && res.version > knownVersionRef.current) {
+          knownVersionRef.current = res.version;
+        }
+        if (typeof res.updatedAt === 'number' && res.updatedAt > 0) {
+          setLastUpdatedAt(res.updatedAt);
+        } else {
+          setLastUpdatedAt(Date.now());
         }
         setCatalogError(null);
         setIsOfflineMode(false);
@@ -216,7 +235,7 @@ export default function App() {
       }
       if (!res.ok) {
         if (res.status === 401 && latestStateRef.current.isAdminLoggedIn) {
-          setAdminBearerToken(null);
+          logoutAuthSession();
           setState((prev) => ({
             ...prev,
             isAdminLoggedIn: false,
@@ -296,9 +315,103 @@ export default function App() {
     return true;
   }, []);
 
-  // FETCH MOVIES ONLY ONCE WHEN HOMEPAGE OPENS (NEVER ON UN-AUTHED /admin LOGIN OR IN A LOOP)
+  // FIX 4: Restore and verify stored JWT session via /api/me on page load (401 ONLY clears auth)
   useEffect(() => {
-    if (isAdminRoute && !latestStateRef.current.isAdminLoggedIn) {
+    setUnauthorizedHandler(() => {
+      setState((prev) => {
+        const next: AppState = {
+          ...prev,
+          isAdminLoggedIn: false,
+          currentUser: null,
+        };
+        latestStateRef.current = next;
+        saveState(next);
+        return next;
+      });
+      setToastMessage('Session expired. Please sign in again.');
+    });
+
+    const stored = loadStoredAuth();
+    if (!stored?.token) {
+      setAuthLoading(false);
+      return () => setUnauthorizedHandler(null);
+    }
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetchCurrentMe();
+        if (cancelled) return;
+        if (res.ok && res.user) {
+          const u = res.user;
+          setState((prev) => {
+            const next: AppState = u.isAdmin
+              ? {
+                  ...prev,
+                  isAdminLoggedIn: true,
+                  adminEmail: u.email || prev.adminEmail || LOCKED_ADMIN_EMAIL,
+                  currentUser: {
+                    id: u.id || 'admin_primary',
+                    name: u.name || 'Admin',
+                    phone: u.phone || 'Admin',
+                    email: u.email || LOCKED_ADMIN_EMAIL,
+                    role: 'admin',
+                    subscribed: true,
+                    plan: 'Admin',
+                    status: 'approved',
+                    expiry: Date.now() + 365 * 86400000,
+                  },
+                }
+              : {
+                  ...prev,
+                  isAdminLoggedIn: false,
+                  currentUser: {
+                    id: u.id,
+                    name: u.name,
+                    phone: u.phone,
+                    email: u.email,
+                    role: 'customer',
+                    subscribed: Boolean(u.subscribed),
+                    plan: u.plan,
+                    status: u.status || 'approved',
+                    expiry: Number(u.expiry || 0),
+                  },
+                };
+            latestStateRef.current = next;
+            saveState(next);
+            return next;
+          });
+        } else if (res.status === 401) {
+          // Only HTTP 401 clears stored token and redirects to Signin
+          setState((prev) => {
+            const next: AppState = {
+              ...prev,
+              isAdminLoggedIn: false,
+              currentUser: null,
+            };
+            latestStateRef.current = next;
+            saveState(next);
+            return next;
+          });
+        }
+        // On 403 or network/5xx error: keep hydrated local session rather than bouncing to Signin
+      } finally {
+        if (!cancelled) {
+          setAuthLoading(false);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      setUnauthorizedHandler(null);
+    };
+  }, []);
+
+  // FETCH MOVIES ONCE WHEN HOMEPAGE OPENS OR ADMIN AUTH IS VERIFIED (NEVER BEFORE AUTH CHECK FINISHES ON /admin)
+  useEffect(() => {
+    if (isAdminRoute && authLoading) return;
+    if (isAdminRoute && !state.isAdminLoggedIn) {
       setIsCatalogLoading(false);
       return;
     }
@@ -319,7 +432,107 @@ export default function App() {
     return () => {
       if (paymentTimer) window.clearTimeout(paymentTimer);
     };
-  }, [isAdminRoute, refreshCatalog, refreshPaymentRequests]);
+  }, [isAdminRoute, authLoading, state.isAdminLoggedIn, refreshCatalog, refreshPaymentRequests]);
+
+  // FIX 5: Instant real-time SSE (/api/live) + 10s /api/version fallback polling for zero-delay catalog sync
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let es: EventSource | null = null;
+    let reconnectTimer: number | undefined;
+    let closed = false;
+
+    const applyRemoteVersion = (incomingVersion: number, incomingUpdatedAt: number, isMutationEvent: boolean) => {
+      if (!Number.isFinite(incomingVersion) || incomingVersion <= 0) return;
+      if (incomingVersion <= knownVersionRef.current) return;
+
+      const hadVersionBefore = knownVersionRef.current > 0;
+      knownVersionRef.current = incomingVersion;
+      if (incomingUpdatedAt > 0) {
+        setLastUpdatedAt(incomingUpdatedAt);
+      }
+
+      if (isMutationEvent && hadVersionBefore) {
+        if (suppressNextLiveToastRef.current) {
+          suppressNextLiveToastRef.current = false;
+        } else {
+          setToastMessage('New update - VJ Emma just added something!');
+        }
+        refreshCatalog({
+          bypassCache: true,
+          version: incomingVersion,
+          limit: Math.max(20, latestStateRef.current.movies.length || 20),
+        });
+      }
+    };
+
+    const connectSse = () => {
+      if (closed || typeof EventSource === 'undefined') return;
+      try {
+        es = new EventSource('/api/live');
+        const handleSsePayload = (raw: string, fallbackType?: 'CONNECTED' | 'DATA_UPDATED') => {
+          try {
+            const payload = JSON.parse(raw || '{}') as {
+              type?: string;
+              version?: number;
+              updatedAt?: number;
+            };
+            const kind = payload.type || fallbackType || 'DATA_UPDATED';
+            if (kind === 'CONNECTED') {
+              if (payload.version && payload.version > knownVersionRef.current) {
+                const isMutation = knownVersionRef.current > 0;
+                applyRemoteVersion(
+                  Number(payload.version),
+                  Number(payload.updatedAt || Date.now()),
+                  isMutation
+                );
+              }
+            } else if (kind === 'DATA_UPDATED') {
+              applyRemoteVersion(
+                Number(payload.version || knownVersionRef.current + 1),
+                Number(payload.updatedAt || Date.now()),
+                true
+              );
+            }
+          } catch {
+            // Ignore malformed SSE payload
+          }
+        };
+
+        es.onmessage = (ev) => handleSsePayload(ev.data);
+        es.addEventListener('CONNECTED', (ev) => handleSsePayload((ev as MessageEvent).data, 'CONNECTED'));
+        es.addEventListener('DATA_UPDATED', (ev) => handleSsePayload((ev as MessageEvent).data, 'DATA_UPDATED'));
+        es.onerror = () => {
+          es?.close();
+          es = null;
+          if (!closed && !reconnectTimer) {
+            reconnectTimer = window.setTimeout(() => {
+              reconnectTimer = undefined;
+              connectSse();
+            }, 3000);
+          }
+        };
+      } catch {
+        // Fallback polling below keeps updates flowing even if EventSource fails
+      }
+    };
+
+    connectSse();
+
+    const versionPollInterval = window.setInterval(async () => {
+      const info = await fetchAppVersion();
+      if (info.ok && info.version > knownVersionRef.current) {
+        const isMutation = knownVersionRef.current > 0;
+        applyRemoteVersion(info.version, info.updatedAt || Date.now(), isMutation);
+      }
+    }, 10000);
+
+    return () => {
+      closed = true;
+      if (reconnectTimer) window.clearTimeout(reconnectTimer);
+      window.clearInterval(versionPollInterval);
+      es?.close();
+    };
+  }, [refreshCatalog]);
 
   useEffect(() => {
     const onPopState = () => {
@@ -489,8 +702,23 @@ export default function App() {
       saveState(next);
       setState(next);
       syncStateChangesToServer(prev, next).then((res) => {
-        if (!res.ok && next.isAdminLoggedIn) {
-          showToast(`Sync warning: ${res.error || 'Could not sync'}`);
+        if (!res.ok) {
+          if (next.isAdminLoggedIn) {
+            showToast(`Sync warning: ${res.error || 'Could not sync'}`);
+          }
+          return;
+        }
+        if (typeof res.version === 'number' && res.version > 0) {
+          knownVersionRef.current = Math.max(knownVersionRef.current, res.version);
+          if (typeof res.updatedAt === 'number' && res.updatedAt > 0) {
+            setLastUpdatedAt(res.updatedAt);
+          } else {
+            setLastUpdatedAt(Date.now());
+          }
+          if (next.isAdminLoggedIn) {
+            suppressNextLiveToastRef.current = true;
+            showToast('Saved! Live for all viewers.');
+          }
         }
       });
     },
@@ -618,36 +846,46 @@ export default function App() {
     await refreshPaymentRequests({ forceAdmin: true });
   }, [refreshPaymentRequests]);
 
-  const handleAdminLoginSubmit = async (email: string, password: string, phone?: string) => {
+  const handleAdminLoginSubmit = async (
+    email: string,
+    password: string,
+    phone?: string,
+    rememberMe = true
+  ) => {
     const cleanEmail = email.trim().toLowerCase();
     if (!cleanEmail || !password) {
       showToast('Enter Admin Email or Phone Number and Password.');
       return;
     }
 
-    // 1. Login ONLY checks email/phone + password in users table
-    const res = await loginAdmin(cleanEmail, password, phone);
+    // 1. Login checks credentials & persists 7-day JWT + user in localStorage
+    const res = await loginAdmin(cleanEmail, password, phone, rememberMe);
     if (!res.ok) {
       showToast(res.error || 'Invalid Admin credentials.');
       return;
     }
 
     const adminUser = {
+      id: res.user?.id || 'admin_primary',
+      name: res.user?.name || 'Admin',
       phone: res.phone || 'Admin',
       email: res.email || LOCKED_ADMIN_EMAIL,
       role: 'admin' as const,
       subscribed: true,
       plan: 'Admin',
+      status: 'approved' as const,
       expiry: Date.now() + 365 * 86400000,
     };
     const nextAdminState: AppState = {
       ...latestStateRef.current,
-      adminEmail: LOCKED_ADMIN_EMAIL,
+      adminEmail: adminUser.email || LOCKED_ADMIN_EMAIL,
       isAdminLoggedIn: true,
       currentUser: adminUser,
     };
     latestStateRef.current = nextAdminState;
+    saveState(nextAdminState);
     setState(nextAdminState);
+    setAuthLoading(false);
     setPendingPlansAfterAuth(false);
     setAuthModalOpen(false);
     setIsAdminRoute(true);
@@ -719,13 +957,15 @@ export default function App() {
   };
 
   const handleLogout = () => {
-    setAdminBearerToken(null);
-    setCustomerBearerToken(null);
-    updateState((prev) => ({
-      ...prev,
+    logoutAuthSession();
+    const next: AppState = {
+      ...latestStateRef.current,
       currentUser: null,
       isAdminLoggedIn: false,
-    }));
+    };
+    latestStateRef.current = next;
+    saveState(next);
+    setState(next);
     setPendingPlansAfterAuth(false);
     setPendingVipTitle(undefined);
     setPlansModalOpen(false);
@@ -1029,9 +1269,43 @@ export default function App() {
     return extMatch ? `${base}.${extMatch[1].toLowerCase()}` : `${base}.mp4`;
   };
 
-  const triggerDirectDownload = (videoUrl: string, fileName: string) => {
-    triggerDirectFileDownload(videoUrl, fileName);
-    showToast('Starting download...');
+  const triggerDirectDownload = async (
+    rawVideoUrl: string,
+    fileName: string,
+    itemTitle?: string
+  ) => {
+    if (!rawVideoUrl) {
+      showToast('No downloadable video source attached.');
+      return;
+    }
+    // Never open PlayerModal when downloading! Resolve presigned R2 attachment link first.
+    if (rawVideoUrl.startsWith('idb://') || rawVideoUrl.startsWith('blob:')) {
+      const localResolved = await resolveMediaUrl(rawVideoUrl);
+      if (localResolved) {
+        triggerDirectFileDownload(localResolved, fileName);
+        showToast('Starting download...');
+      }
+      return;
+    }
+
+    showToast('Preparing direct download...');
+    const presigned = await requestPresignedDownloadUrl(rawVideoUrl, fileName);
+    if (presigned.ok && presigned.downloadUrl) {
+      triggerUrlDownloadOnly(presigned.downloadUrl, fileName);
+      showToast('Download started!');
+      return;
+    }
+
+    if (presigned.status === 401 || presigned.status === 403) {
+      setVipPopupTitle(itemTitle || fileName);
+      setVipPopupOpen(true);
+      showToast(presigned.error || 'Pay to Download — Choose a subscription plan.');
+      return;
+    }
+
+    // Fallback for external/direct HTTP links if R2 key presign was not applicable
+    triggerDirectFileDownload(rawVideoUrl, fileName);
+    showToast('Starting direct download...');
   };
 
   const guardPlaybackAccess = (
@@ -1085,13 +1359,13 @@ export default function App() {
     const m = state.movies.find((x) => x.id === movieId);
     if (!m) return;
     const isVipPoster = isVipLabel(m.label);
-    if (!guardPlaybackAccess('movies', isVipPoster, m.title)) return;
-    const url = m.video?.startsWith('idb://') ? await resolveMediaUrl(m.video) : (m.video || '');
-    if (!url) {
+    if (!guardPlaybackAccess('downloads', isVipPoster, m.title)) return;
+    const rawUrl = (m.video || '').trim();
+    if (!rawUrl) {
       showToast('No downloadable video source attached to this title.');
       return;
     }
-    triggerDirectDownload(url, buildDownloadFileName(m.title, url));
+    await triggerDirectDownload(rawUrl, buildDownloadFileName(m.title, rawUrl), m.title);
   };
 
   const handleRequestWatchEpisode = async (episodeId: string) => {
@@ -1121,13 +1395,13 @@ export default function App() {
     const season = state.seasons.find((s) => s.id === ep.seasonId);
     const isVipSeason = isVipLabel(season?.label);
     const titleLabel = season ? `${season.seriesTitle} · Ep ${ep.episodeNumber}` : ep.title;
-    if (!guardPlaybackAccess('episodes', isVipSeason, titleLabel)) return;
-    const url = ep.video?.startsWith('idb://') ? await resolveMediaUrl(ep.video) : (ep.video || '');
-    if (!url) {
+    if (!guardPlaybackAccess('downloads', isVipSeason, titleLabel)) return;
+    const rawUrl = (ep.video || '').trim();
+    if (!rawUrl) {
       showToast('No downloadable video source attached to this episode.');
       return;
     }
-    triggerDirectDownload(url, buildDownloadFileName(ep.title, url));
+    await triggerDirectDownload(rawUrl, buildDownloadFileName(ep.title, rawUrl), titleLabel);
   };
 
   const handleTapLockedVipSeason = (season: Season) => {
@@ -1336,7 +1610,14 @@ export default function App() {
 
       {/* MAIN CONTAINER */}
       <main className="mx-auto min-h-screen w-full max-w-[1200px] pb-[84px] pt-16">
-        {isAdminRoute && !state.isAdminLoggedIn ? (
+        {(isAdminRoute || currentView === 'admin') && authLoading ? (
+          <div className="flex min-h-[60vh] flex-col items-center justify-center gap-3 px-4 text-center">
+            <div className="h-10 w-10 animate-spin rounded-full border-4 border-[#6a0dad] border-t-[#d4af37]" />
+            <div className="font-display text-sm font-bold text-[#f0cf65]">
+              Verifying session...
+            </div>
+          </div>
+        ) : isAdminRoute && !state.isAdminLoggedIn ? (
           <AdminLoginPage
             onSubmit={handleAdminLoginSubmit}
             onReturnSite={() => switchView('home')}
@@ -1372,6 +1653,7 @@ export default function App() {
             {currentView === 'home' && (
               <HomeView
                 state={state}
+                lastUpdatedAt={lastUpdatedAt}
                 isSubscribed={isSubscribed}
                 isCatalogLoading={isCatalogLoading}
                 hasMoreMovies={hasMoreMovies}
@@ -1406,6 +1688,7 @@ export default function App() {
             {currentView === 'movies' && (
               <MoviesView
                 state={state}
+                lastUpdatedAt={lastUpdatedAt}
                 isSubscribed={isSubscribed}
                 isCatalogLoading={isCatalogLoading}
                 hasMoreMovies={hasMoreMovies}
@@ -1429,6 +1712,7 @@ export default function App() {
             {currentView === 'series' && (
               <SeriesView
                 state={state}
+                lastUpdatedAt={lastUpdatedAt}
                 seasons={state.seasons}
                 episodes={state.episodes}
                 socialLinksRaw={state.settings.socialLinks}
@@ -1451,6 +1735,7 @@ export default function App() {
             {currentView === 'livetv' && (
               <LiveTvView
                 state={state}
+                lastUpdatedAt={lastUpdatedAt}
                 onWatchChannel={handleRequestWatchLiveTv}
                 onLike={handleToggleLike}
                 onShare={handleShareMovie}
@@ -1618,6 +1903,9 @@ export default function App() {
         canDownload={isSubscribed}
         onClose={() => setActivePlayerMedia(null)}
         onNotify={showToast}
+        onDownloadMedia={async (media) => {
+          await triggerDirectDownload(media.videoUrl, media.fileName, media.title);
+        }}
         onRequireVipPay={() => {
           const title = activePlayerMedia?.title;
           setActivePlayerMedia(null);

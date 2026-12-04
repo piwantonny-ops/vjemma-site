@@ -9,6 +9,8 @@ import {
   Film,
   Link2,
   Loader2,
+  Pause,
+  Play,
   Save,
   Upload,
   X,
@@ -21,7 +23,12 @@ import {
   testR2S3Settings,
   updateAdminPassword,
 } from '../apiClient';
-import { formatBytesShort, formatUploadProgressBanner, uploadFileToR2 } from '../r2Upload';
+import {
+  formatBytesShort,
+  formatUploadProgressBanner,
+  getResumableUploadInfo,
+  uploadLargeFile,
+} from '../r2Upload';
 import {
   DEFAULT_CATEGORY_LINE,
   DEFAULT_GENRE_LINE,
@@ -122,6 +129,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [uploadPct, setUploadPct] = useState(0);
   const [uploadStatus, setUploadStatus] = useState('Ready');
   const [uploadInProgress, setUploadInProgress] = useState(false);
+  const [movieUploadPaused, setMovieUploadPaused] = useState(false);
   const [movieUploadReady, setMovieUploadReady] = useState(false);
   const [uploadTransferText, setUploadTransferText] = useState('');
   const [uploadErrorText, setUploadErrorText] = useState('');
@@ -132,6 +140,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const videoFileRef = useRef<HTMLInputElement | null>(null);
   const movieVideoLinkRef = useRef<HTMLInputElement | null>(null);
   const movieUploadAbortRef = useRef<AbortController | null>(null);
+  const movieUploadPauseRef = useRef(false);
   const settingsPosterFileRef = useRef<HTMLInputElement | null>(null);
   const settingsVideoFileRef = useRef<HTMLInputElement | null>(null);
 
@@ -142,6 +151,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [bannerTitle, setBannerTitle] = useState('');
   const [bannerSubText, setBannerSubText] = useState('');
   const [bannerButtonText, setBannerButtonText] = useState('');
+  const [bannerUploadStatus, setBannerUploadStatus] = useState('');
   const bannerFileRef = useRef<HTMLInputElement | null>(null);
 
   /* --- SERIES STATE --- */
@@ -176,12 +186,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [episodeUploadPct, setEpisodeUploadPct] = useState(0);
   const [episodeUploadStatus, setEpisodeUploadStatus] = useState('Ready');
   const [episodeUploadInProgress, setEpisodeUploadInProgress] = useState(false);
+  const [episodeUploadPaused, setEpisodeUploadPaused] = useState(false);
   const [episodeUploadReady, setEpisodeUploadReady] = useState(false);
   const [episodeUploadTransferText, setEpisodeUploadTransferText] = useState('');
   const [episodeUploadError, setEpisodeUploadError] = useState('');
   const episodeVideoFileRef = useRef<HTMLInputElement | null>(null);
   const episodeVideoLinkRef = useRef<HTMLInputElement | null>(null);
   const episodeUploadAbortRef = useRef<AbortController | null>(null);
+  const episodeUploadPauseRef = useRef(false);
 
   /* --- LIVE TV STATE --- */
   const [editTvId, setEditTvId] = useState('');
@@ -191,6 +203,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [tvPosterLink, setTvPosterLink] = useState('');
   const [tvPosterPreview, setTvPosterPreview] = useState('');
   const [tvPosterRemoved, setTvPosterRemoved] = useState(false);
+  const [tvUploadStatus, setTvUploadStatus] = useState('');
   const tvPosterFileRef = useRef<HTMLInputElement | null>(null);
 
   /* --- PAYMENT PLANS STATE (NAME, PRICE, DAYS) --- */
@@ -465,9 +478,26 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     onNotify('Poster removed. Tap SAVE MOVIE to apply.');
   };
 
+  const pauseMovieUpload = () => {
+    movieUploadPauseRef.current = true;
+    movieUploadAbortRef.current?.abort();
+  };
+
   const cancelMovieUpload = () => {
+    movieUploadPauseRef.current = false;
     movieUploadAbortRef.current?.abort();
     movieUploadAbortRef.current = null;
+    setMovieUploadPaused(false);
+  };
+
+  const resumeMovieUpload = () => {
+    const file = selectedVideoFile || videoFileRef.current?.files?.[0] || settingsVideoFileRef.current?.files?.[0];
+    if (file) {
+      void startMovieVideoFileUpload(file);
+    } else {
+      onNotify('Select the same video file to resume upload from where it stopped.');
+      videoFileRef.current?.click();
+    }
   };
 
   const startMovieVideoFileUpload = async (fileToUpload: File) => {
@@ -477,28 +507,40 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       return;
     }
 
+    movieUploadPauseRef.current = false;
+    setMovieUploadPaused(false);
     const controller = new AbortController();
     movieUploadAbortRef.current = controller;
+
+    const resumeInfo = getResumableUploadInfo(fileToUpload, 'movies');
+    const initialPct = resumeInfo ? Math.max(1, resumeInfo.pct) : 1;
+    const initialLoaded = resumeInfo ? resumeInfo.uploadedBytes : 0;
 
     setUploadInProgress(true);
     setMovieUploadReady(false);
     setUploadErrorText('');
-    setUploadPct(1);
-    setUploadTransferText(formatUploadProgressBanner(1, 0, fileToUpload.size));
-    setUploadStatus(formatUploadProgressBanner(1, 0, fileToUpload.size));
+    setUploadPct(initialPct);
+    const startBanner = resumeInfo
+      ? `Resuming at ${initialPct}% (${formatBytesShort(initialLoaded)} / ${formatBytesShort(fileToUpload.size)})...`
+      : formatUploadProgressBanner(initialPct, initialLoaded, fileToUpload.size);
+    setUploadTransferText(startBanner);
+    setUploadStatus(startBanner);
 
     try {
-      const uploadedUrl = await uploadFileToR2(
+      const uploadedUrl = await uploadLargeFile(
         fileToUpload,
         'movies',
-        (pct, loaded, total) => {
+        (pct, loaded, total, meta) => {
           const safeTotal = total || fileToUpload.size;
-          const banner = formatUploadProgressBanner(pct, loaded ?? 0, safeTotal);
+          const banner = meta?.bannerText || formatUploadProgressBanner(pct, loaded ?? 0, safeTotal, meta);
           setUploadPct(pct);
           setUploadTransferText(banner);
           setUploadStatus(banner);
         },
-        { signal: controller.signal }
+        {
+          signal: controller.signal,
+          shouldPause: () => movieUploadPauseRef.current,
+        }
       );
       setUploadedVideoRef(uploadedUrl);
       setMovieVideoLink(uploadedUrl);
@@ -507,10 +549,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       if (settingsVideoFileRef.current) settingsVideoFileRef.current.value = '';
       setUploadPct(100);
       setMovieUploadReady(true);
+      setMovieUploadPaused(false);
       setUploadTransferText(formatUploadProgressBanner(100, fileToUpload.size, fileToUpload.size));
       setUploadStatus('Video uploaded directly to Cloudflare R2! Click SAVE MOVIE.');
       onNotify('Video uploaded to Cloudflare R2! Click SAVE MOVIE to publish.');
     } catch (err) {
+      if ((err as Error)?.name === 'PausedError' || movieUploadPauseRef.current) {
+        setMovieUploadPaused(true);
+        setUploadErrorText('');
+        const pausedMsg = `Paused at ${uploadPct}% — Tap Resume to continue without losing chunks.`;
+        setUploadTransferText(pausedMsg);
+        setUploadStatus(pausedMsg);
+        onNotify('Upload paused. Progress saved — tap Resume anytime.');
+        return;
+      }
       const msg = err instanceof Error ? err.message : 'R2 upload failed.';
       setUploadErrorText(msg);
       setUploadStatus(msg);
@@ -561,6 +613,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       return;
     }
 
+    movieUploadPauseRef.current = false;
+    setMovieUploadPaused(false);
     const controller = new AbortController();
     movieUploadAbortRef.current = controller;
 
@@ -575,13 +629,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     try {
       if (pFile) {
         setUploadStatus(`Uploading Poster (${pFile.name}) to R2...`);
-        const nextPosterUrl = await uploadFileToR2(
+        const nextPosterUrl = await uploadLargeFile(
           pFile,
           'posters',
-          (pct, loaded, total) => {
+          (pct, loaded, total, meta) => {
             const scaled = vFile ? Math.round(pct * 0.2) : pct;
             setUploadPct(scaled);
-            setUploadTransferText(formatUploadProgressBanner(scaled, loaded ?? 0, total || pFile.size));
+            setUploadTransferText(
+              meta?.bannerText || formatUploadProgressBanner(scaled, loaded ?? 0, total || pFile.size, meta)
+            );
           },
           { signal: controller.signal }
         );
@@ -595,16 +651,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       }
 
       if (vFile) {
-        const nextVideoUrl = await uploadFileToR2(
+        const nextVideoUrl = await uploadLargeFile(
           vFile,
           'movies',
-          (pct, loaded, total) => {
-            const banner = formatUploadProgressBanner(pct, loaded ?? 0, total || vFile.size);
+          (pct, loaded, total, meta) => {
+            const banner = meta?.bannerText || formatUploadProgressBanner(pct, loaded ?? 0, total || vFile.size, meta);
             setUploadPct(pct);
             setUploadTransferText(banner);
             setUploadStatus(banner);
           },
-          { signal: controller.signal }
+          {
+            signal: controller.signal,
+            shouldPause: () => movieUploadPauseRef.current,
+          }
         );
         setUploadedVideoRef(nextVideoUrl);
         setMovieVideoLink(nextVideoUrl);
@@ -615,9 +674,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
       setUploadPct(100);
       setMovieUploadReady(true);
+      setMovieUploadPaused(false);
       setUploadStatus('Uploaded to R2! Click SAVE MOVIE.');
       onNotify('Upload complete! Click SAVE MOVIE to save.');
     } catch (err) {
+      if ((err as Error)?.name === 'PausedError' || movieUploadPauseRef.current) {
+        setMovieUploadPaused(true);
+        setUploadErrorText('');
+        setUploadStatus('Upload paused. Tap Resume to continue.');
+        onNotify('Upload paused.');
+        return;
+      }
       const msg = err instanceof Error ? err.message : 'R2 upload failed.';
       setUploadErrorText(msg);
       setUploadStatus(msg);
@@ -629,6 +696,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   const resetMovieForm = () => {
+    movieUploadPauseRef.current = false;
     setEditMovieId('');
     setMovieTitle('');
     setMovieYear('');
@@ -649,6 +717,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setSelectedVideoFile(null);
     setUploadPct(0);
     setUploadStatus('Ready');
+    setMovieUploadPaused(false);
     setMovieUploadReady(false);
     setUploadTransferText('');
     setUploadErrorText('');
@@ -771,7 +840,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         if (pFile) {
           const pTotalStr = formatBytesShort(pFile.size);
           setUploadStatus(`Uploading Poster (${pFile.name}) to R2...`);
-          nextPosterRef = await uploadFileToR2(pFile, 'posters', (pct, loaded, total) => {
+          nextPosterRef = await uploadLargeFile(pFile, 'posters', (pct, loaded, total) => {
             setUploadPct(vFile ? Math.round(pct * 0.25) : pct);
             const lStr = formatBytesShort(loaded);
             const tStr = formatBytesShort(total) || pTotalStr;
@@ -781,15 +850,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           setMoviePosterLink(nextPosterRef);
         }
         if (vFile) {
-          const vTotalStr = formatBytesShort(vFile.size);
           setUploadStatus(`Uploading Movie (${vFile.name}) to Cloudflare R2...`);
           const baseOffset = pFile ? 25 : 0;
           const span = pFile ? 75 : 100;
-          nextVideoRef = await uploadFileToR2(vFile, 'movies', (pct, loaded, total) => {
+          nextVideoRef = await uploadLargeFile(vFile, 'movies', (pct, loaded, total, meta) => {
             setUploadPct(Math.min(99, Math.round(baseOffset + (pct / 100) * span)));
-            const lStr = formatBytesShort(loaded);
-            const tStr = formatBytesShort(total) || vTotalStr;
-            if (lStr && tStr) setUploadTransferText(`${lStr} / ${tStr}`);
+            if (meta?.bannerText) {
+              setUploadTransferText(meta.bannerText);
+            } else {
+              const lStr = formatBytesShort(loaded);
+              const tStr = formatBytesShort(total) || formatBytesShort(vFile.size);
+              if (lStr && tStr) setUploadTransferText(`${lStr} / ${tStr}`);
+            }
           });
           setUploadedVideoRef(nextVideoRef);
           setMovieVideoLink(nextVideoRef);
@@ -884,12 +956,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setBannerTitle('');
     setBannerSubText('');
     setBannerButtonText('');
+    setBannerUploadStatus('');
     if (bannerFileRef.current) bannerFileRef.current.value = '';
   };
 
   const handleBannerFileChange = () => {
     const file = bannerFileRef.current?.files?.[0];
     if (file) {
+      setBannerUploadStatus(`Selected ${file.name} — ready to upload to R2`);
       const reader = new FileReader();
       reader.onload = () => {
         if (typeof reader.result === 'string') setBannerPreview(reader.result);
@@ -907,10 +981,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     let imageRef = bannerLink.trim();
     if (file) {
       try {
+        setBannerUploadStatus(`Uploading banner (${file.name}) to R2...`);
         onNotify('Uploading banner image to Cloudflare R2...');
-        imageRef = await uploadFileToR2(file, 'banners');
+        imageRef = await uploadLargeFile(file, 'banners', (pct, _loaded, _total, meta) => {
+          setBannerUploadStatus(meta?.bannerText || `Uploading banner: ${pct}%`);
+        });
+        setBannerUploadStatus('Banner uploaded to R2!');
       } catch (err) {
-        onNotify(err instanceof Error ? err.message : 'Banner R2 upload failed.');
+        const msg = err instanceof Error ? err.message : 'Banner R2 upload failed.';
+        setBannerUploadStatus(`Upload error: ${msg}`);
+        onNotify(msg);
         return;
       }
     }
@@ -1023,11 +1103,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setSeasonUploadStatus(`Uploading Season Poster (${file.name}) to R2...`);
       try {
         const totalStr = formatBytesShort(file.size);
-        posterRef = await uploadFileToR2(file, 'seasons', (pct, loaded, total) => {
+        posterRef = await uploadLargeFile(file, 'seasons', (pct, loaded, total, meta) => {
           setSeasonUploadPct(pct);
-          const lStr = formatBytesShort(loaded);
-          const tStr = formatBytesShort(total) || totalStr;
-          if (lStr && tStr) setSeasonUploadTransferText(`${lStr} / ${tStr}`);
+          if (meta?.bannerText) {
+            setSeasonUploadTransferText(meta.bannerText);
+          } else {
+            const lStr = formatBytesShort(loaded);
+            const tStr = formatBytesShort(total) || totalStr;
+            if (lStr && tStr) setSeasonUploadTransferText(`${lStr} / ${tStr}`);
+          }
         });
         setSeasonUploadPct(100);
         setSeasonUploadStatus('Season Poster uploaded to R2!');
@@ -1099,6 +1183,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   const resetEpisodeForm = () => {
+    episodeUploadPauseRef.current = false;
     setEditEpisodeId('');
     setEpisodeNumber('');
     setEpisodeTitle('');
@@ -1109,6 +1194,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setEpisodeUploadPct(0);
     setEpisodeUploadStatus('Ready');
     setEpisodeUploadInProgress(false);
+    setEpisodeUploadPaused(false);
     setEpisodeUploadReady(false);
     setEpisodeUploadTransferText('');
     setEpisodeUploadError('');
@@ -1134,9 +1220,26 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
+  const pauseEpisodeUpload = () => {
+    episodeUploadPauseRef.current = true;
+    episodeUploadAbortRef.current?.abort();
+  };
+
   const cancelEpisodeUpload = () => {
+    episodeUploadPauseRef.current = false;
     episodeUploadAbortRef.current?.abort();
     episodeUploadAbortRef.current = null;
+    setEpisodeUploadPaused(false);
+  };
+
+  const resumeEpisodeUpload = () => {
+    const file = selectedEpisodeFile || episodeVideoFileRef.current?.files?.[0] || null;
+    if (file) {
+      void startEpisodeVideoFileUpload(file);
+    } else {
+      onNotify('Select the same episode video file to resume upload.');
+      episodeVideoFileRef.current?.click();
+    }
   };
 
   const commitEpisodeToState = (videoRef: string) => {
@@ -1183,29 +1286,40 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       return;
     }
 
+    episodeUploadPauseRef.current = false;
+    setEpisodeUploadPaused(false);
     const controller = new AbortController();
     episodeUploadAbortRef.current = controller;
+
+    const resumeInfo = getResumableUploadInfo(file, 'episodes');
+    const initPct = resumeInfo ? Math.max(1, resumeInfo.pct) : 1;
+    const initLoaded = resumeInfo ? resumeInfo.uploadedBytes : 0;
 
     setEpisodeUploadInProgress(true);
     setEpisodeUploadReady(false);
     setEpisodeUploadError('');
     setEpisodeFileName(file.name);
-    setEpisodeUploadPct(1);
-    const startBanner = formatUploadProgressBanner(1, 0, file.size);
+    setEpisodeUploadPct(initPct);
+    const startBanner = resumeInfo
+      ? `Resuming at ${initPct}% (${formatBytesShort(initLoaded)} / ${formatBytesShort(file.size)})...`
+      : formatUploadProgressBanner(initPct, initLoaded, file.size);
     setEpisodeUploadTransferText(startBanner);
     setEpisodeUploadStatus(startBanner);
 
     try {
-      const nextVideoUrl = await uploadFileToR2(
+      const nextVideoUrl = await uploadLargeFile(
         file,
         'episodes',
-        (pct, loaded, total) => {
-          const banner = formatUploadProgressBanner(pct, loaded ?? 0, total || file.size);
+        (pct, loaded, total, meta) => {
+          const banner = meta?.bannerText || formatUploadProgressBanner(pct, loaded ?? 0, total || file.size, meta);
           setEpisodeUploadPct(pct);
           setEpisodeUploadTransferText(banner);
           setEpisodeUploadStatus(banner);
         },
-        { signal: controller.signal }
+        {
+          signal: controller.signal,
+          shouldPause: () => episodeUploadPauseRef.current,
+        }
       );
       setUploadedEpisodeVideoRef(nextVideoUrl);
       setEpisodeVideoLink(nextVideoUrl);
@@ -1213,10 +1327,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       if (episodeVideoFileRef.current) episodeVideoFileRef.current.value = '';
       setEpisodeUploadPct(100);
       setEpisodeUploadReady(true);
+      setEpisodeUploadPaused(false);
       setEpisodeUploadTransferText(formatUploadProgressBanner(100, file.size, file.size));
       setEpisodeUploadStatus('Uploaded to R2! Now click SAVE EPISODE.');
       onNotify('Episode uploaded to R2! Now click SAVE EPISODE.');
     } catch (err) {
+      if ((err as Error)?.name === 'PausedError' || episodeUploadPauseRef.current) {
+        setEpisodeUploadPaused(true);
+        setEpisodeUploadError('');
+        const pausedMsg = `Paused at ${episodeUploadPct}% — Tap Resume to continue.`;
+        setEpisodeUploadTransferText(pausedMsg);
+        setEpisodeUploadStatus(pausedMsg);
+        onNotify('Episode upload paused. Tap Resume anytime.');
+        return;
+      }
       const msg = err instanceof Error ? err.message : 'Episode R2 upload failed.';
       setEpisodeUploadError(msg);
       setEpisodeUploadStatus(msg);
@@ -1290,11 +1414,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setEpisodeUploadStatus(`Uploading Episode (${file.name}) to Cloudflare R2...`);
       try {
         const totalStr = formatBytesShort(file.size);
-        videoRef = await uploadFileToR2(file, 'episodes', (pct, loaded, total) => {
+        videoRef = await uploadLargeFile(file, 'episodes', (pct, loaded, total, meta) => {
           setEpisodeUploadPct(pct);
-          const lStr = formatBytesShort(loaded);
-          const tStr = formatBytesShort(total) || totalStr;
-          if (lStr && tStr) setEpisodeUploadTransferText(`${lStr} / ${tStr}`);
+          if (meta?.bannerText) {
+            setEpisodeUploadTransferText(meta.bannerText);
+          } else {
+            const lStr = formatBytesShort(loaded);
+            const tStr = formatBytesShort(total) || totalStr;
+            if (lStr && tStr) setEpisodeUploadTransferText(`${lStr} / ${tStr}`);
+          }
         });
         setUploadedEpisodeVideoRef(videoRef);
         setEpisodeVideoLink(videoRef);
@@ -1327,6 +1455,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setTvPosterLink('');
     setTvPosterPreview('');
     setTvPosterRemoved(false);
+    setTvUploadStatus('');
     if (tvPosterFileRef.current) tvPosterFileRef.current.value = '';
   };
 
@@ -1334,6 +1463,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const file = tvPosterFileRef.current?.files?.[0];
     if (file) {
       setTvPosterRemoved(false);
+      setTvUploadStatus(`Selected ${file.name} — ready to upload to R2`);
       const reader = new FileReader();
       reader.onload = () => {
         if (typeof reader.result === 'string') setTvPosterPreview(reader.result);
@@ -1373,10 +1503,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       : sanitizeAssetUrl(tvPosterLink.trim()) || existingTv?.poster || '';
     if (file) {
       try {
+        setTvUploadStatus(`Uploading logo (${file.name}) to R2...`);
         onNotify('Uploading channel poster to Cloudflare R2...');
-        posterRef = await uploadFileToR2(file, 'livetv');
+        posterRef = await uploadLargeFile(file, 'livetv', (pct, _loaded, _total, meta) => {
+          setTvUploadStatus(meta?.bannerText || `Uploading logo: ${pct}%`);
+        });
+        setTvUploadStatus('TV logo uploaded to R2!');
       } catch (err) {
-        onNotify(err instanceof Error ? err.message : 'Channel poster R2 upload failed.');
+        const msg = err instanceof Error ? err.message : 'Channel poster R2 upload failed.';
+        setTvUploadStatus(`Upload error: ${msg}`);
+        onNotify(msg);
         return;
       }
     }
@@ -2954,7 +3090,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <input
                     ref={videoFileRef}
                     type="file"
-                    accept="video/*,.mkv,.avi,.mov,.webm,.mp4,.m4v,.flv,.wmv,.3gp,.ts,.ogg,.ogv,.mpeg,.mpg"
+                    accept="video/*,audio/*,.mp4,.mkv,.avi,.mov,.webm,.mp3,.m4v,.flv,.wmv,.3gp,.ts,.ogg,.ogv,.mpeg,.mpg"
                     onChange={(e) => handleVideoFileChange(e.target.files?.[0] || null)}
                     className="hidden"
                   />
@@ -2992,11 +3128,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   className={`rounded-xl border p-3 transition-colors ${
                     uploadInProgress
                       ? 'border-[#d4af37] bg-[#140d22] shadow-md shadow-[#6a0dad]/30'
-                      : uploadErrorText
-                        ? 'border-red-500/70 bg-red-950/30'
-                        : movieUploadReady
-                          ? 'border-emerald-500/60 bg-emerald-950/20'
-                          : 'border-[#6a0dad]/45 bg-[#08070d]'
+                      : movieUploadPaused
+                        ? 'border-amber-500/70 bg-amber-950/20'
+                        : uploadErrorText
+                          ? 'border-red-500/70 bg-red-950/30'
+                          : movieUploadReady
+                            ? 'border-emerald-500/60 bg-emerald-950/20'
+                            : 'border-[#6a0dad]/45 bg-[#08070d]'
                   }`}
                 >
                   <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -3005,32 +3143,65 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         className={`inline-block h-2.5 w-2.5 rounded-full ${
                           uploadInProgress
                             ? 'bg-[#d4af37] animate-pulse'
-                            : uploadErrorText
-                              ? 'bg-red-500'
-                              : movieUploadReady
-                                ? 'bg-emerald-400'
-                                : 'bg-white/30'
+                            : movieUploadPaused
+                              ? 'bg-amber-400'
+                              : uploadErrorText
+                                ? 'bg-red-500'
+                                : movieUploadReady
+                                  ? 'bg-emerald-400'
+                                  : 'bg-white/30'
                         }`}
                       />
                       <span>
                         {uploadInProgress
                           ? uploadTransferText || formatUploadProgressBanner(uploadPct)
-                          : uploadErrorText
-                            ? 'R2 UPLOAD FAILED'
-                            : movieUploadReady
-                              ? 'VIDEO READY IN R2 — CLICK SAVE MOVIE'
-                              : 'DIRECT 5MB CHUNKED R2 UPLOADER'}
+                          : movieUploadPaused
+                            ? uploadTransferText || `Paused at ${uploadPct}%`
+                            : uploadErrorText
+                              ? 'R2 UPLOAD FAILED'
+                              : movieUploadReady
+                                ? 'VIDEO READY IN R2 — CLICK SAVE MOVIE'
+                                : 'DIRECT 10MB CHUNKED R2 UPLOADER (UP TO 10GB)'}
                       </span>
                     </div>
                     {uploadInProgress ? (
-                      <button
-                        type="button"
-                        onClick={cancelMovieUpload}
-                        className="inline-flex items-center gap-1 rounded bg-red-900/80 px-2 py-0.5 text-[11px] font-bold text-white"
-                      >
-                        <X className="h-3 w-3" />
-                        <span>Cancel</span>
-                      </button>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={pauseMovieUpload}
+                          className="inline-flex items-center gap-1 rounded bg-amber-600/90 px-2.5 py-0.5 text-[11px] font-bold text-black hover:bg-amber-500"
+                        >
+                          <Pause className="h-3 w-3" />
+                          <span>Pause</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={cancelMovieUpload}
+                          className="inline-flex items-center gap-1 rounded bg-red-900/80 px-2 py-0.5 text-[11px] font-bold text-white"
+                        >
+                          <X className="h-3 w-3" />
+                          <span>Cancel</span>
+                        </button>
+                      </div>
+                    ) : movieUploadPaused ? (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={resumeMovieUpload}
+                          className="inline-flex items-center gap-1 rounded bg-emerald-500 px-2.5 py-0.5 text-[11px] font-bold text-black hover:bg-emerald-400"
+                        >
+                          <Play className="h-3 w-3" />
+                          <span>Resume</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={resetMovieForm}
+                          className="inline-flex items-center gap-1 rounded bg-red-900/80 px-2 py-0.5 text-[11px] font-bold text-white"
+                        >
+                          <X className="h-3 w-3" />
+                          <span>Cancel</span>
+                        </button>
+                      </div>
                     ) : (
                       <span className="font-semibold text-[#f0cf65]">
                         R2 Bucket: {r2BucketName || 'vj-emma-movies'}
@@ -3046,9 +3217,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       className={`h-full transition-all duration-300 ${
                         uploadErrorText
                           ? 'bg-red-500'
-                          : movieUploadReady
-                            ? 'bg-gradient-to-r from-emerald-500 to-[#d4af37]'
-                            : 'bg-gradient-to-r from-[#6a0dad] to-[#d4af37]'
+                          : movieUploadPaused
+                            ? 'bg-amber-500'
+                            : movieUploadReady
+                              ? 'bg-gradient-to-r from-emerald-500 to-[#d4af37]'
+                              : 'bg-gradient-to-r from-[#6a0dad] to-[#d4af37]'
                       }`}
                       style={{ width: `${uploadPct}%` }}
                     />
@@ -3237,6 +3410,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   referrerPolicy="no-referrer"
                   className="h-24 w-44 rounded-md border border-[#d4af37] object-cover"
                 />
+              )}
+              {bannerUploadStatus && (
+                <div className="rounded-lg border border-[#6a0dad]/50 bg-[#08070d] px-3 py-2 text-xs font-semibold text-[#f0cf65]">
+                  {bannerUploadStatus}
+                </div>
               )}
               <div className="flex flex-wrap gap-2">
                 <button
@@ -3729,7 +3907,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <input
                     ref={episodeVideoFileRef}
                     type="file"
-                    accept="video/*,.mkv,.avi,.mov,.webm,.mp4,.m4v,.flv,.wmv,.3gp,.ts,.ogg,.ogv,.mpeg,.mpg"
+                    accept="video/*,audio/*,.mp4,.mkv,.avi,.mov,.webm,.mp3,.m4v,.flv,.wmv,.3gp,.ts,.ogg,.ogv,.mpeg,.mpg"
                     onChange={(e) => handleEpisodeVideoFileChange(e.target.files?.[0] || null)}
                     className="hidden"
                   />
@@ -3767,11 +3945,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   className={`rounded-xl border p-3 transition-colors ${
                     episodeUploadInProgress
                       ? 'border-[#d4af37] bg-[#140d22] shadow-md shadow-[#6a0dad]/30'
-                      : episodeUploadError
-                        ? 'border-red-500/70 bg-red-950/30'
-                        : episodeUploadReady
-                          ? 'border-emerald-500/60 bg-emerald-950/20'
-                          : 'border-[#6a0dad]/45 bg-[#08070d]'
+                      : episodeUploadPaused
+                        ? 'border-amber-500/70 bg-amber-950/20'
+                        : episodeUploadError
+                          ? 'border-red-500/70 bg-red-950/30'
+                          : episodeUploadReady
+                            ? 'border-emerald-500/60 bg-emerald-950/20'
+                            : 'border-[#6a0dad]/45 bg-[#08070d]'
                   }`}
                 >
                   <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -3780,32 +3960,65 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         className={`inline-block h-2.5 w-2.5 rounded-full ${
                           episodeUploadInProgress
                             ? 'bg-[#d4af37] animate-pulse'
-                            : episodeUploadError
-                              ? 'bg-red-500'
-                              : episodeUploadReady
-                                ? 'bg-emerald-400'
-                                : 'bg-white/30'
+                            : episodeUploadPaused
+                              ? 'bg-amber-400'
+                              : episodeUploadError
+                                ? 'bg-red-500'
+                                : episodeUploadReady
+                                  ? 'bg-emerald-400'
+                                  : 'bg-white/30'
                         }`}
                       />
                       <span>
                         {episodeUploadInProgress
                           ? episodeUploadTransferText || formatUploadProgressBanner(episodeUploadPct)
-                          : episodeUploadError
-                            ? 'R2 UPLOAD FAILED'
-                            : episodeUploadReady
-                              ? 'EPISODE READY IN R2 — CLICK SAVE EPISODE'
-                              : 'SERIES EPISODE DIRECT 5MB R2 UPLOADER'}
+                          : episodeUploadPaused
+                            ? episodeUploadTransferText || `Paused at ${episodeUploadPct}%`
+                            : episodeUploadError
+                              ? 'R2 UPLOAD FAILED'
+                              : episodeUploadReady
+                                ? 'EPISODE READY IN R2 — CLICK SAVE EPISODE'
+                                : 'SERIES EPISODE DIRECT 10MB R2 UPLOADER (UP TO 10GB)'}
                       </span>
                     </div>
                     {episodeUploadInProgress ? (
-                      <button
-                        type="button"
-                        onClick={cancelEpisodeUpload}
-                        className="inline-flex items-center gap-1 rounded bg-red-900/80 px-2 py-0.5 text-[11px] font-bold text-white"
-                      >
-                        <X className="h-3 w-3" />
-                        <span>Cancel</span>
-                      </button>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={pauseEpisodeUpload}
+                          className="inline-flex items-center gap-1 rounded bg-amber-600/90 px-2.5 py-0.5 text-[11px] font-bold text-black hover:bg-amber-500"
+                        >
+                          <Pause className="h-3 w-3" />
+                          <span>Pause</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={cancelEpisodeUpload}
+                          className="inline-flex items-center gap-1 rounded bg-red-900/80 px-2 py-0.5 text-[11px] font-bold text-white"
+                        >
+                          <X className="h-3 w-3" />
+                          <span>Cancel</span>
+                        </button>
+                      </div>
+                    ) : episodeUploadPaused ? (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={resumeEpisodeUpload}
+                          className="inline-flex items-center gap-1 rounded bg-emerald-500 px-2.5 py-0.5 text-[11px] font-bold text-black hover:bg-emerald-400"
+                        >
+                          <Play className="h-3 w-3" />
+                          <span>Resume</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={resetEpisodeForm}
+                          className="inline-flex items-center gap-1 rounded bg-red-900/80 px-2 py-0.5 text-[11px] font-bold text-white"
+                        >
+                          <X className="h-3 w-3" />
+                          <span>Cancel</span>
+                        </button>
+                      </div>
                     ) : (
                       <span className="font-semibold text-[#f0cf65]">
                         R2 Bucket: {r2BucketName || 'vj-emma-movies'}
@@ -3823,9 +4036,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       className={`h-full transition-all duration-300 ${
                         episodeUploadError
                           ? 'bg-red-500'
-                          : episodeUploadReady
-                            ? 'bg-gradient-to-r from-emerald-500 to-[#d4af37]'
-                            : 'bg-gradient-to-r from-[#6a0dad] to-[#d4af37]'
+                          : episodeUploadPaused
+                            ? 'bg-amber-500'
+                            : episodeUploadReady
+                              ? 'bg-gradient-to-r from-emerald-500 to-[#d4af37]'
+                              : 'bg-gradient-to-r from-[#6a0dad] to-[#d4af37]'
                       }`}
                       style={{ width: `${episodeUploadPct}%` }}
                     />
@@ -4017,6 +4232,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     >
                       Delete Poster
                     </button>
+                  </div>
+                )}
+                {tvUploadStatus && (
+                  <div className="mt-2 rounded-lg border border-[#6a0dad]/50 bg-[#08070d] px-3 py-2 text-xs font-semibold text-[#f0cf65]">
+                    {tvUploadStatus}
                   </div>
                 )}
               </div>
@@ -5062,7 +5282,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       <input
                         ref={settingsVideoFileRef}
                         type="file"
-                        accept="video/*,.mkv,.avi,.mov,.webm,.mp4,.m4v,.flv,.wmv,.3gp,.ts,.ogg,.ogv,.mpeg,.mpg"
+                        accept="video/*,audio/*,.mp4,.mkv,.avi,.mov,.webm,.mp3,.m4v,.flv,.wmv,.3gp,.ts,.ogg,.ogv,.mpeg,.mpg"
                         onChange={(e) => handleVideoFileChange(e.target.files?.[0] || null)}
                         className="hidden"
                       />
@@ -5120,7 +5340,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     </button>
                   </div>
                 )}
-                {(uploadInProgress || uploadPct > 0 || uploadErrorText) && (
+                {(uploadInProgress || movieUploadPaused || uploadPct > 0 || uploadErrorText) && (
                   <div className="rounded-xl border border-[#d4af37]/50 bg-[#08070d] p-3">
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                       <span className="font-bold text-white">
@@ -5129,12 +5349,29 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           : uploadStatus}
                       </span>
                       {uploadInProgress ? (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={pauseMovieUpload}
+                            className="rounded bg-amber-600/90 px-2.5 py-0.5 text-[11px] font-bold text-black"
+                          >
+                            Pause
+                          </button>
+                          <button
+                            type="button"
+                            onClick={cancelMovieUpload}
+                            className="rounded bg-red-900/80 px-2 py-0.5 text-[11px] font-bold text-white"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : movieUploadPaused ? (
                         <button
                           type="button"
-                          onClick={cancelMovieUpload}
-                          className="rounded bg-red-900/80 px-2 py-0.5 text-[11px] font-bold text-white"
+                          onClick={resumeMovieUpload}
+                          className="rounded bg-emerald-500 px-2.5 py-0.5 text-[11px] font-bold text-black"
                         >
-                          Cancel
+                          Resume ({uploadPct}%)
                         </button>
                       ) : (
                         <span className="font-semibold text-[#f0cf65]">{uploadPct}%</span>

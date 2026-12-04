@@ -631,9 +631,23 @@ export const SocialPlatformsRow: React.FC<{
 
 const SiteFooter: React.FC<{
   settings: AppSettings;
+  lastUpdatedAt?: number;
   onOpenInfo: (type: InfoModalType) => void;
   onNotify?: (msg: string) => void;
-}> = ({ settings, onOpenInfo, onNotify }) => {
+}> = ({ settings, lastUpdatedAt, onOpenInfo, onNotify }) => {
+  const formattedLastUpdated =
+    lastUpdatedAt && Number.isFinite(lastUpdatedAt)
+      ? new Date(lastUpdatedAt).toLocaleTimeString([], {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        })
+      : '';
+  const fullLastUpdatedTitle =
+    lastUpdatedAt && Number.isFinite(lastUpdatedAt)
+      ? new Date(lastUpdatedAt).toLocaleString()
+      : '';
+
   return (
     <footer className="mt-6 border-t-2 border-[#6a0dad]/70 bg-[#0a0712] px-4 py-7 text-center">
       <div className="mb-4 flex flex-wrap justify-center gap-4">
@@ -683,7 +697,15 @@ const SiteFooter: React.FC<{
       </div>
 
       <div className="border-t border-white/15 pt-3 text-xs font-medium text-white/80">
-        Copyright 2026 VJ EMMA - TRUE LIGHT PRODUCTION.
+        <div>Copyright 2026 VJ EMMA - TRUE LIGHT PRODUCTION.</div>
+        {formattedLastUpdated && (
+          <div
+            title={fullLastUpdatedTitle}
+            className="mt-1 text-[11px] font-normal text-[#b0aab8]"
+          >
+            Last Updated: {formattedLastUpdated}
+          </div>
+        )}
       </div>
     </footer>
   );
@@ -694,6 +716,7 @@ const SiteFooter: React.FC<{
 -------------------------------------------------------------------------- */
 interface HomeViewProps {
   state: AppState;
+  lastUpdatedAt?: number;
   isSubscribed?: boolean;
   isCatalogLoading?: boolean;
   hasMoreMovies?: boolean;
@@ -720,6 +743,7 @@ interface HomeViewProps {
 
 export const HomeView: React.FC<HomeViewProps> = ({
   state,
+  lastUpdatedAt,
   isSubscribed = false,
   isCatalogLoading = false,
   hasMoreMovies = false,
@@ -1211,6 +1235,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
       <SiteFooter
         settings={state.settings}
+        lastUpdatedAt={lastUpdatedAt}
         onOpenInfo={onOpenInfo}
         onNotify={onNotify}
       />
@@ -1223,6 +1248,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
 -------------------------------------------------------------------------- */
 interface MoviesViewProps {
   state: AppState;
+  lastUpdatedAt?: number;
   isSubscribed?: boolean;
   isCatalogLoading?: boolean;
   hasMoreMovies?: boolean;
@@ -1241,6 +1267,7 @@ interface MoviesViewProps {
 
 export const MoviesView: React.FC<MoviesViewProps> = ({
   state,
+  lastUpdatedAt,
   isSubscribed = false,
   isCatalogLoading = false,
   hasMoreMovies = false,
@@ -1374,6 +1401,7 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
 
       <SiteFooter
         settings={state.settings}
+        lastUpdatedAt={lastUpdatedAt}
         onOpenInfo={onOpenInfo}
         onNotify={onNotify}
       />
@@ -1408,6 +1436,7 @@ const SeasonPoster: React.FC<{ posterRef: string; title: string }> = ({ posterRe
 
 interface SeriesViewProps {
   state: AppState;
+  lastUpdatedAt?: number;
   seasons: Season[];
   episodes: Episode[];
   socialLinksRaw: string;
@@ -1425,6 +1454,7 @@ interface SeriesViewProps {
 
 export const SeriesView: React.FC<SeriesViewProps> = ({
   state,
+  lastUpdatedAt,
   seasons,
   episodes,
   socialLinksRaw: _socialLinksRaw,
@@ -1599,6 +1629,7 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
 
       <SiteFooter
         settings={state.settings}
+        lastUpdatedAt={lastUpdatedAt}
         onOpenInfo={onOpenInfo}
         onNotify={onNotify}
       />
@@ -1630,6 +1661,7 @@ const LiveTvLogo: React.FC<{ posterRef?: string; name: string }> = ({ posterRef,
 
 interface LiveTvViewProps {
   state: AppState;
+  lastUpdatedAt?: number;
   onWatchChannel: (channel: LiveTvChannel) => void;
   onLike: (id: string) => void;
   onShare: (id: string) => void;
@@ -1642,6 +1674,7 @@ interface LiveTvViewProps {
 
 export const LiveTvView: React.FC<LiveTvViewProps> = ({
   state,
+  lastUpdatedAt,
   onWatchChannel,
   onLike,
   onShare,
@@ -1756,6 +1789,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
 
       <SiteFooter
         settings={state.settings}
+        lastUpdatedAt={lastUpdatedAt}
         onOpenInfo={onOpenInfo}
         onNotify={onNotify}
       />
