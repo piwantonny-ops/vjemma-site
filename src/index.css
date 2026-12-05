@@ -5,8 +5,8 @@
   body {
     background-color: #050507;
     color: #ffffff;
-    font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    letter-spacing: -0.01em;
+    font-family: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    letter-spacing: 0.005em;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     overflow-x: hidden;
@@ -18,13 +18,14 @@
   h2,
   h3,
   .font-display {
-    font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-family: "Outfit", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     letter-spacing: -0.015em;
+    text-wrap: balance;
   }
 
   .font-brand {
-    font-family: "Cinzel", Georgia, "Times New Roman", serif;
-    letter-spacing: 0.06em;
+    font-family: "Outfit", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    letter-spacing: 0.04em;
   }
 }
 

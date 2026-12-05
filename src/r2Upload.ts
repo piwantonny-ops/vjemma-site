@@ -1,3 +1,5 @@
+import { compressImageForFolder } from './imageCompress';
+
 export const R2_UPLOAD_WORKER_URL = (
   import.meta.env.VITE_R2_UPLOAD_WORKER_URL || 'https://vjemma-upload.piwantonny.workers.dev'
 )
@@ -11,7 +13,6 @@ export const R2_BUCKET_NAME =
 
 export const R2_CHUNK_SIZE = 10 * 1024 * 1024; // 10 MiB chunks (5GB = 500 parts)
 export const R2_MAX_FILE_BYTES = 10 * 1024 * 1024 * 1024; // 10 GB max
-const R2_RESUME_STORAGE_KEY = 'vjemma_r2_resume_v1';
 
 const ALLOWED_EXTENSIONS = new Set([
   '.mp4',
@@ -32,23 +33,14 @@ export function setR2UploadAuthToken(token: string | null): void {
   adminAuthTokenForUpload = token ? token.trim() : null;
 }
 
-function getEffectiveUploadToken(): string | null {
-  if (adminAuthTokenForUpload) return adminAuthTokenForUpload;
-  try {
-    return localStorage.getItem('vjemma_token');
-  } catch {
-    return null;
-  }
-}
-
 function getUploadAuthHeaders(extra: Record<string, string> = {}): Record<string, string> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
+    'X-Requested-With': 'XMLHttpRequest',
     ...extra,
   };
-  const tok = getEffectiveUploadToken();
-  if (tok) {
-    headers.Authorization = `Bearer ${tok}`;
+  if (adminAuthTokenForUpload) {
+    headers.Authorization = `Bearer ${adminAuthTokenForUpload}`;
   }
   return headers;
 }
@@ -158,6 +150,8 @@ interface ResumeEntry {
   key: string;
   uploadId: string;
   publicUrl: string;
+  totalSize?: number;
+  totalParts?: number;
   chunkSize: number;
   completedParts: SavedPartETag[];
   updatedAt: number;
@@ -167,52 +161,67 @@ function getFileFingerprint(file: File, folder: string): string {
   return `${folder}:${file.name}:${file.size}:${file.lastModified}`;
 }
 
-function readResumeMap(): Record<string, ResumeEntry> {
+async function fetchResumeEntry(fingerprint: string, signal?: AbortSignal): Promise<ResumeEntry | null> {
   try {
-    const raw = localStorage.getItem(R2_RESUME_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as Record<string, ResumeEntry>;
-    return parsed && typeof parsed === 'object' ? parsed : {};
+    const res = await fetch(
+      `/api/upload/resume?fingerprint=${encodeURIComponent(fingerprint)}`,
+      {
+        method: 'GET',
+        credentials: 'include',
+        cache: 'no-store',
+        headers: getUploadAuthHeaders(),
+        signal,
+      }
+    );
+    if (!res.ok) return null;
+    const data = (await res.json().catch(() => ({}))) as { resume?: ResumeEntry | null };
+    return data.resume || null;
   } catch {
-    return {};
+    return null;
   }
 }
 
-function writeResumeEntry(entry: ResumeEntry): void {
+async function saveResumeEntry(entry: ResumeEntry): Promise<void> {
   try {
-    const map = readResumeMap();
-    const cutoff = Date.now() - 48 * 60 * 60 * 1000;
-    for (const k of Object.keys(map)) {
-      if ((map[k]?.updatedAt || 0) < cutoff) delete map[k];
-    }
-    map[entry.fingerprint] = entry;
-    localStorage.setItem(R2_RESUME_STORAGE_KEY, JSON.stringify(map));
+    await fetch('/api/upload/resume', {
+      method: 'POST',
+      credentials: 'include',
+      cache: 'no-store',
+      headers: getUploadAuthHeaders(),
+      body: JSON.stringify(entry),
+    });
   } catch {
-    // Ignore localStorage quota issues
+    // Non-fatal
   }
 }
 
-export function clearResumableUpload(file: File, folder = 'movies'): void {
+export async function clearResumableUpload(file: File, folder = 'movies'): Promise<void> {
   try {
     const fp = getFileFingerprint(file, folder);
-    const map = readResumeMap();
-    if (map[fp]) {
-      delete map[fp];
-      localStorage.setItem(R2_RESUME_STORAGE_KEY, JSON.stringify(map));
-    }
+    await fetch(`/api/upload/resume?fingerprint=${encodeURIComponent(fp)}`, {
+      method: 'DELETE',
+      credentials: 'include',
+      cache: 'no-store',
+      headers: getUploadAuthHeaders(),
+    });
   } catch {
-    // Ignore
+    // Non-fatal
   }
 }
 
-export function getResumableUploadInfo(
+export async function getResumableUploadInfo(
   file: File,
   folder = 'movies'
-): { uploadedBytes: number; pct: number; completedParts: number } | null {
+): Promise<{ uploadedBytes: number; pct: number; completedParts: number } | null> {
   try {
     const fp = getFileFingerprint(file, folder);
-    const entry = readResumeMap()[fp];
-    if (!entry || !entry.uploadId || !Array.isArray(entry.completedParts) || entry.completedParts.length === 0) {
+    const entry = await fetchResumeEntry(fp);
+    if (
+      !entry ||
+      !entry.uploadId ||
+      !Array.isArray(entry.completedParts) ||
+      entry.completedParts.length === 0
+    ) {
       return null;
     }
     const chunkSz = entry.chunkSize || R2_CHUNK_SIZE;
@@ -252,6 +261,7 @@ async function sleepWithSignal(
 async function apiJsonPost<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
   const res = await fetch(path, {
     method: 'POST',
+    credentials: 'include',
     headers: getUploadAuthHeaders(),
     cache: 'no-store',
     body: JSON.stringify(body),
@@ -268,6 +278,7 @@ function putBlobViaXhr(
   url: string,
   body: Blob,
   opts: {
+    headers?: Record<string, string>;
     onProgress?: (loadedBytes: number) => void;
     signal?: AbortSignal;
     shouldPause?: () => boolean;
@@ -283,6 +294,12 @@ function putBlobViaXhr(
     const xhr = new XMLHttpRequest();
     xhr.open('PUT', url, true);
     xhr.timeout = opts.timeoutMs ?? 180000;
+
+    if (opts.headers) {
+      for (const [k, v] of Object.entries(opts.headers)) {
+        if (v) xhr.setRequestHeader(k, v);
+      }
+    }
 
     const onAbort = () => {
       try {
@@ -362,6 +379,7 @@ async function uploadDirectS3Single(
     key: string;
     uploadUrl: string;
     publicUrl: string;
+    uploadHeaders?: Record<string, string>;
   }>(
     '/api/upload/single-url',
     {
@@ -377,6 +395,7 @@ async function uploadDirectS3Single(
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       await putBlobViaXhr(ticket.uploadUrl, file, {
+        headers: ticket.uploadHeaders,
         signal: options?.signal,
         shouldPause: options?.shouldPause,
         onProgress: (loaded) => {
@@ -399,7 +418,7 @@ async function uploadDirectS3Single(
 }
 
 export async function uploadLargeFile(
-  file: File,
+  rawFile: File,
   folder = 'movies',
   onProgress?: (
     pct: number,
@@ -409,15 +428,19 @@ export async function uploadLargeFile(
   ) => void,
   options?: { signal?: AbortSignal; shouldPause?: () => boolean }
 ): Promise<string> {
-  const fileErr = validateUploadFile(file);
+  const fileErr = validateUploadFile(rawFile);
   if (fileErr) {
     throw new Error(fileErr);
   }
+
+  // Enforce WebP compression for images (posters/banners <=200KB @ 800px, logo/livetv <=80KB @ 300px)
+  const file = await compressImageForFolder(rawFile, folder);
 
   let modeInfo: { mode?: string; chunkSize?: number } = { mode: 'worker' };
   try {
     const modeRes = await fetch('/api/r2/upload-mode', {
       method: 'GET',
+      credentials: 'include',
       cache: 'no-store',
       headers: getUploadAuthHeaders(),
       signal: options?.signal,
@@ -439,7 +462,7 @@ export async function uploadLargeFile(
     return uploadViaLegacyWorker(file, folder, onProgress, options?.signal);
   }
 
-  // Files <= 10MB upload in a single direct presigned PUT
+  // Files <= 10MB upload in a single direct presigned PUT with Cache-Control
   if (file.size <= R2_CHUNK_SIZE) {
     return uploadDirectS3Single(file, folder, onProgress, options);
   }
@@ -453,8 +476,8 @@ export async function uploadLargeFile(
   let publicUrl = '';
   const completedMap = new Map<number, { etag: string; size: number }>();
 
-  // Resume from localStorage if this exact file was paused or interrupted
-  const existingResume = readResumeMap()[fingerprint];
+  // Resume from server SQLite if this exact file was paused or interrupted
+  const existingResume = await fetchResumeEntry(fingerprint, options?.signal);
   if (existingResume?.key && existingResume?.uploadId) {
     key = existingResume.key;
     uploadId = existingResume.uploadId;
@@ -477,7 +500,7 @@ export async function uploadLargeFile(
       }
     } catch {
       if (completedMap.size === 0) {
-        clearResumableUpload(file, folder);
+        await clearResumableUpload(file, folder);
         uploadId = '';
       }
     }
@@ -501,11 +524,13 @@ export async function uploadLargeFile(
     uploadId = started.uploadId;
     key = started.key;
     publicUrl = started.publicUrl;
-    writeResumeEntry({
+    void saveResumeEntry({
       fingerprint,
       key,
       uploadId,
       publicUrl,
+      totalSize: file.size,
+      totalParts,
       chunkSize: effectiveChunk,
       completedParts: [],
       updatedAt: Date.now(),
@@ -513,11 +538,13 @@ export async function uploadLargeFile(
   }
 
   const persistCompletedParts = () => {
-    writeResumeEntry({
+    void saveResumeEntry({
       fingerprint,
       key,
       uploadId,
       publicUrl,
+      totalSize: file.size,
+      totalParts,
       chunkSize: effectiveChunk,
       completedParts: Array.from(completedMap.entries())
         .map(([PartNumber, info]) => ({ PartNumber, ETag: info.etag }))
@@ -662,14 +689,14 @@ export async function uploadLargeFile(
   } catch (err) {
     const errName = (err as Error)?.name;
     if (errName === 'PausedError' || options?.shouldPause?.()) {
-      // Keep localStorage resume state intact so user can Resume without losing progress!
       persistCompletedParts();
       throw err;
     }
     if (errName === 'AbortError') {
-      clearResumableUpload(file, folder);
+      void clearResumableUpload(file, folder);
       fetch('/api/upload/abort', {
         method: 'POST',
+        credentials: 'include',
         headers: getUploadAuthHeaders(),
         body: JSON.stringify({ key, uploadId }),
       }).catch(() => undefined);
@@ -677,7 +704,6 @@ export async function uploadLargeFile(
     throw err;
   }
 
-  // Fallback check if any ETag header wasn't exposed cleanly
   const needsEtagLookup = Array.from(completedMap.values()).some((v) => !v.etag);
   if (needsEtagLookup) {
     const listed = await apiJsonPost<{
@@ -698,7 +724,7 @@ export async function uploadLargeFile(
     options?.signal
   );
 
-  clearResumableUpload(file, folder);
+  void clearResumableUpload(file, folder);
   onProgress?.(100, file.size, file.size, {
     pct: 100,
     loadedBytes: file.size,

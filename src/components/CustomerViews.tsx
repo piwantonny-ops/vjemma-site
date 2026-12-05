@@ -16,20 +16,40 @@ import type {
 /* --------------------------------------------------------------------------
    BANNER CAROUSEL - SMOOTH SLIDE/FADE FLIP EVERY 5 SECONDS + BANNER TEXT
 -------------------------------------------------------------------------- */
-const BannerSlideImage: React.FC<{ imageRef: string }> = ({ imageRef }) => {
+const BannerSlideImage: React.FC<{ imageRef: string; priority?: boolean }> = ({
+  imageRef,
+  priority = false,
+}) => {
   const src = useResolvedMedia(imageRef);
-  if (!src) {
+  const [hasError, setHasError] = useState(false);
+
+  useEffect(() => {
+    setHasError(false);
+  }, [src]);
+
+  if (!src || hasError) {
     return (
       <div className="h-full w-full bg-[radial-gradient(circle_at_center,rgba(106,13,173,0.42)_0%,#050507_78%)]" />
     );
   }
   return (
-    <img
-      src={src}
-      alt=""
-      referrerPolicy="no-referrer"
-      className="block h-full w-full object-cover"
-    />
+    <div className="relative h-full w-full overflow-hidden bg-[#120b20]">
+      <div
+        aria-hidden="true"
+        className="absolute inset-0 bg-[radial-gradient(circle_at_center,rgba(106,13,173,0.42)_0%,#0d0818_78%)]"
+      />
+      <img
+        key={src}
+        src={src}
+        alt=""
+        loading={priority ? 'eager' : 'lazy'}
+        fetchPriority={priority ? 'high' : 'auto'}
+        decoding="async"
+        referrerPolicy="no-referrer"
+        onError={() => setHasError(true)}
+        className="relative z-10 block h-full w-full object-cover"
+      />
+    </div>
   );
 };
 
@@ -85,7 +105,7 @@ const BannerCarousel: React.FC<{
                         : 'pointer-events-none z-0 translate-x-8 scale-[1.01] opacity-0'
                   }`}
                 >
-                  <BannerSlideImage imageRef={b.image} />
+                  <BannerSlideImage imageRef={b.image} priority={idx === 0} />
 
                   {hasCopy && (
                     <div className="absolute inset-0 flex flex-col justify-end bg-gradient-to-t from-black/90 via-black/40 to-transparent p-4 sm:p-6">
@@ -262,6 +282,11 @@ const MovieCard: React.FC<MovieCardProps> = ({
   onAdminDelete,
 }) => {
   const posterSrc = useResolvedMedia(movie.poster);
+  const [posterError, setPosterError] = useState(false);
+
+  useEffect(() => {
+    setPosterError(false);
+  }, [posterSrc]);
 
   const showLabel = settings.showPosterLabel !== false;
   const showRating = settings.showPosterRating !== false;
@@ -300,16 +325,20 @@ const MovieCard: React.FC<MovieCardProps> = ({
           aria-label={`Open ${movie.title}`}
           className="block h-full w-full text-left"
         >
-          {posterSrc ? (
-            <img
-              src={posterSrc}
-              alt={movie.title}
-              loading={priority ? 'eager' : 'lazy'}
-              fetchPriority={priority ? 'high' : 'auto'}
-              decoding="async"
-              referrerPolicy="no-referrer"
-              className="block h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
-            />
+          {posterSrc && !posterError ? (
+            <div className="relative h-full w-full bg-gradient-to-br from-[#2b124d] via-[#170c2a] to-[#0a0712]">
+              <img
+                key={posterSrc}
+                src={posterSrc}
+                alt={movie.title}
+                loading={priority ? 'eager' : 'lazy'}
+                fetchPriority={priority ? 'high' : 'auto'}
+                decoding="async"
+                referrerPolicy="no-referrer"
+                onError={() => setPosterError(true)}
+                className="relative z-10 block h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+              />
+            </div>
           ) : (
             <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-gradient-to-b from-[#2b0c4e] via-[#150b24] to-[#08060c] p-4 text-center">
               <Film className="h-9 w-9 text-[#d4af37]" />
@@ -484,7 +513,7 @@ const MoviesSkeletonGrid: React.FC<{ count?: number; label?: string }> = ({
       <RefreshCw className="h-3.5 w-3.5 animate-spin" />
       <span>{label}</span>
     </div>
-    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+    <div className="grid grid-cols-2 gap-3 md:grid-cols-4 md:gap-4">
       {Array.from({ length: count }).map((_, idx) => (
         <div
           key={`skel-${idx}`}
@@ -545,7 +574,7 @@ const MoviesGrid: React.FC<MoviesGridProps> = ({
   }
 
   return (
-    <div className="mb-7 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+    <div className="mb-7 grid grid-cols-2 gap-3 md:grid-cols-4 md:gap-4">
       {movies.map((m, idx) => {
         const likeInfo = state.likes[m.id] || { count: 0, liked: false };
         const commentsCount = (state.comments[m.id] || []).length;
@@ -559,7 +588,7 @@ const MoviesGrid: React.FC<MoviesGridProps> = ({
             commentsCount={commentsCount}
             isAdmin={state.isAdminLoggedIn}
             isSubscribed={isSubscribed}
-            priority={idx < 4}
+            priority={idx < 3}
             onWatch={onWatch}
             onOpenDetails={onOpenDetails}
             onLike={onLike}
@@ -1085,7 +1114,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 Series &amp; Seasons
               </h2>
             </div>
-            <div className="mb-7 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+            <div className="mb-7 grid grid-cols-2 gap-3 md:grid-cols-4 md:gap-4">
               {homeSeasons.map((s) => {
                 const seasonEpisodes = state.episodes.filter((ep) => ep.seasonId === s.id);
                 const likeInfo = state.likes[s.id] || { count: 0, liked: false };
@@ -1414,7 +1443,13 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
 -------------------------------------------------------------------------- */
 const SeasonPoster: React.FC<{ posterRef: string; title: string }> = ({ posterRef, title }) => {
   const src = useResolvedMedia(posterRef);
-  if (!src) {
+  const [hasError, setHasError] = useState(false);
+
+  useEffect(() => {
+    setHasError(false);
+  }, [src]);
+
+  if (!src || hasError) {
     return (
       <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 bg-gradient-to-b from-[#2b0c4e] via-[#150b24] to-[#08060c] p-3 text-center">
         <Film className="h-7 w-7 text-[#d4af37]" />
@@ -1423,14 +1458,18 @@ const SeasonPoster: React.FC<{ posterRef: string; title: string }> = ({ posterRe
     );
   }
   return (
-    <img
-      src={src}
-      alt={title}
-      loading="lazy"
-      decoding="async"
-      referrerPolicy="no-referrer"
-      className="block h-full w-full object-cover"
-    />
+    <div className="relative h-full w-full bg-gradient-to-br from-[#2b124d] via-[#170c2a] to-[#0a0712]">
+      <img
+        key={src}
+        src={src}
+        alt={title}
+        loading="lazy"
+        decoding="async"
+        referrerPolicy="no-referrer"
+        onError={() => setHasError(true)}
+        className="relative z-10 block h-full w-full object-cover"
+      />
+    </div>
   );
 };
 
@@ -1642,7 +1681,13 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
 -------------------------------------------------------------------------- */
 const LiveTvLogo: React.FC<{ posterRef?: string; name: string }> = ({ posterRef, name }) => {
   const src = useResolvedMedia(posterRef);
-  if (!src) {
+  const [hasError, setHasError] = useState(false);
+
+  useEffect(() => {
+    setHasError(false);
+  }, [src]);
+
+  if (!src || hasError) {
     return (
       <div className="flex h-16 w-20 shrink-0 items-center justify-center rounded-lg border border-[#d4af37]/50 bg-gradient-to-br from-[#4a077a] to-[#120b20]">
         <Radio className="h-7 w-7 text-[#f0cf65]" />
@@ -1650,12 +1695,18 @@ const LiveTvLogo: React.FC<{ posterRef?: string; name: string }> = ({ posterRef,
     );
   }
   return (
-    <img
-      src={src}
-      alt={name}
-      referrerPolicy="no-referrer"
-      className="h-16 w-20 shrink-0 rounded-lg border border-[#d4af37] bg-[#0a0810] object-cover"
-    />
+    <div className="relative h-16 w-20 shrink-0 overflow-hidden rounded-lg border border-[#d4af37] bg-[#120b20]">
+      <img
+        key={src}
+        src={src}
+        alt={name}
+        loading="lazy"
+        decoding="async"
+        referrerPolicy="no-referrer"
+        onError={() => setHasError(true)}
+        className="relative z-10 h-full w-full object-cover"
+      />
+    </div>
   );
 };
 

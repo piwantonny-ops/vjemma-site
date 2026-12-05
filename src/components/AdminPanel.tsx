@@ -30,6 +30,7 @@ import {
   uploadLargeFile,
 } from '../r2Upload';
 import {
+  BRAND_LOGO_URL,
   DEFAULT_CATEGORY_LINE,
   DEFAULT_GENRE_LINE,
   LOCKED_ADMIN_EMAIL,
@@ -89,6 +90,8 @@ const AdminThumb: React.FC<{ srcRef?: string; className?: string }> = ({ srcRef,
     />
   );
 };
+
+const SECRET_MASK = '****************';
 
 export const AdminPanel: React.FC<AdminPanelProps> = ({
   state,
@@ -220,10 +223,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [setCategoryLine, setSetCategoryLine] = useState(
     state.settings.categoryLine !== undefined ? state.settings.categoryLine : DEFAULT_CATEGORY_LINE
   );
-  const [setR2Links, setSetR2Links] = useState<string[]>(() => {
-    const arr = Array.isArray(state.settings.r2Links) ? state.settings.r2Links : [];
-    return [0, 1, 2, 3, 4].map((i) => arr[i] ?? (i === 0 ? state.settings.r2Endpoint || '' : ''));
-  });
+  const [logoUploading, setLogoUploading] = useState(false);
+  const [logoUploadStatus, setLogoUploadStatus] = useState('');
+  const logoFileRef = useRef<HTMLInputElement | null>(null);
 
   /* --- R2 S3 CREDENTIALS (5 CLEAR NUMBERED FIELDS) --- */
   const [r2AccountId, setR2AccountId] = useState('');
@@ -284,8 +286,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setSetCategoryLine(
       state.settings.categoryLine !== undefined ? state.settings.categoryLine : DEFAULT_CATEGORY_LINE
     );
-    const arr = Array.isArray(state.settings.r2Links) ? state.settings.r2Links : [];
-    setSetR2Links([0, 1, 2, 3, 4].map((i) => arr[i] ?? (i === 0 ? state.settings.r2Endpoint || '' : '')));
     setSetWhatsappKey(state.settings.whatsappKey);
     setSetSocialLinks(state.settings.socialLinks);
     setSetWhatsappUrl(state.settings.whatsappUrl || '');
@@ -334,6 +334,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setR2AccessKeyId(r2.accessKeyId || '');
     setR2HasSecretKey(Boolean(r2.hasSecretKey));
     setR2SecretMasked(r2.secretKeyMasked || '');
+    setR2SecretKey(r2.hasSecretKey ? SECRET_MASK : '');
     setR2BucketName(r2.bucketName || 'vjemma-movies');
     setR2PublicUrl(r2.publicUrl || '');
     if (r2.configured) {
@@ -343,6 +344,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setPpConsumerKey(pesapal.consumerKey || '');
     setPpHasSecret(Boolean(pesapal.hasConsumerSecret));
     setPpSecretMasked(pesapal.consumerSecretMasked || '');
+    setPpConsumerSecret(pesapal.hasConsumerSecret ? SECRET_MASK : '');
     setPpIpnId(pesapal.ipnId || '');
     setPpEnv(pesapal.environment === 'live' ? 'live' : 'sandbox');
     if (pesapal.configured) {
@@ -512,7 +514,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const controller = new AbortController();
     movieUploadAbortRef.current = controller;
 
-    const resumeInfo = getResumableUploadInfo(fileToUpload, 'movies');
+    const resumeInfo = await getResumableUploadInfo(fileToUpload, 'movies');
     const initialPct = resumeInfo ? Math.max(1, resumeInfo.pct) : 1;
     const initialLoaded = resumeInfo ? resumeInfo.uploadedBytes : 0;
 
@@ -898,14 +900,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setMovieActors(m.actors || '');
     setMovieLabel(m.label || '');
     setMovieDescription(m.description || '');
-    setMoviePosterLink(m.poster && !m.poster.startsWith('idb://') ? m.poster : '');
-    setMovieVideoLink(m.video && !m.video.startsWith('idb://') ? m.video : '');
+    setMoviePosterLink(m.poster || '');
+    setMovieVideoLink(m.video || '');
     setPosterRemoved(false);
     setUploadedPosterRef(m.poster || '');
     setUploadedVideoRef(m.video || '');
     setMovieUploadReady(true);
     const resolvedPoster = await resolveMediaUrl(m.poster);
-    setMoviePosterPreview(resolvedPoster || (m.poster && !m.poster.startsWith('idb://') ? m.poster : ''));
+    setMoviePosterPreview(resolvedPoster || m.poster || '');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -1291,7 +1293,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const controller = new AbortController();
     episodeUploadAbortRef.current = controller;
 
-    const resumeInfo = getResumableUploadInfo(file, 'episodes');
+    const resumeInfo = await getResumableUploadInfo(file, 'episodes');
     const initPct = resumeInfo ? Math.max(1, resumeInfo.pct) : 1;
     const initLoaded = resumeInfo ? resumeInfo.uploadedBytes : 0;
 
@@ -1481,7 +1483,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setTvStreamUrl(ch.streamUrl);
     setTvCategory(ch.category || '');
     setTvPosterRemoved(false);
-    setTvPosterLink(ch.poster && !ch.poster.startsWith('idb://') ? ch.poster : '');
+    setTvPosterLink(ch.poster || '');
     setTvPosterPreview(await resolveMediaUrl(ch.poster));
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -1677,6 +1679,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       onNotify(`${label} is empty.`);
       return;
     }
+    if (clean === SECRET_MASK) {
+      onNotify(`${label} is safely saved on server (masked for security).`);
+      return;
+    }
     navigator.clipboard
       ?.writeText(clean)
       .then(() => {
@@ -1709,7 +1715,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         setR2HasSecretKey(res.data.r2.hasSecretKey);
         setR2SecretMasked(res.data.r2.secretKeyMasked);
         setR2PublicUrl(res.data.r2.publicUrl);
-        setR2SecretKey('');
+        setR2SecretKey(res.data.r2.hasSecretKey ? SECRET_MASK : '');
         updateState((prev) => ({
           ...prev,
           settings: {
@@ -1748,7 +1754,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         setR2HasSecretKey(res.data.r2.hasSecretKey);
         setR2SecretMasked(res.data.r2.secretKeyMasked);
         setR2PublicUrl(res.data.r2.publicUrl);
-        setR2SecretKey('');
+        setR2SecretKey(res.data.r2.hasSecretKey ? SECRET_MASK : '');
       }
       const okMsg = res.message || `Connected to bucket ${r2BucketName || 'vjemma-movies'}`;
       setR2StatusOk(true);
@@ -1781,7 +1787,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         setPpSecretMasked(res.data.pesapal.consumerSecretMasked);
         setPpIpnId(res.data.pesapal.ipnId);
         setPpEnv(res.data.pesapal.environment);
-        setPpConsumerSecret('');
+        setPpConsumerSecret(res.data.pesapal.hasConsumerSecret ? SECRET_MASK : '');
       }
       setPpStatusOk(true);
       setPpStatusMsg(res.message || 'Pesapal settings saved!');
@@ -1814,7 +1820,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         setPpSecretMasked(res.data.pesapal.consumerSecretMasked);
         setPpIpnId(res.data.pesapal.ipnId);
         setPpEnv(res.data.pesapal.environment);
-        setPpConsumerSecret('');
+        setPpConsumerSecret(res.data.pesapal.hasConsumerSecret ? SECRET_MASK : '');
       }
       const msg = res.message || 'Connected to Pesapal successfully!';
       setPpStatusOk(true);
@@ -1825,17 +1831,33 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  const saveR2Settings = () => {
-    const cleanLinks = setR2Links.map((x) => x.trim());
-    updateState((prev) => ({
-      ...prev,
-      settings: {
-        ...prev.settings,
-        r2Endpoint: cleanLinks[0] || '',
-        r2Links: cleanLinks,
-      },
-    }));
-    onNotify('All 5 R2 links saved!');
+  const handleUploadSiteLogo = async (file: File | null) => {
+    if (!file || logoUploading) return;
+    setLogoUploading(true);
+    setLogoUploadStatus('Compressing logo to WebP (<=80KB, 300px) & uploading to R2...');
+    try {
+      const uploadedUrl = await uploadLargeFile(file, 'logo', (pct, _loaded, _total, meta) => {
+        setLogoUploadStatus(meta?.bannerText || `Uploading logo: ${pct}%`);
+      });
+      if (uploadedUrl) {
+        updateState((prev) => ({
+          ...prev,
+          settings: {
+            ...prev.settings,
+            logoUrl: uploadedUrl,
+          },
+        }));
+        setLogoUploadStatus('Site logo compressed to WebP & saved live on R2!');
+        onNotify('Site logo updated live!');
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Logo upload failed.';
+      setLogoUploadStatus(`Error: ${msg}`);
+      onNotify(msg);
+    } finally {
+      setLogoUploading(false);
+      if (logoFileRef.current) logoFileRef.current.value = '';
+    }
   };
 
   const saveSocialPlatforms = () => {
@@ -1885,7 +1907,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   const saveSettings = () => {
-    const cleanLinks = setR2Links.map((x) => x.trim());
     const parsedGenres = parseGenreLine(setGenreLine);
     const cleanGenreLine =
       parsedGenres.length > 0 ? parsedGenres.join(', ') : DEFAULT_GENRE_LINE;
@@ -1906,8 +1927,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         appName: setAppName.trim() || 'VJ EMMA - TRUE LIGHT PRODUCTION',
         genreLine: cleanGenreLine,
         categoryLine: cleanCategoryLine,
-        r2Endpoint: cleanLinks[0] || '',
-        r2Links: cleanLinks,
+        r2Endpoint: r2PublicUrl.trim() || prev.settings.r2Endpoint,
         whatsappKey: setWhatsappKey.trim(),
         socialLinks: setSocialLinks.trim(),
         whatsappUrl: setWhatsappUrl.trim(),
@@ -2124,6 +2144,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     if (tab === 'clients') {
       onRefreshPaymentRequests?.();
     }
+    if (tab === 'settings') {
+      void loadIntegrationsIntoForm();
+    }
     if (tab === 'settings' || tab === 'categories') {
       setSetAppName(state.settings.appName);
       setSetGenreLine(
@@ -2132,8 +2155,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setSetCategoryLine(
         state.settings.categoryLine !== undefined ? state.settings.categoryLine : DEFAULT_CATEGORY_LINE
       );
-      const arr = Array.isArray(state.settings.r2Links) ? state.settings.r2Links : [];
-      setSetR2Links([0, 1, 2, 3, 4].map((i) => arr[i] ?? (i === 0 ? state.settings.r2Endpoint || '' : '')));
       setSetWhatsappKey(state.settings.whatsappKey);
       setSetSocialLinks(state.settings.socialLinks);
       setSetWhatsappUrl(state.settings.whatsappUrl || '');
@@ -3471,7 +3492,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           setBannerTitle(b.title || '');
                           setBannerSubText(b.subText || '');
                           setBannerButtonText(b.buttonText || '');
-                          setBannerLink(!b.image.startsWith('idb://') ? b.image : '');
+                          setBannerLink(b.image || '');
                           setBannerPreview(await resolveMediaUrl(b.image));
                         }}
                         className="min-h-[40px] rounded-md border border-[#d4af37] bg-[#6a0dad] px-3 py-1.5 text-xs font-bold text-[#d4af37]"
@@ -3781,9 +3802,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           setSeasonActors(s.actors || '');
                           setSeasonDescription(s.description || '');
                           setSeasonPosterRemoved(false);
-                          setSeasonPosterLink(
-                            s.poster && !s.poster.startsWith('idb://') ? s.poster : ''
-                          );
+                          setSeasonPosterLink(s.poster || '');
                           setSeasonPosterPreview(await resolveMediaUrl(s.poster));
                         }}
                         className="min-h-[40px] rounded-md border border-[#d4af37] bg-[#6a0dad] px-3 py-1.5 text-xs font-bold text-[#d4af37]"
@@ -4110,9 +4129,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             setEpisodeSeasonId(ep.seasonId);
                             setEpisodeNumber(ep.episodeNumber);
                             setEpisodeTitle(ep.title);
-                            setEpisodeVideoLink(
-                              ep.video && !ep.video.startsWith('idb://') ? ep.video : ''
-                            );
+                            setEpisodeVideoLink(ep.video || '');
                             setUploadedEpisodeVideoRef(ep.video || '');
                             setSelectedEpisodeFile(null);
                             setEpisodeUploadPct(ep.video ? 100 : 0);
@@ -4120,7 +4137,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             setEpisodeUploadError('');
                             setEpisodeUploadTransferText('');
                             setEpisodeUploadStatus(ep.video ? 'Existing episode video ready' : 'Ready');
-                            setEpisodeFileName(ep.video?.startsWith('idb://') ? 'Uploaded video attached' : '');
+                            setEpisodeFileName('');
                           }}
                           className="min-h-[40px] rounded-md border border-[#d4af37] bg-[#6a0dad] px-3 py-1.5 text-xs font-bold text-[#d4af37]"
                         >
@@ -4668,10 +4685,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     value: r2SecretKey,
                     setter: setR2SecretKey,
                     placeholder: r2HasSecretKey
-                      ? `Saved (${r2SecretMasked || '••••••'}) — leave blank to keep or paste new`
+                      ? `Saved on server (${r2SecretMasked || SECRET_MASK}) — paste new key to replace`
                       : 'Paste 64-character Secret Access Key from R2 API Tokens',
                     help: 'Where to find: Cloudflare Dashboard > R2 > R2 API Tokens',
-                    valid: r2SecretKey.trim().length >= 24 || (r2HasSecretKey && !r2SecretKey.trim()),
+                    valid:
+                      r2SecretKey.trim().length >= 24 ||
+                      (r2HasSecretKey && (!r2SecretKey.trim() || r2SecretKey.trim() === SECRET_MASK)),
                     type: showR2Secret ? ('text' as const) : ('password' as const),
                     isSecret: true,
                   },
@@ -4873,10 +4892,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <div className="rounded-lg border border-[#6a0dad]/55 bg-[#0a0812] p-3">
                 <div className="mb-1.5 flex items-center justify-between gap-2">
                   <span className="text-sm font-black text-[#f0cf65]">2. Pesapal Consumer Secret</span>
-                  {ppConsumerSecret.trim().length >= 8 || (ppHasSecret && !ppConsumerSecret.trim()) ? (
+                  {ppConsumerSecret.trim().length >= 8 ||
+                  (ppHasSecret && (!ppConsumerSecret.trim() || ppConsumerSecret.trim() === SECRET_MASK)) ? (
                     <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-400">
                       <CheckCircle2 className="h-4 w-4" />
-                      <span>OK</span>
+                      <span>{ppHasSecret ? 'Saved on server' : 'OK'}</span>
                     </span>
                   ) : (
                     <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-300/80">
@@ -4895,7 +4915,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     }}
                     placeholder={
                       ppHasSecret
-                        ? `Saved (${ppSecretMasked || '••••••'}) — leave blank to keep or paste new`
+                        ? `Saved on server (${ppSecretMasked || SECRET_MASK}) — paste new secret to replace`
                         : 'Paste Consumer Secret from Pesapal Dashboard > My Apps'
                     }
                     className={`${inputCls} min-w-[200px] flex-1`}
@@ -5029,34 +5049,44 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </div>
           </div>
 
-          {/* 2C. BACKUP R2 PUBLIC ENDPOINTS (OPTIONAL) */}
-          <div className="rounded-xl border border-[#d4af37]/30 bg-[#111018] p-4">
-            <h3 className="mb-2 font-display text-sm font-extrabold text-[#d4af37]">
-              Backup R2 Public Links (Optional)
+          {/* 2C. SITE BRAND LOGO (AUTO-OPTIMIZED TO WEBP <= 80KB / 300PX ON R2) */}
+          <div className="rounded-xl border border-[#d4af37]/40 bg-[#111018] p-4">
+            <h3 className="mb-1 font-display text-sm font-extrabold text-[#d4af37]">
+              Site Brand Logo (Auto WebP &lt;= 80KB on R2)
             </h3>
-            <div className="space-y-2">
-              {setR2Links.map((linkVal, idx) => (
-                <div key={`r2-box-${idx}`} className="flex flex-wrap items-center gap-2">
+            <p className="mb-3 text-xs text-[#b8b0cc]">
+              Uploads directly to Cloudflare R2 as a lightweight WebP (&lt;= 80KB, 300px wide) and preloads automatically on homepage.
+            </p>
+            <div className="flex flex-wrap items-center gap-3">
+              <img
+                src={state.settings.logoUrl || BRAND_LOGO_URL}
+                alt="Current Site Logo"
+                referrerPolicy="no-referrer"
+                className="h-14 w-14 shrink-0 rounded-full border-2 border-[#d4af37] bg-[#050507] object-cover"
+              />
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={logoUploading}
+                    onClick={() => logoFileRef.current?.click()}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#d4af37] bg-[#6a0dad] px-4 py-1.5 text-xs font-extrabold text-white disabled:opacity-60"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    <span>{logoUploading ? 'Uploading Logo...' : 'Upload New Logo'}</span>
+                  </button>
                   <input
-                    type="url"
-                    value={linkVal}
-                    onChange={(e) => {
-                      const next = [...setR2Links];
-                      next[idx] = e.target.value;
-                      setSetR2Links(next);
-                    }}
-                    placeholder={`R2 Link #${idx + 1} (https://...)`}
-                    className={`${inputCls} min-w-[200px] flex-1`}
+                    ref={logoFileRef}
+                    type="file"
+                    accept="image/*"
+                    onChange={(e) => void handleUploadSiteLogo(e.target.files?.[0] || null)}
+                    className="hidden"
                   />
                 </div>
-              ))}
-              <button
-                type="button"
-                onClick={saveR2Settings}
-                className="min-h-[40px] rounded-lg border border-[#d4af37]/60 bg-[#1b122b] px-4 py-2 text-xs font-extrabold text-[#f0cf65]"
-              >
-                Save Backup Links
-              </button>
+                {logoUploadStatus && (
+                  <p className="text-[11px] font-semibold text-[#f0cf65]">{logoUploadStatus}</p>
+                )}
+              </div>
             </div>
           </div>
 

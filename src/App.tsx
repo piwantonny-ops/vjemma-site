@@ -18,9 +18,7 @@ import {
   BRAND_LOGO_URL,
   isVipLabel,
   loadState,
-  loadStoredAuth,
   LOCKED_ADMIN_EMAIL,
-  openMediaDB,
   resolveMediaUrl,
   saveState,
   triggerDirectFileDownload,
@@ -28,11 +26,13 @@ import {
 } from './storage';
 import { clearOldCachesAndCheckUpdates } from './cacheSync';
 import {
+  clearPesapalPendingServer,
   deletePaymentRequest,
   fetchAppVersion,
   fetchCurrentMe,
   fetchMoreMovies,
   fetchPaymentRequests,
+  fetchPesapalPendingServer,
   fetchPublicCatalog,
   initiatePesapalPayment,
   insertPaymentRequest,
@@ -40,14 +40,13 @@ import {
   loginCustomer,
   logoutAuthSession,
   requestPresignedDownloadUrl,
+  savePesapalPendingServer,
   setUnauthorizedHandler,
   syncStateChangesToServer,
   updatePaymentRequest,
   verifyPesapalPayment,
 } from './apiClient';
 import type { AppState, AppView, InfoModalType, LiveTvChannel, PendingPlan, PlayerMedia, Season } from './types';
-
-const PESAPAL_PENDING_STORAGE_KEY = 'vjemma_pesapal_pending_v1';
 
 function normalizePhoneMatchKey(phone?: string): string {
   const digits = (phone || '').replace(/\D+/g, '');
@@ -90,7 +89,7 @@ export default function App() {
   const [isOfflineMode, setIsOfflineMode] = useState(false);
   const [retryCooldownSeconds, setRetryCooldownSeconds] = useState(0);
   const [paymentRequestsError, setPaymentRequestsError] = useState<string | null>(null);
-  const [authLoading, setAuthLoading] = useState<boolean>(() => Boolean(loadStoredAuth()?.token));
+  const [authLoading, setAuthLoading] = useState<boolean>(true);
   const [lastUpdatedAt, setLastUpdatedAt] = useState<number>(() => Date.now());
   const latestStateRef = useRef<AppState>(state);
   latestStateRef.current = state;
@@ -99,10 +98,6 @@ export default function App() {
   const isLoadingMoreRef = useRef(false);
   const knownVersionRef = useRef<number>(0);
   const suppressNextLiveToastRef = useRef<boolean>(false);
-
-  useEffect(() => {
-    openMediaDB();
-  }, []);
 
   useEffect(() => {
     if (retryCooldownSeconds <= 0) return;
@@ -331,12 +326,6 @@ export default function App() {
       setToastMessage('Session expired. Please sign in again.');
     });
 
-    const stored = loadStoredAuth();
-    if (!stored?.token) {
-      setAuthLoading(false);
-      return () => setUnauthorizedHandler(null);
-    }
-
     let cancelled = false;
     (async () => {
       try {
@@ -546,6 +535,35 @@ export default function App() {
     document.title = 'VJ Emma - True Light Production | The Pride of Luo';
   }, []);
 
+  // Preload active brand logo + first 3 movie posters cleanly for instant visual load
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const upsertPreload = (slot: string, href?: string) => {
+      const clean = (href || '').trim();
+      const existing = document.head.querySelector(`link[data-vjemma-preload="${slot}"]`) as HTMLLinkElement | null;
+      if (!clean || !/^https?:\/\//i.test(clean)) {
+        if (existing) existing.remove();
+        return;
+      }
+      if (existing) {
+        if (existing.href !== clean) existing.href = clean;
+        return;
+      }
+      const link = document.createElement('link');
+      link.rel = 'preload';
+      link.as = 'image';
+      link.href = clean;
+      link.setAttribute('fetchpriority', 'high');
+      link.setAttribute('data-vjemma-preload', slot);
+      document.head.appendChild(link);
+    };
+
+    upsertPreload('logo', state.settings.logoUrl || BRAND_LOGO_URL);
+    for (let i = 0; i < 3; i++) {
+      upsertPreload(`poster-${i}`, state.movies[i]?.poster);
+    }
+  }, [state.settings.logoUrl, state.movies]);
+
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search);
@@ -560,36 +578,28 @@ export default function App() {
     const isCallback = params.get('pesapal_callback') === '1' || Boolean(trackingId);
     if (!isCallback) return;
 
-    let resolvedTrackingId = trackingId;
-    let resolvedMerchantRef = merchantRef;
-    if (!resolvedTrackingId) {
-      try {
-        const stored = window.localStorage.getItem(PESAPAL_PENDING_STORAGE_KEY);
-        if (stored) {
-          const parsed = JSON.parse(stored) as {
-            orderTrackingId?: string;
-            merchantReference?: string;
-          };
-          resolvedTrackingId = parsed.orderTrackingId || '';
-          resolvedMerchantRef = resolvedMerchantRef || parsed.merchantReference || '';
-        }
-      } catch {
-        // Ignore storage errors
-      }
-    }
-
     try {
       window.history.replaceState({}, '', window.location.pathname || '/');
     } catch {
       // Ignore history API errors
     }
 
-    if (!resolvedTrackingId) return;
-
     let cancelled = false;
     setToastMessage('Confirming Pesapal payment...');
 
     (async () => {
+      let resolvedTrackingId = trackingId;
+      let resolvedMerchantRef = merchantRef;
+      if (!resolvedTrackingId) {
+        const pendingServer = await fetchPesapalPendingServer();
+        if (cancelled) return;
+        if (pendingServer) {
+          resolvedTrackingId = pendingServer.orderTrackingId || '';
+          resolvedMerchantRef = resolvedMerchantRef || pendingServer.merchantReference || '';
+        }
+      }
+      if (!resolvedTrackingId) return;
+
       for (let attempt = 0; attempt < 4 && !cancelled; attempt++) {
         if (attempt > 0) {
           await new Promise((resolve) => window.setTimeout(resolve, 2500));
@@ -600,11 +610,7 @@ export default function App() {
         if (cancelled) return;
 
         if (verification.approved && verification.user) {
-          try {
-            window.localStorage.removeItem(PESAPAL_PENDING_STORAGE_KEY);
-          } catch {
-            // Ignore
-          }
+          void clearPesapalPendingServer();
           const approvedRow = verification.user;
           setState((prev) => {
             const nextCurrentUser = {
@@ -638,11 +644,7 @@ export default function App() {
         }
 
         if (verification.failed) {
-          try {
-            window.localStorage.removeItem(PESAPAL_PENDING_STORAGE_KEY);
-          } catch {
-            // Ignore
-          }
+          void clearPesapalPendingServer();
           setToastMessage(verification.message || 'Pesapal payment failed or was cancelled.');
           return;
         }
@@ -858,7 +860,7 @@ export default function App() {
       return;
     }
 
-    // 1. Login checks credentials & persists 7-day JWT + user in localStorage
+    // 1. Login checks credentials & persists 7-day HttpOnly session cookie on server
     const res = await loginAdmin(cleanEmail, password, phone, rememberMe);
     if (!res.ok) {
       showToast(res.error || 'Invalid Admin credentials.');
@@ -981,7 +983,7 @@ export default function App() {
     email = '',
     method = 'momo_pay',
     name?: string
-  ): Promise<{ ok: boolean; approveUrl?: string; rejectUrl?: string; error?: string }> => {
+  ): Promise<{ ok: boolean; paymentId?: string; error?: string }> => {
     const cleanPhone = phone.trim();
     const cleanEmail = email.trim();
     const cleanPhoneKey = normalizePhoneMatchKey(cleanPhone);
@@ -1080,8 +1082,7 @@ export default function App() {
     showToast('Opening WhatsApp for Admin approval...');
     return {
       ok: true,
-      approveUrl: insertRes.approveUrl,
-      rejectUrl: insertRes.rejectUrl,
+      paymentId: savedRow.id,
     };
   };
 
@@ -1090,7 +1091,7 @@ export default function App() {
     email = '',
     method = 'momo_pay',
     name?: string
-  ): Promise<{ ok: boolean; approveUrl?: string; rejectUrl?: string; error?: string }> => {
+  ): Promise<{ ok: boolean; paymentId?: string; error?: string }> => {
     if (!pendingPlan) {
       return { ok: false, error: 'No subscription plan selected.' };
     }
@@ -1160,19 +1161,11 @@ export default function App() {
       });
     }
 
-    try {
-      window.localStorage.setItem(
-        PESAPAL_PENDING_STORAGE_KEY,
-        JSON.stringify({
-          orderTrackingId: res.orderTrackingId || '',
-          merchantReference: res.merchantReference || '',
-          phone: cleanPhone,
-          email: cleanEmail,
-        })
-      );
-    } catch {
-      // Ignore storage errors
-    }
+    await savePesapalPendingServer({
+      orderTrackingId: res.orderTrackingId || '',
+      merchantReference: res.merchantReference || '',
+      planName: pendingPlan.planName,
+    });
 
     showToast('Redirecting to Pesapal checkout...');
     window.location.href = res.redirectUrl;
@@ -1279,7 +1272,7 @@ export default function App() {
       return;
     }
     // Never open PlayerModal when downloading! Resolve presigned R2 attachment link first.
-    if (rawVideoUrl.startsWith('idb://') || rawVideoUrl.startsWith('blob:')) {
+    if (rawVideoUrl.startsWith('blob:')) {
       const localResolved = await resolveMediaUrl(rawVideoUrl);
       if (localResolved) {
         triggerDirectFileDownload(localResolved, fileName);
@@ -1566,8 +1559,11 @@ export default function App() {
           className="flex min-w-0 shrink items-center gap-1.5 sm:gap-2.5 text-left"
         >
           <img
-            src={BRAND_LOGO_URL}
+            src={state.settings.logoUrl || BRAND_LOGO_URL}
             alt="VJ EMMA Logo"
+            loading="eager"
+            fetchPriority="high"
+            decoding="async"
             referrerPolicy="no-referrer"
             className="h-9 w-9 sm:h-11 sm:w-11 shrink-0 rounded-full border-2 border-[#d4af37] bg-[#050507] object-cover shadow"
           />

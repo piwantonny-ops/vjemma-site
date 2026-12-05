@@ -1,5 +1,6 @@
-import { R2_UPLOAD_WORKER_URL, setR2UploadAuthToken } from './r2Upload';
+import { setR2UploadAuthToken } from './r2Upload';
 import {
+  BRAND_LOGO_URL,
   DEFAULT_CATEGORIES_LIST,
   DEFAULT_CATEGORY_LINE,
   DEFAULT_GENRES_LIST,
@@ -34,19 +35,6 @@ let adminBearerToken: string | null = null;
 let customerBearerToken: string | null = null;
 let unauthorizedHandler: ((status: number) => void) | null = null;
 
-// Hydrate stored JWT token immediately on module evaluation
-(() => {
-  const stored = loadStoredAuth();
-  if (stored?.token) {
-    if (stored.isAdmin) {
-      adminBearerToken = stored.token;
-      setR2UploadAuthToken(stored.token);
-    } else {
-      customerBearerToken = stored.token;
-    }
-  }
-})();
-
 export function setUnauthorizedHandler(handler: ((status: number) => void) | null): void {
   unauthorizedHandler = handler;
 }
@@ -65,6 +53,14 @@ export function logoutAuthSession(): void {
   customerBearerToken = null;
   setR2UploadAuthToken(null);
   clearStoredAuth();
+  if (typeof fetch === 'function') {
+    fetch('/api/logout', {
+      method: 'POST',
+      credentials: 'include',
+      cache: 'no-store',
+      headers: { 'X-Requested-With': 'XMLHttpRequest' },
+    }).catch(() => undefined);
+  }
 }
 
 export function getActiveBearerToken(): string | null {
@@ -86,22 +82,25 @@ export function getActiveBearerToken(): string | null {
 export function hasAdminBearerToken(): boolean {
   if (adminBearerToken) return true;
   const stored = loadStoredAuth();
-  if (stored?.token && stored.isAdmin) {
-    adminBearerToken = stored.token;
-    setR2UploadAuthToken(stored.token);
+  if (stored?.isAdmin) {
+    if (stored.token) {
+      adminBearerToken = stored.token;
+      setR2UploadAuthToken(stored.token);
+    }
     return true;
   }
   return false;
 }
 
 export function hasCustomerBearerToken(): boolean {
-  return Boolean(customerBearerToken || loadStoredAuth()?.token);
+  return Boolean(customerBearerToken || loadStoredAuth()?.user);
 }
 
 function authHeaders(extra: Record<string, string> = {}): Record<string, string> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     'Cache-Control': 'no-cache, no-store',
+    'X-Requested-With': 'XMLHttpRequest',
     ...extra,
   };
   const tok = getActiveBearerToken();
@@ -120,18 +119,25 @@ export async function apiFetch(
   if (!headers.has('Cache-Control')) {
     headers.set('Cache-Control', 'no-cache, no-store');
   }
+  if (!headers.has('X-Requested-With')) {
+    headers.set('X-Requested-With', 'XMLHttpRequest');
+  }
   const tok = getActiveBearerToken();
   if (tok && !headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${tok}`);
   }
   const res = await fetch(input, {
     ...init,
+    credentials: 'include',
     cache: 'no-store',
     headers,
   });
 
-  if (res.status === 401 && !options.skipUnauthorizedRedirect && tok) {
-    logoutAuthSession();
+  if (res.status === 401 && !options.skipUnauthorizedRedirect && (tok || loadStoredAuth()?.user)) {
+    adminBearerToken = null;
+    customerBearerToken = null;
+    setR2UploadAuthToken(null);
+    clearStoredAuth();
     unauthorizedHandler?.(401);
   }
   return res;
@@ -163,9 +169,6 @@ export async function fetchCurrentMe(): Promise<{
   error?: string;
 }> {
   const tok = getActiveBearerToken();
-  if (!tok) {
-    return { ok: false, status: 401, error: 'No stored session token.' };
-  }
   try {
     const res = await apiFetch('/api/me', { method: 'GET' }, { skipUnauthorizedRedirect: true });
     const data = (await res.json().catch(() => ({}))) as {
@@ -174,11 +177,13 @@ export async function fetchCurrentMe(): Promise<{
       error?: string;
     };
     if (res.status === 401) {
-      logoutAuthSession();
+      adminBearerToken = null;
+      customerBearerToken = null;
+      setR2UploadAuthToken(null);
+      clearStoredAuth();
       return { ok: false, status: 401, error: data.error || 'Session expired.' };
     }
     if (!res.ok || !data.ok || !data.user) {
-      // Do NOT clear token on 403 or server busy
       return {
         ok: false,
         status: res.status,
@@ -186,9 +191,9 @@ export async function fetchCurrentMe(): Promise<{
       };
     }
     if (data.user.isAdmin || data.user.role === 'admin') {
-      setAdminBearerToken(tok);
+      if (tok) setAdminBearerToken(tok);
       saveStoredAuth(
-        tok,
+        tok || '',
         {
           id: data.user.id || 'admin_primary',
           name: data.user.name || 'Admin',
@@ -206,9 +211,9 @@ export async function fetchCurrentMe(): Promise<{
         true
       );
     } else {
-      setCustomerBearerToken(tok);
+      if (tok) setCustomerBearerToken(tok);
       saveStoredAuth(
-        tok,
+        tok || '',
         {
           id: data.user.id,
           name: data.user.name,
@@ -228,7 +233,6 @@ export async function fetchCurrentMe(): Promise<{
     }
     return { ok: true, status: res.status, user: data.user };
   } catch (err) {
-    // Do NOT logout on network error
     return {
       ok: false,
       status: 0,
@@ -245,6 +249,7 @@ export async function checkAdminServerStatus(): Promise<{
   try {
     const res = await fetch('/api/admin/status', {
       method: 'GET',
+      credentials: 'include',
       cache: 'no-store',
       headers: getActiveBearerToken() ? { Authorization: `Bearer ${getActiveBearerToken()}` } : {},
     });
@@ -295,12 +300,6 @@ function isBusyResponse(status: number, body?: { error?: string } | null): boole
 
 export function invalidateCatalogCache(): void {
   sessionAllMovies = [];
-  try {
-    localStorage.removeItem('vj_emma_catalog_cache_v1');
-    localStorage.removeItem('vj_emma_truelight_v2');
-  } catch {
-    // Ignore storage errors
-  }
 }
 
 export async function loginAdmin(
@@ -328,7 +327,12 @@ export async function loginAdmin(
     try {
       const res = await fetch('/api/admin-login', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache, no-store' },
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'Cache-Control': 'no-cache, no-store',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
         cache: 'no-store',
         body: bodyJson,
       });
@@ -434,7 +438,12 @@ export async function loginCustomer(
     try {
       const res = await fetch('/api/customer-login', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache, no-store' },
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'Cache-Control': 'no-cache, no-store',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
         cache: 'no-store',
         body: bodyJson,
       });
@@ -517,6 +526,7 @@ export async function updateAdminPassword(
   try {
     const res = await fetch('/api/admin/password', {
       method: 'POST',
+      credentials: 'include',
       headers: authHeaders(),
       cache: 'no-store',
       body: JSON.stringify({ newPassword }),
@@ -535,12 +545,16 @@ export async function updateAdminPassword(
 }
 
 function normalizePosterUrl(movieId: string, rawPoster?: string): string {
-  const clean = rawPoster && !rawPoster.startsWith('idb://') ? sanitizeAssetUrl(rawPoster) : '';
-  if (clean === '/assets/poster-1-2uyeHf5b.jpg' || (movieId === 'grace-abounding' && !clean)) {
-    return '/posters/grace-abounding.jpg';
+  const clean = sanitizeAssetUrl(rawPoster);
+  if (movieId === 'grace-abounding' && !clean) {
+    return 'https://pub-479958c54a6249db913bbfa5a6ebb275.r2.dev/posters/grace-abounding.webp';
   }
-  if (movieId === 'blood-river' && !clean) return '/posters/blood-river.jpg';
-  if (movieId === 'god-of-war' && !clean) return '/posters/god-of-war.jpg';
+  if (movieId === 'blood-river' && !clean) {
+    return 'https://pub-479958c54a6249db913bbfa5a6ebb275.r2.dev/posters/blood-river.webp';
+  }
+  if (movieId === 'god-of-war' && !clean) {
+    return 'https://pub-479958c54a6249db913bbfa5a6ebb275.r2.dev/posters/god-of-war.webp';
+  }
   return clean;
 }
 
@@ -569,7 +583,7 @@ function sanitizeMovieForClient(movie: Movie): Movie {
     categories: effectiveCategories,
     category: effectiveCategories.join(', '),
     poster: normalizePosterUrl(movie.id, rawPoster),
-    video: rawVideo && !rawVideo.startsWith('idb://') ? sanitizeAssetUrl(rawVideo) : '',
+    video: sanitizeAssetUrl(rawVideo),
     createdAt: Number(movie.createdAt || Date.now()),
   };
 }
@@ -577,6 +591,7 @@ function sanitizeMovieForClient(movie: Movie): Movie {
 function sanitizePublicSettingsForClient(settings: AppSettings): Partial<AppSettings> {
   return {
     appName: settings.appName,
+    logoUrl: sanitizeAssetUrl(settings.logoUrl) || BRAND_LOGO_URL,
     whatsappUrl: settings.whatsappUrl,
     youtubeUrl: settings.youtubeUrl,
     facebookUrl: settings.facebookUrl,
@@ -726,13 +741,17 @@ function hydrateCatalogPatch(
   const resolvedSettings: AppSettings = {
     ...currentState.settings,
     ...cloudSet,
+    logoUrl: sanitizeAssetUrl(cloudSet.logoUrl) || currentState.settings.logoUrl || BRAND_LOGO_URL,
     whatsappUrl:
       (cloudSet.whatsappUrl && normalizeSocialUrl(cloudSet.whatsappUrl, 'whatsapp')) ||
       currentState.settings.whatsappUrl,
     youtubeUrl: cloudSet.youtubeUrl ? normalizeSocialUrl(cloudSet.youtubeUrl, 'youtube') : '',
     facebookUrl: cloudSet.facebookUrl ? normalizeSocialUrl(cloudSet.facebookUrl, 'facebook') : '',
     tiktokUrl: cloudSet.tiktokUrl ? normalizeSocialUrl(cloudSet.tiktokUrl, 'tiktok') : '',
-    r2Endpoint: (cloudSet.r2Endpoint && sanitizeAssetUrl(cloudSet.r2Endpoint)) || '',
+    r2Endpoint:
+      (cloudSet.r2Endpoint && sanitizeAssetUrl(cloudSet.r2Endpoint)) ||
+      currentState.settings.r2Endpoint ||
+      '',
     r2Links: mergedR2,
     genreLine: !cloudSet.categoryLine
       ? mergeTagLines(cloudSet.genreLine, DEFAULT_GENRES_LIST)
@@ -749,7 +768,9 @@ function hydrateCatalogPatch(
         : currentState.settings.paymentPlans,
   };
 
-  const resolvedBanners = Array.isArray(data.banners) ? data.banners : currentState.banners;
+  const resolvedBanners = Array.isArray(data.banners)
+    ? data.banners.map((b) => ({ ...b, image: sanitizeAssetUrl(b.image) }))
+    : currentState.banners;
   const resolvedChannels = Array.isArray(data.liveTvChannels)
     ? data.liveTvChannels
     : currentState.liveTvChannels;
@@ -777,115 +798,6 @@ function hydrateCatalogPatch(
   };
 }
 
-async function fetchJsonOptional<T>(url: string): Promise<T | null> {
-  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => controller.abort(), 5000) : null;
-  try {
-    const res = await fetch(url, {
-      method: 'GET',
-      cache: 'no-store',
-      signal: controller ? controller.signal : undefined,
-    });
-    if (!res.ok) return null;
-    const txt = await res.text();
-    if (!txt || txt.trimStart().startsWith('<')) return null;
-    return JSON.parse(txt) as T;
-  } catch {
-    return null;
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
-
-async function fetchCatalogFromR2Worker(
-  limit: number,
-  offset: number,
-  onMoviesReady?: (patch: Partial<AppState>, pagination: CatalogPaginationInfo) => void
-): Promise<{
-  ok: boolean;
-  allMovies: Movie[];
-  data?: CatalogApiResponse;
-}> {
-  const base = R2_UPLOAD_WORKER_URL;
-  const cacheBust = Date.now();
-
-  let computedAllMovies: Movie[] = [];
-  let computedPageMovies: Movie[] = [];
-  let computedPagination: CatalogPaginationInfo = {
-    total: 0,
-    hasMore: false,
-    nextOffset: 0,
-  };
-
-  const moviesPromise = fetchJsonOptional<{ items?: Movie[]; movies?: Movie[] }>(
-    `${base}/file/vjemma_db_movies_v1.json?t=${cacheBust}`
-  ).then((r2Movies) => {
-    const rawItems = Array.isArray(r2Movies?.items)
-      ? r2Movies.items
-      : Array.isArray(r2Movies?.movies)
-        ? r2Movies.movies
-        : null;
-    if (rawItems && rawItems.length > 0) {
-      computedAllMovies = rawItems
-        .map(sanitizeMovieForClient)
-        .filter((m) => Boolean(m.id && m.title))
-        .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
-      computedPageMovies = computedAllMovies.slice(offset, offset + limit);
-      computedPagination = {
-        total: computedAllMovies.length,
-        hasMore: offset + computedPageMovies.length < computedAllMovies.length,
-        nextOffset: offset + computedPageMovies.length,
-      };
-      sessionAllMovies = computedAllMovies;
-      onMoviesReady?.({ movies: computedPageMovies }, computedPagination);
-    }
-    return r2Movies;
-  });
-
-  const [, r2Series, r2Settings, r2Media, r2Social] = await Promise.all([
-    moviesPromise,
-    fetchJsonOptional<{ seasons?: Season[]; episodes?: Episode[] }>(
-      `${base}/file/vjemma_db_series_v1.json?t=${cacheBust}`
-    ),
-    fetchJsonOptional<{ settings?: Partial<AppSettings> }>(
-      `${base}/file/vjemma_db_settings_v1.json?t=${cacheBust}`
-    ),
-    fetchJsonOptional<{ banners?: Banner[]; liveTvChannels?: LiveTvChannel[] }>(
-      `${base}/file/vjemma_db_media_v1.json?t=${cacheBust}`
-    ),
-    fetchJsonOptional<{ likes?: Record<string, LikeRecord>; comments?: Record<string, CommentItem[]> }>(
-      `${base}/file/vjemma_db_social_v1.json?t=${cacheBust}`
-    ),
-  ]);
-
-  if (computedAllMovies.length === 0) {
-    return { ok: false, allMovies: [] };
-  }
-
-  return {
-    ok: true,
-    allMovies: computedAllMovies,
-    data: {
-      ok: true,
-      movies: computedPageMovies,
-      pagination: {
-        limit,
-        offset,
-        ...computedPagination,
-      },
-      seasons: Array.isArray(r2Series?.seasons) ? r2Series.seasons : undefined,
-      episodes: Array.isArray(r2Series?.episodes) ? r2Series.episodes : undefined,
-      settings: r2Settings?.settings,
-      banners: Array.isArray(r2Media?.banners) ? r2Media.banners : undefined,
-      liveTvChannels: Array.isArray(r2Media?.liveTvChannels)
-        ? r2Media.liveTvChannels
-        : undefined,
-      likes: r2Social?.likes,
-      comments: r2Social?.comments,
-    },
-  };
-}
-
 async function fetchCatalogFromApiFallback(url: string): Promise<{
   ok: boolean;
   busy: boolean;
@@ -897,7 +809,11 @@ async function fetchCatalogFromApiFallback(url: string): Promise<{
 
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const res = await fetch(url, { method: 'GET', cache: 'no-store' });
+      const res = await fetch(url, {
+        method: 'GET',
+        credentials: 'include',
+        cache: 'no-store',
+      });
       const data = (await res.json().catch(() => null)) as CatalogApiResponse | null;
       const busy = isBusyResponse(res.status, data);
 
@@ -929,7 +845,7 @@ async function fetchCatalogFromApiFallback(url: string): Promise<{
   return {
     ok: false,
     busy: lastBusy,
-    error: lastError || 'Failed to load movies from R2 Worker or server.',
+    error: lastError || 'Failed to load catalog from server.',
   };
 }
 
@@ -960,15 +876,12 @@ export async function fetchPublicCatalog(
 
   if (options.isHomepage) {
     homepageFetchCount += 1;
-    console.log('Homepage fetch count:', homepageFetchCount);
   }
 
   let data: CatalogApiResponse | undefined;
   let busy = false;
   let lastErr: string | undefined;
-  let usedWorkerDirectly = false;
 
-  // Hit /api/catalog first so version, updatedAt, and instant Admin updates are never delayed by CDN worker caching
   const params = new URLSearchParams({
     limit: String(limit),
     offset: String(offset),
@@ -981,21 +894,14 @@ export async function fetchPublicCatalog(
   if (apiRes.ok && apiRes.data) {
     data = apiRes.data;
   } else {
-    // Fallback to R2 Worker direct JSON / /api/movies
-    const r2Result = await fetchCatalogFromR2Worker(limit, offset, options.onMoviesReady);
-    if (r2Result.ok && r2Result.data) {
-      data = r2Result.data;
-      usedWorkerDirectly = true;
+    const moviesFallback = await fetchCatalogFromApiFallback(
+      `/api/movies?limit=${limit}&offset=${offset}&t=${Date.now()}`
+    );
+    if (moviesFallback.ok && moviesFallback.data) {
+      data = moviesFallback.data;
     } else {
-      const moviesFallback = await fetchCatalogFromApiFallback(
-        `/api/movies?limit=${limit}&offset=${offset}&t=${Date.now()}`
-      );
-      if (moviesFallback.ok && moviesFallback.data) {
-        data = moviesFallback.data;
-      } else {
-        busy = apiRes.busy || moviesFallback.busy;
-        lastErr = moviesFallback.error || apiRes.error;
-      }
+      busy = apiRes.busy || moviesFallback.busy;
+      lastErr = moviesFallback.error || apiRes.error;
     }
   }
 
@@ -1015,9 +921,7 @@ export async function fetchPublicCatalog(
   }
 
   const movies = Array.isArray(data.movies) ? data.movies.map(sanitizeMovieForClient) : [];
-  if (!usedWorkerDirectly) {
-    sessionAllMovies = [];
-  }
+  sessionAllMovies = [];
   const total = Number(data.pagination?.total ?? movies.length);
   const nextOffset = Number(data.pagination?.nextOffset ?? offset + movies.length);
   const hasMore = Boolean(data.pagination?.hasMore ?? nextOffset < total);
@@ -1283,6 +1187,7 @@ async function fetchPaymentApi<T>(
     try {
       const res = await fetch(url, {
         ...init,
+        credentials: 'include',
         cache: 'no-store',
       });
       const contentType = (res.headers.get('content-type') || '').toLowerCase();
@@ -1428,14 +1333,10 @@ export async function insertPaymentRequest(input: {
   ok: boolean;
   status?: number;
   user?: UserAccount;
-  approveUrl?: string;
-  rejectUrl?: string;
   error?: string;
 }> {
   const res = await fetchPaymentApi<{
     row?: PaymentRequestRecord;
-    approveUrl?: string;
-    rejectUrl?: string;
   }>(
     '/api/payment-requests',
     {
@@ -1467,8 +1368,6 @@ export async function insertPaymentRequest(input: {
     ok: true,
     status: res.status,
     user: mapPaymentRequestRowToUser(res.data.row),
-    approveUrl: res.data.approveUrl,
-    rejectUrl: res.data.rejectUrl,
   };
 }
 
@@ -1589,6 +1488,7 @@ export async function saveR2S3Settings(input: {
   try {
     const res = await fetch('/api/admin/r2-settings', {
       method: 'POST',
+      credentials: 'include',
       headers: authHeaders(),
       cache: 'no-store',
       body: JSON.stringify(input),
@@ -1633,6 +1533,7 @@ export async function testR2S3Settings(input: {
   try {
     const res = await fetch('/api/admin/r2-test', {
       method: 'POST',
+      credentials: 'include',
       headers: authHeaders(),
       cache: 'no-store',
       body: JSON.stringify(input),
@@ -1672,6 +1573,7 @@ export async function savePesapalSettings(input: {
   try {
     const res = await fetch('/api/admin/pesapal-settings', {
       method: 'POST',
+      credentials: 'include',
       headers: authHeaders(),
       cache: 'no-store',
       body: JSON.stringify(input),
@@ -1718,6 +1620,7 @@ export async function testPesapalSettings(input: {
   try {
     const res = await fetch('/api/admin/pesapal-test', {
       method: 'POST',
+      credentials: 'include',
       headers: authHeaders(),
       cache: 'no-store',
       body: JSON.stringify(input),
@@ -1767,7 +1670,11 @@ export async function initiatePesapalPayment(input: {
   try {
     const res = await fetch('/api/pesapal/initiate', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      },
       cache: 'no-store',
       body: JSON.stringify(input),
     });
@@ -1819,6 +1726,7 @@ export async function verifyPesapalPayment(
     if (merchantReference) params.set('merchantReference', merchantReference);
     const res = await fetch(`/api/pesapal/verify?${params.toString()}`, {
       method: 'GET',
+      credentials: 'include',
       cache: 'no-store',
     });
     const data = (await res.json().catch(() => ({}))) as {
@@ -1845,6 +1753,119 @@ export async function verifyPesapalPayment(
       failed: false,
       message: err instanceof Error ? err.message : 'Could not verify Pesapal payment.',
     };
+  }
+}
+
+export async function fetchWatchProgress(mediaKey: string): Promise<number> {
+  if (!mediaKey) return 0;
+  try {
+    const res = await fetch(`/api/watch-progress?mediaKey=${encodeURIComponent(mediaKey)}`, {
+      method: 'GET',
+      credentials: 'include',
+      cache: 'no-store',
+    });
+    if (!res.ok) return 0;
+    const data = (await res.json().catch(() => ({}))) as { timeSec?: number };
+    return Number(data.timeSec || 0);
+  } catch {
+    return 0;
+  }
+}
+
+export async function saveWatchProgress(
+  mediaKey: string,
+  timeSec: number,
+  durationSec = 0
+): Promise<void> {
+  if (!mediaKey || !Number.isFinite(timeSec) || timeSec < 0) return;
+  try {
+    await fetch('/api/watch-progress', {
+      method: 'POST',
+      credentials: 'include',
+      cache: 'no-store',
+      headers: authHeaders(),
+      body: JSON.stringify({ mediaKey, timeSec, durationSec }),
+    });
+  } catch {
+    // Non-fatal
+  }
+}
+
+export async function fetchUserCart(): Promise<string[]> {
+  try {
+    const res = await fetch('/api/user/cart', {
+      method: 'GET',
+      credentials: 'include',
+      cache: 'no-store',
+    });
+    if (!res.ok) return [];
+    const data = (await res.json().catch(() => ({}))) as { items?: unknown[] };
+    return Array.isArray(data.items) ? data.items.map((x) => String(x)).filter(Boolean) : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function saveUserCart(items: string[]): Promise<void> {
+  try {
+    await fetch('/api/user/cart', {
+      method: 'POST',
+      credentials: 'include',
+      cache: 'no-store',
+      headers: authHeaders(),
+      body: JSON.stringify({ items }),
+    });
+  } catch {
+    // Non-fatal
+  }
+}
+
+export interface PendingPesapalRef {
+  orderTrackingId?: string;
+  merchantReference?: string;
+  planName?: string;
+  createdAt?: number;
+}
+
+export async function fetchPesapalPendingServer(): Promise<PendingPesapalRef | null> {
+  try {
+    const res = await fetch('/api/pesapal/pending', {
+      method: 'GET',
+      credentials: 'include',
+      cache: 'no-store',
+    });
+    if (!res.ok) return null;
+    const data = (await res.json().catch(() => ({}))) as { pending?: PendingPesapalRef | null };
+    return data.pending || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function savePesapalPendingServer(pending: PendingPesapalRef): Promise<void> {
+  try {
+    await fetch('/api/pesapal/pending', {
+      method: 'POST',
+      credentials: 'include',
+      cache: 'no-store',
+      headers: authHeaders(),
+      body: JSON.stringify(pending),
+    });
+  } catch {
+    // Non-fatal
+  }
+}
+
+export async function clearPesapalPendingServer(): Promise<void> {
+  try {
+    await fetch('/api/pesapal/pending', {
+      method: 'DELETE',
+      credentials: 'include',
+      cache: 'no-store',
+      headers: authHeaders(),
+    });
+  } catch {
+    // Non-fatal
   }
 }
 

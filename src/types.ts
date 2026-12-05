@@ -148,6 +148,7 @@ export interface SessionUser {
 
 export interface AppSettings {
   appName: string;
+  logoUrl?: string;
   r2Endpoint: string;
   r2Links: string[];
   whatsappKey: string;

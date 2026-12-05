@@ -655,6 +655,9 @@ function renderPaymentActionHtml(
     accentColor: string;
     message: string;
     details?: { label: string; value: string }[];
+    statusCode?: number;
+    ctaHref?: string;
+    ctaLabel?: string;
   }
 ): void {
   const detailsHtml =
@@ -669,9 +672,12 @@ function renderPaymentActionHtml(
         </div>`
       : '';
 
+  const ctaHref = opts.ctaHref || '/';
+  const ctaLabel = opts.ctaLabel || 'Open VJ EMMA';
+
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-  res.status(200).send(`<!doctype html>
+  res.status(opts.statusCode || 200).send(`<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
@@ -684,7 +690,7 @@ function renderPaymentActionHtml(
     <h1 style="margin:10px 0 8px;font-size:22px;font-weight:900;color:${escapeHtml(opts.accentColor)};">${escapeHtml(opts.heading)}</h1>
     <p style="margin:0;font-size:14px;line-height:1.5;color:#e4e0ec;">${escapeHtml(opts.message)}</p>
     ${detailsHtml}
-    <a href="/" style="display:inline-block;margin-top:20px;padding:12px 22px;border-radius:10px;background:linear-gradient(135deg,#d4af37,#f0cf65);color:#000000;font-weight:900;font-size:13px;text-decoration:none;">Open VJ EMMA</a>
+    <a href="${escapeHtml(ctaHref)}" style="display:inline-block;margin-top:20px;padding:12px 22px;border-radius:10px;background:linear-gradient(135deg,#d4af37,#f0cf65);color:#000000;font-weight:900;font-size:13px;text-decoration:none;">${escapeHtml(ctaLabel)}</a>
   </div>
 </body>
 </html>`);
@@ -764,13 +770,13 @@ function normalizeMovieItem(d: Record<string, unknown>): Record<string, unknown>
   const createdMs = Number.isFinite(parsedCreated) && parsedCreated > 0 ? parsedCreated : Date.now();
   const cleanPoster = (() => {
     const p = sanitizeAssetUrlServer(d.poster || d.posterUrl);
-    if (id === 'grace-abounding' && !p) {
+    if (id === 'grace-abounding' && (!p || p.startsWith('data:image/'))) {
       return 'https://pub-479958c54a6249db913bbfa5a6ebb275.r2.dev/posters/grace-abounding.webp';
     }
-    if (id === 'blood-river' && !p) {
+    if (id === 'blood-river' && (!p || p.startsWith('data:image/'))) {
       return 'https://pub-479958c54a6249db913bbfa5a6ebb275.r2.dev/posters/blood-river.webp';
     }
-    if (id === 'god-of-war' && !p) {
+    if (id === 'god-of-war' && (!p || p.startsWith('data:image/'))) {
       return 'https://pub-479958c54a6249db913bbfa5a6ebb275.r2.dev/posters/god-of-war.webp';
     }
     return p;
@@ -888,6 +894,40 @@ async function deriveIntegrationsAesKey(): Promise<Buffer> {
   return crypto.createHash('sha256').update(Buffer.concat([Buffer.from('vjemma-int:'), base])).digest();
 }
 
+async function decryptIntegrationsWithBaseKey(
+  envObj: Partial<EncryptedIntegrationsEnvelope>,
+  baseSecret: Buffer
+): Promise<Partial<IntegrationsConfig> | null> {
+  if (
+    envObj.v !== 1 ||
+    envObj.enc !== 'aes-256-gcm' ||
+    typeof envObj.iv !== 'string' ||
+    typeof envObj.tag !== 'string' ||
+    typeof envObj.data !== 'string'
+  ) {
+    return null;
+  }
+  try {
+    const key = crypto
+      .createHash('sha256')
+      .update(Buffer.concat([Buffer.from('vjemma-int:'), baseSecret]))
+      .digest();
+    const decipher = crypto.createDecipheriv(
+      'aes-256-gcm',
+      key,
+      Buffer.from(envObj.iv, 'base64')
+    );
+    decipher.setAuthTag(Buffer.from(envObj.tag, 'base64'));
+    const decrypted = Buffer.concat([
+      decipher.update(Buffer.from(envObj.data, 'base64')),
+      decipher.final(),
+    ]);
+    return JSON.parse(decrypted.toString('utf8')) as Partial<IntegrationsConfig>;
+  } catch {
+    return null;
+  }
+}
+
 async function readIntegrationsConfig(bypassCache = false): Promise<IntegrationsConfig> {
   const raw = await readPrivateDoc<unknown>(
     R2_KEYS.integrations,
@@ -906,21 +946,24 @@ async function readIntegrationsConfig(bypassCache = false): Promise<Integrations
     typeof envObj.tag === 'string' &&
     typeof envObj.data === 'string'
   ) {
-    try {
-      const key = await deriveIntegrationsAesKey();
-      const decipher = crypto.createDecipheriv(
-        'aes-256-gcm',
-        key,
-        Buffer.from(envObj.iv, 'base64')
-      );
-      decipher.setAuthTag(Buffer.from(envObj.tag, 'base64'));
-      const decrypted = Buffer.concat([
-        decipher.update(Buffer.from(envObj.data, 'base64')),
-        decipher.final(),
-      ]);
-      parsed = JSON.parse(decrypted.toString('utf8')) as Partial<IntegrationsConfig>;
-    } catch {
-      parsed = null;
+    const primaryBase = await getSharedSessionSecretBytes();
+    parsed = await decryptIntegrationsWithBaseKey(envObj, primaryBase);
+    if (!parsed) {
+      try {
+        const storedSk = await readPrivateDoc<SessionKeyDoc>(
+          R2_KEYS.sessionKey,
+          'session_key_v1.json',
+          true
+        );
+        if (storedSk?.secret && /^[0-9a-f]{64}$/i.test(storedSk.secret)) {
+          parsed = await decryptIntegrationsWithBaseKey(
+            envObj,
+            Buffer.from(storedSk.secret, 'hex')
+          );
+        }
+      } catch {
+        parsed = null;
+      }
     }
   } else if ('r2' in (raw as Record<string, unknown>) || 'pesapal' in (raw as Record<string, unknown>)) {
     parsed = raw as Partial<IntegrationsConfig>;
@@ -2154,9 +2197,6 @@ export function createApiRouter(): express.Router {
       const finalMethod = rawMethod || (auth.ok ? 'manual' : 'momo_pay');
       const nowIso = new Date().toISOString();
 
-      const approveSecret = crypto.randomBytes(16).toString('hex');
-      const rejectSecret = crypto.randomBytes(16).toString('hex');
-
       const row: PaymentRow = {
         id: crypto.randomUUID(),
         client_name: clientNameRaw || null,
@@ -2172,34 +2212,12 @@ export function createApiRouter(): express.Router {
         status: finalStatus,
         expiry: finalExpiry,
         created_at: nowIso,
-        approveTokenHash: sha256Hex(approveSecret),
-        rejectTokenHash: sha256Hex(rejectSecret),
       };
 
       const existingRows = await loadPaymentsList(true);
       await savePaymentsList([row, ...existingRows]);
 
-      const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https')
-        .split(',')[0]
-        .trim();
-      const host = String(req.headers['x-forwarded-host'] || req.headers.host || '')
-        .split(',')[0]
-        .trim();
-      const origin = (
-        host ? `${proto}://${host}` : process.env.APP_URL || HARDCODED_APP_URL
-      )
-        .trim()
-        .replace(/\/+$/, '');
-
-      const approveUrl = `${origin}/api/payment-requests/action?pid=${encodeURIComponent(row.id)}&act=approve&k=${encodeURIComponent(approveSecret)}`;
-      const rejectUrl = `${origin}/api/payment-requests/action?pid=${encodeURIComponent(row.id)}&act=reject&k=${encodeURIComponent(rejectSecret)}`;
-
-      sendJson(
-        req,
-        res,
-        { ok: true, row: stripPublicPaymentFields(row), approveUrl, rejectUrl },
-        201
-      );
+      sendJson(req, res, { ok: true, row: stripPublicPaymentFields(row) }, 201);
     } catch (err) {
       sendJson(
         req,
@@ -2211,111 +2229,30 @@ export function createApiRouter(): express.Router {
   });
 
   router.get('/payment-requests/action', async (req: ExpressRequest, res: ExpressResponse) => {
-    const ua = String(req.headers['user-agent'] || '').toLowerCase();
-    const purpose = String(req.headers.purpose || req.headers['sec-purpose'] || '').toLowerCase();
-    const isPreviewBot =
-      /whatsapp|facebookexternalhit|twitterbot|slackbot|telegrambot|discordbot|googlebot|bingbot|crawler|spider|preview/i.test(
-        ua
-      ) || purpose.includes('prefetch');
-
-    if (isPreviewBot) {
+    const auth = await verifyAdminToken(req);
+    if (!auth.ok) {
       renderPaymentActionHtml(res, {
-        title: 'Payment Approval Link',
-        heading: 'VJ EMMA Payment Verification',
-        accentColor: '#d4af37',
-        message: 'Tap the link in WhatsApp to approve or reject this MTN MoMo subscription.',
-      });
-      return;
-    }
-
-    const pid = String(req.query.pid || '').trim();
-    const act = String(req.query.act || '').trim();
-    const secretKey = String(req.query.k || '').trim();
-
-    if (!pid || (act !== 'approve' && act !== 'reject') || !secretKey) {
-      renderPaymentActionHtml(res, {
-        title: 'Invalid Link',
-        heading: 'Invalid or Expired Link',
+        statusCode: 401,
+        title: 'Admin Only',
+        heading: 'Access Blocked — Admin Only',
         accentColor: '#f43f5e',
-        message: 'This approval link is invalid or expired. Use the Admin Panel as backup.',
+        message:
+          'One-click approval and rejection links are blocked for customers. Only the signed-in VJ EMMA Admin can approve or reject payments in the Admin Panel.',
+        ctaHref: '/admin',
+        ctaLabel: 'Admin Sign In',
       });
       return;
     }
 
-    const rows = await loadPaymentsList(true);
-    const idx = rows.findIndex((r) => String(r.id) === pid);
-    if (idx === -1) {
-      renderPaymentActionHtml(res, {
-        title: 'Not Found',
-        heading: 'Payment Request Not Found',
-        accentColor: '#f43f5e',
-        message: 'This payment request could not be found.',
-      });
-      return;
-    }
-
-    const existing = rows[idx];
-    const providedHash = sha256Hex(secretKey);
-    const expectedHash =
-      act === 'approve' ? existing.approveTokenHash || '' : existing.rejectTokenHash || '';
-
-    if (!expectedHash || !timingSafeEqualStrings(providedHash, expectedHash)) {
-      renderPaymentActionHtml(res, {
-        title: 'Invalid Link',
-        heading: 'Invalid or Expired Link',
-        accentColor: '#f43f5e',
-        message: 'This approval link is invalid or expired. Use the Admin Panel as backup.',
-      });
-      return;
-    }
-
-    const days = Math.max(1, Number(existing.days || inferDaysFromPlan(existing.plan) || 1));
-
-    if (act === 'approve') {
-      const nextExpiry =
-        existing.status === 'approved' && existing.expiry > Date.now()
-          ? existing.expiry
-          : Date.now() + days * 86400000;
-      rows[idx] = {
-        ...existing,
-        status: 'approved',
-        expiry: nextExpiry,
-        days,
-      };
-      await savePaymentsList(rows);
-      await bumpAppVersion();
-      renderPaymentActionHtml(res, {
-        title: 'Payment Approved',
-        heading: 'PAYMENT APPROVED',
-        accentColor: '#10b981',
-        message: 'Customer now has full access to vjemma.site immediately.',
-        details: [
-          { label: 'Phone', value: existing.client_phone },
-          { label: 'Plan', value: `${existing.plan} (${days} ${days === 1 ? 'Day' : 'Days'})` },
-          { label: 'Amount', value: `UGX ${Number(existing.amount || 0).toLocaleString()}` },
-          { label: 'Expires', value: new Date(nextExpiry).toLocaleString() },
-        ],
-      });
-      return;
-    }
-
-    rows[idx] = {
-      ...existing,
-      status: 'blocked',
-      expiry: 0,
-    };
-    await savePaymentsList(rows);
-    await bumpAppVersion();
     renderPaymentActionHtml(res, {
-      title: 'Payment Rejected',
-      heading: 'PAYMENT REJECTED',
-      accentColor: '#f43f5e',
-      message: 'Payment request was rejected and access remains blocked.',
-      details: [
-        { label: 'Phone', value: existing.client_phone },
-        { label: 'Plan', value: existing.plan },
-        { label: 'Amount', value: `UGX ${Number(existing.amount || 0).toLocaleString()}` },
-      ],
+      statusCode: 410,
+      title: 'Use Admin Panel',
+      heading: 'Direct Link Disabled',
+      accentColor: '#d4af37',
+      message:
+        'For security, direct URL approvals are disabled. Open the VJ EMMA Admin Panel to approve or reject pending payments.',
+      ctaHref: '/admin',
+      ctaLabel: 'Open Admin Panel',
     });
   });
 

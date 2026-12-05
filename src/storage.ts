@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import type { AppSettings, AppState, UserAccount } from './types';
 
-export const BRAND_LOGO_URL = '/assets/aistudio/logo_c90328c3.jpg';
+export const BRAND_LOGO_URL =
+  'https://pub-479958c54a6249db913bbfa5a6ebb275.r2.dev/logo/vjemma-logo.webp';
 export const WHATSAPP_DISPLAY_PHONE = '0776043203';
 export const WHATSAPP_ADMIN_PHONE = '256776043203';
 export const LOCKED_ADMIN_EMAIL = 'piwantonny@gmail.com';
@@ -120,117 +121,37 @@ export function isVipLabel(label?: string): boolean {
   return (label || '').trim().toUpperCase().includes('VIP');
 }
 
-export const DB_KEY = 'vj_emma_truelight_v2';
-const IDB_NAME = 'vj_emma_media_store';
-const IDB_STORE = 'files';
-const objectUrlCache: Record<string, string> = {};
-let idbInstance: IDBDatabase | null = null;
-
-export function openMediaDB(): Promise<IDBDatabase | null> {
-  return new Promise((resolve) => {
-    if (idbInstance) {
-      resolve(idbInstance);
-      return;
-    }
-    if (typeof window === 'undefined' || !window.indexedDB) {
-      resolve(null);
-      return;
-    }
-    const req = indexedDB.open(IDB_NAME, 1);
-    req.onupgradeneeded = (e) => {
-      const db = (e.target as IDBOpenDBRequest).result;
-      if (!db.objectStoreNames.contains(IDB_STORE)) {
-        db.createObjectStore(IDB_STORE);
-      }
-    };
-    req.onsuccess = (e) => {
-      idbInstance = (e.target as IDBOpenDBRequest).result;
-      resolve(idbInstance);
-    };
-    req.onerror = () => resolve(null);
-  });
-}
-
-function blobToDataURL(blob: Blob): Promise<string> {
-  return new Promise((resolve) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
-    reader.readAsDataURL(blob);
-  });
-}
-
-export async function saveBlobToIDB(key: string, blob: Blob): Promise<string> {
-  const db = await openMediaDB();
-  if (!db) {
-    return blobToDataURL(blob);
-  }
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(IDB_STORE, 'readwrite');
-    tx.objectStore(IDB_STORE).put(blob, key);
-    tx.oncomplete = () => {
-      objectUrlCache['idb://' + key] = URL.createObjectURL(blob);
-      resolve('idb://' + key);
-    };
-    tx.onerror = () => reject(tx.error);
-  });
-}
+const LEGACY_R2_MEDIA_MAP: Record<string, string> = {
+  '/assets/poster-1-2uyeHf5b.jpg':
+    'https://pub-479958c54a6249db913bbfa5a6ebb275.r2.dev/posters/grace-abounding.webp',
+  '/assets/aistudio/logo_c90328c3.jpg': BRAND_LOGO_URL,
+  '/posters/grace-abounding.jpg':
+    'https://pub-479958c54a6249db913bbfa5a6ebb275.r2.dev/posters/grace-abounding.webp',
+  '/posters/blood-river.jpg':
+    'https://pub-479958c54a6249db913bbfa5a6ebb275.r2.dev/posters/blood-river.webp',
+  '/posters/god-of-war.jpg':
+    'https://pub-479958c54a6249db913bbfa5a6ebb275.r2.dev/posters/god-of-war.webp',
+  '/posters/immortal-world.jpg':
+    'https://pub-479958c54a6249db913bbfa5a6ebb275.r2.dev/posters/immortal-world.webp',
+  '/posters/immortal-world.webp':
+    'https://pub-479958c54a6249db913bbfa5a6ebb275.r2.dev/posters/immortal-world.webp',
+  '/posters/banner-true-luo.jpg':
+    'https://pub-479958c54a6249db913bbfa5a6ebb275.r2.dev/banners/banner-true-luo.webp',
+};
 
 export async function resolveMediaUrl(ref?: string): Promise<string> {
-  if (!ref) return '';
-  if (!ref.startsWith('idb://')) return ref;
-  if (objectUrlCache[ref]) return objectUrlCache[ref];
-  const key = ref.replace('idb://', '');
-  const db = await openMediaDB();
-  if (!db) return '';
-  return new Promise((resolve) => {
-    const tx = db.transaction(IDB_STORE, 'readonly');
-    const req = tx.objectStore(IDB_STORE).get(key);
-    req.onsuccess = () => {
-      if (req.result) {
-        const url = URL.createObjectURL(req.result as Blob);
-        objectUrlCache[ref] = url;
-        resolve(url);
-      } else {
-        resolve('');
-      }
-    };
-    req.onerror = () => resolve('');
-  });
+  return sanitizeAssetUrl(ref);
 }
 
 export function useResolvedMedia(ref?: string): string {
-  const [url, setUrl] = useState<string>(() => {
-    if (!ref) return '';
-    if (!ref.startsWith('idb://')) return ref;
-    return objectUrlCache[ref] || '';
-  });
+  const [url, setUrl] = useState<string>(() => sanitizeAssetUrl(ref));
 
   useEffect(() => {
-    let cancelled = false;
-    if (!ref) {
-      setUrl('');
-      return;
-    }
-    if (!ref.startsWith('idb://')) {
-      setUrl(ref);
-      return;
-    }
-    if (objectUrlCache[ref]) {
-      setUrl(objectUrlCache[ref]);
-      return;
-    }
-    resolveMediaUrl(ref).then((resolved) => {
-      if (!cancelled) setUrl(resolved);
-    });
-    return () => {
-      cancelled = true;
-    };
+    setUrl(sanitizeAssetUrl(ref));
   }, [ref]);
 
   return url;
 }
-
-const SESSION_KEY = 'vj_emma_session_v1';
 
 export function createDefaultState(): AppState {
   const parsedGenres = parseGenreLine(DEFAULT_GENRE_LINE);
@@ -255,8 +176,9 @@ export function createDefaultState(): AppState {
     isAdminLoggedIn: false,
     settings: {
       appName: 'VJ EMMA - TRUE LIGHT PRODUCTION',
-      r2Endpoint: '',
-      r2Links: ['', '', '', '', ''],
+      logoUrl: BRAND_LOGO_URL,
+      r2Endpoint: 'https://pub-479958c54a6249db913bbfa5a6ebb275.r2.dev',
+      r2Links: ['https://pub-479958c54a6249db913bbfa5a6ebb275.r2.dev', '', '', '', ''],
       whatsappKey: '',
       socialLinks: '',
       whatsappUrl: 'https://wa.me/256776043203',
@@ -284,153 +206,49 @@ export function createDefaultState(): AppState {
   };
 }
 
-export const VJEMMA_TOKEN_KEY = 'vjemma_token';
-export const VJEMMA_USER_KEY = 'vjemma_user';
-export const VJEMMA_IS_ADMIN_KEY = 'vjemma_is_admin';
-
 export interface StoredAuthRecord {
   token: string;
   user: UserAccount | null;
   isAdmin: boolean;
 }
 
+// Pure in-memory session mirror only; persistent auth lives in server HttpOnly cookies.
+let memoryAuthRecord: StoredAuthRecord | null = null;
+
 export function saveStoredAuth(
   token: string,
   user: UserAccount | null,
   isAdmin: boolean,
-  rememberMe = true
+  _rememberMe = true
 ): void {
-  try {
-    const target = rememberMe ? localStorage : sessionStorage;
-    const other = rememberMe ? sessionStorage : localStorage;
-    other.removeItem(VJEMMA_TOKEN_KEY);
-    other.removeItem(VJEMMA_USER_KEY);
-    other.removeItem(VJEMMA_IS_ADMIN_KEY);
-
-    target.setItem(VJEMMA_TOKEN_KEY, token);
-    target.setItem(VJEMMA_IS_ADMIN_KEY, isAdmin ? '1' : '0');
-    if (user) {
-      target.setItem(VJEMMA_USER_KEY, JSON.stringify({ ...user, isAdmin }));
-    }
-  } catch {
-    // Ignore storage quota errors
-  }
+  memoryAuthRecord = {
+    token,
+    user: user ? ({ ...user, isAdmin } as UserAccount) : null,
+    isAdmin,
+  };
 }
 
 export function loadStoredAuth(): StoredAuthRecord | null {
-  try {
-    for (const store of [localStorage, sessionStorage]) {
-      const token = store.getItem(VJEMMA_TOKEN_KEY)?.trim();
-      if (!token) continue;
-      const rawUser = store.getItem(VJEMMA_USER_KEY);
-      let user: UserAccount | null = null;
-      if (rawUser) {
-        try {
-          user = JSON.parse(rawUser) as UserAccount;
-        } catch {
-          user = null;
-        }
-      }
-      const isAdmin =
-        store.getItem(VJEMMA_IS_ADMIN_KEY) === '1' ||
-        user?.role === 'admin' ||
-        Boolean((user as unknown as { isAdmin?: boolean } | null)?.isAdmin);
-      return { token, user, isAdmin };
-    }
-  } catch {
-    // Ignore storage errors
-  }
-  return null;
+  return memoryAuthRecord;
 }
 
 export function clearStoredAuth(): void {
-  try {
-    for (const store of [localStorage, sessionStorage]) {
-      store.removeItem(VJEMMA_TOKEN_KEY);
-      store.removeItem(VJEMMA_USER_KEY);
-      store.removeItem(VJEMMA_IS_ADMIN_KEY);
-      store.removeItem(SESSION_KEY);
-    }
-  } catch {
-    // Ignore
-  }
+  memoryAuthRecord = null;
 }
 
 export function loadState(): AppState {
-  const defaults = createDefaultState();
-  try {
-    // Clean up all legacy localStorage catalog/cache keys so movies/posters/links ALWAYS load fresh from R2
-    localStorage.removeItem(DB_KEY);
-    localStorage.removeItem('vj_emma_catalog_cache_v1');
-
-    const storedAuth = loadStoredAuth();
-    if (storedAuth?.token) {
-      const hydratedUser = storedAuth.isAdmin
-        ? {
-            id: storedAuth.user?.id || 'admin_primary',
-            name: storedAuth.user?.name || 'Admin',
-            phone: storedAuth.user?.phone || 'Admin',
-            email: storedAuth.user?.email || LOCKED_ADMIN_EMAIL,
-            role: 'admin' as const,
-            subscribed: true,
-            plan: 'Admin',
-            status: 'approved' as const,
-            expiry: Date.now() + 365 * 86400000,
-          }
-        : storedAuth.user
-          ? {
-              id: storedAuth.user.id,
-              name: storedAuth.user.name,
-              phone: storedAuth.user.phone || '',
-              email: storedAuth.user.email || '',
-              role: 'customer' as const,
-              subscribed: Boolean(storedAuth.user.subscribed),
-              plan: storedAuth.user.plan ?? null,
-              status: storedAuth.user.status || 'approved',
-              expiry: Number(storedAuth.user.expiry || 0),
-            }
-          : defaults.currentUser;
-      return {
-        ...defaults,
-        adminEmail:
-          storedAuth.isAdmin && storedAuth.user?.email
-            ? storedAuth.user.email
-            : LOCKED_ADMIN_EMAIL,
-        currentUser: hydratedUser,
-        isAdminLoggedIn: Boolean(storedAuth.isAdmin),
-      };
-    }
-
-    const raw = localStorage.getItem(SESSION_KEY);
-    if (!raw) return defaults;
-    const parsed = JSON.parse(raw) as Partial<AppState>;
-    const restoredUser =
-      parsed.currentUser && parsed.currentUser.role !== 'admin' ? parsed.currentUser : null;
-
-    return {
-      ...defaults,
-      adminEmail: LOCKED_ADMIN_EMAIL,
-      currentUser: restoredUser,
-      isAdminLoggedIn: false,
-    };
-  } catch {
-    return defaults;
-  }
+  return createDefaultState();
 }
 
-export function saveState(state: AppState): void {
+export function saveState(_state: AppState): void {
   try {
-    const sessionPayload = {
-      currentUser: state.currentUser && state.currentUser.role !== 'admin' ? state.currentUser : null,
-    };
-    localStorage.setItem(SESSION_KEY, JSON.stringify(sessionPayload));
     if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
       const ch = new BroadcastChannel(LIVE_SYNC_CHANNEL);
       ch.postMessage({ type: 'state-updated', at: Date.now() });
       ch.close();
     }
-  } catch (err) {
-    console.warn('Session storage save issue', err);
+  } catch {
+    // Non-fatal
   }
 }
 
@@ -438,9 +256,9 @@ export function sanitizeAssetUrl(raw?: string): string {
   const val = (raw || '').trim();
   if (!val) return '';
   if (/^(javascript|vbscript|data:text\/html):/i.test(val)) return '';
+  if (LEGACY_R2_MEDIA_MAP[val]) return LEGACY_R2_MEDIA_MAP[val];
   if (
     val.startsWith('/') ||
-    val.startsWith('idb://') ||
     val.startsWith('blob:') ||
     val.startsWith('data:image/') ||
     /^https?:\/\//i.test(val)
@@ -594,4 +412,3 @@ export function triggerUrlDownloadOnly(downloadUrl: string, fileName: string): v
     }
   }, 2000);
 }
-

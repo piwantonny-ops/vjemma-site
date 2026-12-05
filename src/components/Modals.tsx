@@ -33,7 +33,12 @@ import {
   Captions,
   ExternalLink,
 } from 'lucide-react';
-import { checkAdminServerStatus, requestPresignedDownloadUrl } from '../apiClient';
+import {
+  checkAdminServerStatus,
+  fetchWatchProgress,
+  requestPresignedDownloadUrl,
+  saveWatchProgress,
+} from '../apiClient';
 import {
   getSocialPlatformItems,
   isVipLabel,
@@ -399,7 +404,7 @@ interface WhatsappCheckoutModalProps {
     email?: string,
     method?: string,
     name?: string
-  ) => Promise<{ ok: boolean; approveUrl?: string; rejectUrl?: string; error?: string }>;
+  ) => Promise<{ ok: boolean; paymentId?: string; error?: string }>;
   onPesapalPayment?: (
     phone: string,
     email?: string,
@@ -480,15 +485,13 @@ export const WhatsappCheckoutModal: React.FC<WhatsappCheckoutModalProps> = ({
         customerName.trim() || undefined
       );
       if (res.ok) {
-        const approveLink = res.approveUrl || `${window.location.origin}/admin`;
-        const rejectLink = res.rejectUrl || `${window.location.origin}/admin`;
         const msgLines = [
           'NEW PAYMENT - VJ EMMA',
           `Plan: ${plan.planName}`,
           `Amount: UGX ${Number(plan.amount).toLocaleString()}`,
-          `Phone: ${cleanPhone}`,
-          `Approve link: ${approveLink}`,
-          `Reject link: ${rejectLink}`,
+          `Customer Phone: ${cleanPhone}`,
+          ...(res.paymentId ? [`Ref: ${res.paymentId}`] : []),
+          `Admin Panel: ${window.location.origin}/admin`,
         ].join('\n');
         const waUrl = `https://wa.me/${WHATSAPP_ADMIN_PHONE}?text=${encodeURIComponent(msgLines)}`;
         setWhatsappHref(waUrl);
@@ -1163,45 +1166,6 @@ interface PlayerModalProps {
   onDownloadMedia?: (media: PlayerMedia) => Promise<void> | void;
 }
 
-const WATCH_POS_STORAGE_KEY = 'vjemma_watch_pos_v1';
-
-function readWatchPosition(mediaUrl: string): number {
-  try {
-    const raw = localStorage.getItem(WATCH_POS_STORAGE_KEY);
-    if (!raw) return 0;
-    const map = JSON.parse(raw) as Record<string, { time: number; updatedAt: number }>;
-    const entry = map[mediaUrl];
-    if (entry && Number.isFinite(entry.time) && entry.time > 5) {
-      return entry.time;
-    }
-  } catch {
-    // Ignore storage issues
-  }
-  return 0;
-}
-
-function saveWatchPosition(mediaUrl: string, time: number, duration: number): void {
-  try {
-    if (!mediaUrl || !Number.isFinite(time) || time < 3) return;
-    const raw = localStorage.getItem(WATCH_POS_STORAGE_KEY);
-    const map: Record<string, { time: number; updatedAt: number }> = raw ? JSON.parse(raw) : {};
-    if (duration > 0 && time >= duration - 12) {
-      delete map[mediaUrl];
-    } else {
-      map[mediaUrl] = { time, updatedAt: Date.now() };
-    }
-    const keys = Object.keys(map);
-    if (keys.length > 60) {
-      keys
-        .sort((a, b) => (map[a]?.updatedAt || 0) - (map[b]?.updatedAt || 0))
-        .slice(0, keys.length - 50)
-        .forEach((k) => delete map[k]);
-    }
-    localStorage.setItem(WATCH_POS_STORAGE_KEY, JSON.stringify(map));
-  } catch {
-    // Ignore
-  }
-}
 
 function formatTimeShort(secs: number): string {
   if (!Number.isFinite(secs) || secs <= 0) return '0:00';
@@ -1244,7 +1208,7 @@ function getYouTubeEmbedUrl(url: string): string | null {
 
 function isDirectVideoFile(url: string): boolean {
   if (!url) return false;
-  if (url.startsWith('idb://') || url.startsWith('blob:') || url.startsWith('data:')) return true;
+  if (url.startsWith('blob:') || url.startsWith('data:')) return true;
   if (/workers\.dev|r2\.dev/i.test(url)) return true;
   return /\.(mp4|mkv|avi|mov|webm|m4v|flv|wmv|3gp|ts|ogg|ogv|mpeg|mpg|m3u8)(\?|#|$)/i.test(url);
 }
@@ -1395,17 +1359,20 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
       videoEl.src = activeVideoSrc;
     }
 
+    let cancelled = false;
     let restoredOnce = false;
     let lastSaveAt = 0;
+    const remoteSavedPromise = !media.isLive ? fetchWatchProgress(media.videoUrl) : Promise.resolve(0);
 
-    const onLoadedMetadata = () => {
+    const onLoadedMetadata = async () => {
       setVideoPlaybackError(false);
       setIsMkvCompatFormat(false);
       if (!restoredOnce && !media.isLive) {
         restoredOnce = true;
-        const savedPos = readWatchPosition(media.videoUrl);
+        const savedPos = await remoteSavedPromise;
+        if (cancelled) return;
         const dur = Number(videoEl.duration || 0);
-        if (savedPos > 5 && (!dur || savedPos < dur - 12)) {
+        if (videoEl.currentTime < 5 && savedPos > 5 && (!dur || savedPos < dur - 12)) {
           try {
             videoEl.currentTime = savedPos;
             setResumedBanner(`Resumed from ${formatTimeShort(savedPos)}`);
@@ -1421,9 +1388,9 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
     const onTimeUpdate = () => {
       if (media.isLive) return;
       const now = Date.now();
-      if (now - lastSaveAt >= 3000) {
+      if (now - lastSaveAt >= 5000 && videoEl.currentTime > 3) {
         lastSaveAt = now;
-        saveWatchPosition(media.videoUrl, videoEl.currentTime, videoEl.duration || 0);
+        void saveWatchProgress(media.videoUrl, videoEl.currentTime, videoEl.duration || 0);
       }
     };
 
@@ -1434,8 +1401,8 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
 
     const onPause = () => {
       setIsPlaying(false);
-      if (!media.isLive) {
-        saveWatchPosition(media.videoUrl, videoEl.currentTime, videoEl.duration || 0);
+      if (!media.isLive && videoEl.currentTime > 3) {
+        void saveWatchProgress(media.videoUrl, videoEl.currentTime, videoEl.duration || 0);
       }
     };
 
@@ -1451,8 +1418,9 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
     videoEl.addEventListener('error', onError);
 
     return () => {
+      cancelled = true;
       if (!media.isLive && videoEl.currentTime > 3) {
-        saveWatchPosition(media.videoUrl, videoEl.currentTime, videoEl.duration || 0);
+        void saveWatchProgress(media.videoUrl, videoEl.currentTime, videoEl.duration || 0);
       }
       videoEl.removeEventListener('loadedmetadata', onLoadedMetadata);
       videoEl.removeEventListener('timeupdate', onTimeUpdate);
@@ -1477,8 +1445,8 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   const handleClose = () => {
     const videoEl = videoRef.current;
     if (videoEl) {
-      if (media && !media.isLive) {
-        saveWatchPosition(media.videoUrl, videoEl.currentTime, videoEl.duration || 0);
+      if (media && !media.isLive && videoEl.currentTime > 3) {
+        void saveWatchProgress(media.videoUrl, videoEl.currentTime, videoEl.duration || 0);
       }
       videoEl.pause();
       videoEl.removeAttribute('src');
