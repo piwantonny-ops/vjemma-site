@@ -3,8 +3,7 @@ import type { AppSettings, AppState, UserAccount } from './types';
 
 export const BRAND_LOGO_URL =
   'https://pub-479958c54a6249db913bbfa5a6ebb275.r2.dev/logo/vjemma-logo.webp';
-export const WHATSAPP_DISPLAY_PHONE = '0776043203';
-export const WHATSAPP_ADMIN_PHONE = '256776043203';
+export const SUPPORT_PHONE = '0776043203';
 export const LOCKED_ADMIN_EMAIL = 'piwantonny@gmail.com';
 export const DEFAULT_GENRES_LIST = [
   'Action',
@@ -181,7 +180,7 @@ export function createDefaultState(): AppState {
       r2Links: ['https://pub-479958c54a6249db913bbfa5a6ebb275.r2.dev', '', '', '', ''],
       whatsappKey: '',
       socialLinks: '',
-      whatsappUrl: 'https://wa.me/256776043203',
+      whatsappUrl: '',
       youtubeUrl: '',
       facebookUrl: '',
       tiktokUrl: '',
@@ -210,34 +209,136 @@ export interface StoredAuthRecord {
   token: string;
   user: UserAccount | null;
   isAdmin: boolean;
+  expiresAt?: number;
 }
 
-// Pure in-memory session mirror only; persistent auth lives in server HttpOnly cookies.
+const AUTH_TOKEN_KEY = 'vjemma_token';
+const AUTH_USER_KEY = 'vjemma_user';
+const AUTH_ADMIN_KEY = 'vjemma_is_admin';
+const AUTH_EXP_KEY = 'vjemma_auth_exp';
+const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+
 let memoryAuthRecord: StoredAuthRecord | null = null;
 
 export function saveStoredAuth(
   token: string,
   user: UserAccount | null,
   isAdmin: boolean,
-  _rememberMe = true
+  rememberMe = true
 ): void {
+  const expiresAt = Date.now() + (rememberMe ? SEVEN_DAYS_MS : ONE_DAY_MS);
+  const cleanUser = user ? ({ ...user, isAdmin } as UserAccount) : null;
   memoryAuthRecord = {
     token,
-    user: user ? ({ ...user, isAdmin } as UserAccount) : null,
+    user: cleanUser,
     isAdmin,
+    expiresAt,
   };
+  if (typeof window === 'undefined') return;
+  try {
+    const primary = rememberMe ? window.localStorage : window.sessionStorage;
+    const secondary = rememberMe ? window.sessionStorage : window.localStorage;
+    secondary.removeItem(AUTH_TOKEN_KEY);
+    secondary.removeItem(AUTH_USER_KEY);
+    secondary.removeItem(AUTH_ADMIN_KEY);
+    secondary.removeItem(AUTH_EXP_KEY);
+
+    if (token) {
+      primary.setItem(AUTH_TOKEN_KEY, token);
+    } else {
+      primary.removeItem(AUTH_TOKEN_KEY);
+    }
+    if (cleanUser) {
+      primary.setItem(AUTH_USER_KEY, JSON.stringify(cleanUser));
+    } else {
+      primary.removeItem(AUTH_USER_KEY);
+    }
+    primary.setItem(AUTH_ADMIN_KEY, isAdmin ? '1' : '0');
+    primary.setItem(AUTH_EXP_KEY, String(expiresAt));
+  } catch {
+    // Non-fatal if storage quota/sandbox blocks storage
+  }
 }
 
 export function loadStoredAuth(): StoredAuthRecord | null {
+  if (typeof window !== 'undefined') {
+    for (const store of [window.localStorage, window.sessionStorage]) {
+      try {
+        const token = (store.getItem(AUTH_TOKEN_KEY) || '').trim();
+        const userRaw = store.getItem(AUTH_USER_KEY);
+        const isAdminRaw = store.getItem(AUTH_ADMIN_KEY);
+        const expRaw = Number(store.getItem(AUTH_EXP_KEY) || 0);
+        if (!token && !userRaw) continue;
+        if (expRaw > 0 && Date.now() > expRaw) {
+          store.removeItem(AUTH_TOKEN_KEY);
+          store.removeItem(AUTH_USER_KEY);
+          store.removeItem(AUTH_ADMIN_KEY);
+          store.removeItem(AUTH_EXP_KEY);
+          continue;
+        }
+        const parsedUser = userRaw ? (JSON.parse(userRaw) as UserAccount) : null;
+        const isAdmin =
+          isAdminRaw === '1' ||
+          parsedUser?.role === 'admin' ||
+          Boolean((parsedUser as (UserAccount & { isAdmin?: boolean }) | null)?.isAdmin);
+        const record: StoredAuthRecord = {
+          token,
+          user: parsedUser,
+          isAdmin,
+          expiresAt: expRaw || undefined,
+        };
+        memoryAuthRecord = record;
+        return record;
+      } catch {
+        // Continue checking fallback store
+      }
+    }
+  }
+  if (memoryAuthRecord?.expiresAt && Date.now() > memoryAuthRecord.expiresAt) {
+    memoryAuthRecord = null;
+    return null;
+  }
   return memoryAuthRecord;
 }
 
 export function clearStoredAuth(): void {
   memoryAuthRecord = null;
+  if (typeof window === 'undefined') return;
+  for (const store of [window.localStorage, window.sessionStorage]) {
+    try {
+      store.removeItem(AUTH_TOKEN_KEY);
+      store.removeItem(AUTH_USER_KEY);
+      store.removeItem(AUTH_ADMIN_KEY);
+      store.removeItem(AUTH_EXP_KEY);
+    } catch {
+      // Non-fatal
+    }
+  }
 }
 
 export function loadState(): AppState {
-  return createDefaultState();
+  const base = createDefaultState();
+  const stored = loadStoredAuth();
+  if (stored?.token && stored.user) {
+    const isAdmin = Boolean(stored.isAdmin || stored.user.role === 'admin');
+    return {
+      ...base,
+      isAdminLoggedIn: isAdmin,
+      currentUser: {
+        id: stored.user.id,
+        name: stored.user.name,
+        phone: stored.user.phone || '',
+        email: stored.user.email || '',
+        role: isAdmin ? 'admin' : 'customer',
+        subscribed: Boolean(stored.user.subscribed),
+        plan: stored.user.plan ?? null,
+        status: stored.user.status || 'approved',
+        expiry: Number(stored.user.expiry || 0),
+      },
+    };
+  }
+  return base;
 }
 
 export function saveState(_state: AppState): void {
@@ -273,23 +374,11 @@ export function sanitizeAssetUrl(raw?: string): string {
 
 export function normalizeSocialUrl(
   raw?: string,
-  platformOrWhatsApp?: boolean | 'whatsapp' | 'youtube' | 'facebook' | 'tiktok'
+  platform?: 'youtube' | 'facebook' | 'tiktok'
 ): string {
   const val = (raw || '').trim();
   if (!val) return '';
   if (/^(javascript|vbscript|data):/i.test(val)) return '';
-  const platform =
-    platformOrWhatsApp === true
-      ? 'whatsapp'
-      : platformOrWhatsApp === false || !platformOrWhatsApp
-        ? undefined
-        : platformOrWhatsApp;
-
-  if (platform === 'whatsapp' && /^[+\d\s()-]{7,20}$/.test(val)) {
-    const digits = val.replace(/[^\d]/g, '');
-    const intl = digits.startsWith('0') ? `256${digits.slice(1)}` : digits;
-    return `https://wa.me/${intl}`;
-  }
   if (/^https?:\/\//i.test(val)) return val;
 
   if (platform === 'youtube' && !val.includes('.') && !val.includes('/')) {
@@ -309,24 +398,14 @@ export function normalizeSocialUrl(
 }
 
 export interface SocialPlatformItem {
-  key: 'whatsapp' | 'youtube' | 'facebook' | 'tiktok';
+  key: 'youtube' | 'facebook' | 'tiktok';
   name: string;
   href: string;
   badgeClass: string;
 }
 
 export function getSocialPlatformItems(settings?: Partial<AppSettings>): SocialPlatformItem[] {
-  const rawWhatsapp = settings?.whatsappUrl?.trim();
   return [
-    {
-      key: 'whatsapp',
-      name: 'WhatsApp',
-      href: normalizeSocialUrl(
-        rawWhatsapp || `https://wa.me/${WHATSAPP_ADMIN_PHONE}`,
-        'whatsapp'
-      ),
-      badgeClass: 'border-emerald-500/60 bg-emerald-950/60 text-emerald-300 hover:bg-emerald-900/70',
-    },
     {
       key: 'youtube',
       name: 'YouTube',
@@ -346,6 +425,55 @@ export function getSocialPlatformItems(settings?: Partial<AppSettings>): SocialP
       badgeClass: 'border-[#d4af37]/70 bg-[#1a1326] text-[#f0cf65] hover:bg-[#6a0dad]/50',
     },
   ];
+}
+
+export interface PendingPaymentMemo {
+  phone: string;
+  ref: string;
+  planName: string;
+  amount: number;
+  days: number;
+  createdAt: number;
+}
+
+const PENDING_PAYMENT_MEMO_KEY = 'vjemma_pending_payment';
+
+export function savePendingPaymentMemo(memo: PendingPaymentMemo): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(PENDING_PAYMENT_MEMO_KEY, JSON.stringify(memo));
+  } catch {
+    // Non-fatal
+  }
+}
+
+export function loadPendingPaymentMemo(): PendingPaymentMemo | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(PENDING_PAYMENT_MEMO_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PendingPaymentMemo>;
+    if (!parsed.phone || !parsed.ref) return null;
+    return {
+      phone: String(parsed.phone),
+      ref: String(parsed.ref),
+      planName: String(parsed.planName || 'Subscription'),
+      amount: Number(parsed.amount || 0),
+      days: Number(parsed.days || 1),
+      createdAt: Number(parsed.createdAt || Date.now()),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function clearPendingPaymentMemo(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(PENDING_PAYMENT_MEMO_KEY);
+  } catch {
+    // Non-fatal
+  }
 }
 
 export function sanitizeDownloadFileName(raw?: string): string {

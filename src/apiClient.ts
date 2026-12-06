@@ -173,6 +173,7 @@ export async function fetchCurrentMe(): Promise<{
     const res = await apiFetch('/api/me', { method: 'GET' }, { skipUnauthorizedRedirect: true });
     const data = (await res.json().catch(() => ({}))) as {
       ok?: boolean;
+      token?: string;
       user?: MeUserPayload;
       error?: string;
     };
@@ -190,10 +191,11 @@ export async function fetchCurrentMe(): Promise<{
         error: data.error || `Session check returned HTTP ${res.status}.`,
       };
     }
+    const resolvedTok = (data.token || tok || '').trim();
     if (data.user.isAdmin || data.user.role === 'admin') {
-      if (tok) setAdminBearerToken(tok);
+      if (resolvedTok) setAdminBearerToken(resolvedTok);
       saveStoredAuth(
-        tok || '',
+        resolvedTok,
         {
           id: data.user.id || 'admin_primary',
           name: data.user.name || 'Admin',
@@ -211,9 +213,9 @@ export async function fetchCurrentMe(): Promise<{
         true
       );
     } else {
-      if (tok) setCustomerBearerToken(tok);
+      if (resolvedTok) setCustomerBearerToken(resolvedTok);
       saveStoredAuth(
-        tok || '',
+        resolvedTok,
         {
           id: data.user.id,
           name: data.user.name,
@@ -592,7 +594,7 @@ function sanitizePublicSettingsForClient(settings: AppSettings): Partial<AppSett
   return {
     appName: settings.appName,
     logoUrl: sanitizeAssetUrl(settings.logoUrl) || BRAND_LOGO_URL,
-    whatsappUrl: settings.whatsappUrl,
+    whatsappUrl: '',
     youtubeUrl: settings.youtubeUrl,
     facebookUrl: settings.facebookUrl,
     tiktokUrl: settings.tiktokUrl,
@@ -742,9 +744,7 @@ function hydrateCatalogPatch(
     ...currentState.settings,
     ...cloudSet,
     logoUrl: sanitizeAssetUrl(cloudSet.logoUrl) || currentState.settings.logoUrl || BRAND_LOGO_URL,
-    whatsappUrl:
-      (cloudSet.whatsappUrl && normalizeSocialUrl(cloudSet.whatsappUrl, 'whatsapp')) ||
-      currentState.settings.whatsappUrl,
+    whatsappUrl: '',
     youtubeUrl: cloudSet.youtubeUrl ? normalizeSocialUrl(cloudSet.youtubeUrl, 'youtube') : '',
     facebookUrl: cloudSet.facebookUrl ? normalizeSocialUrl(cloudSet.facebookUrl, 'facebook') : '',
     tiktokUrl: cloudSet.tiktokUrl ? normalizeSocialUrl(cloudSet.tiktokUrl, 'tiktok') : '',
@@ -1158,8 +1158,15 @@ function mapPaymentRequestRowToUser(row: PaymentRequestRecord): UserAccount {
   const clientPhone = String(row.client_phone ?? row.phone ?? '').trim();
   const method = String(row.method ?? row.payment_method ?? 'momo_pay').trim();
 
+  const idStr = String(row.id);
+  const refStr =
+    typeof row.ref === 'string' && row.ref.trim()
+      ? row.ref.trim()
+      : idStr.replace(/[^a-zA-Z0-9]/g, '').slice(0, 6).toUpperCase();
+
   return {
-    id: String(row.id),
+    id: idStr,
+    ref: refStr,
     name: clientName ? String(clientName) : undefined,
     phone: clientPhone,
     email: String(row.email || '').trim(),
@@ -1332,10 +1339,12 @@ export async function insertPaymentRequest(input: {
 }): Promise<{
   ok: boolean;
   status?: number;
+  ref?: string;
   user?: UserAccount;
   error?: string;
 }> {
   const res = await fetchPaymentApi<{
+    ref?: string;
     row?: PaymentRequestRecord;
   }>(
     '/api/payment-requests',
@@ -1364,10 +1373,111 @@ export async function insertPaymentRequest(input: {
       error: res.error || 'Failed to save payment request.',
     };
   }
+  const mapped = mapPaymentRequestRowToUser(res.data.row);
   return {
     ok: true,
     status: res.status,
-    user: mapPaymentRequestRowToUser(res.data.row),
+    ref: res.data.ref || mapped.ref,
+    user: mapped,
+  };
+}
+
+export async function checkPaymentStatusByPhoneAndRef(
+  phone: string,
+  ref: string
+): Promise<{
+  ok: boolean;
+  found: boolean;
+  status?: 'pending' | 'approved' | 'blocked' | 'expired';
+  token?: string;
+  user?: UserAccount;
+  error?: string;
+}> {
+  const cleanPhone = phone.trim();
+  const cleanRef = ref.trim();
+  if (!cleanPhone || !cleanRef) {
+    return {
+      ok: false,
+      found: false,
+      error: 'Enter both your Phone Number and Ref code.',
+    };
+  }
+
+  const params = new URLSearchParams({
+    phone: cleanPhone,
+    ref: cleanRef,
+    t: String(Date.now()),
+  });
+
+  const res = await fetchPaymentApi<{
+    found?: boolean;
+    status?: 'pending' | 'approved' | 'blocked' | 'expired';
+    token?: string;
+    user?: {
+      id?: string;
+      name?: string;
+      phone?: string;
+      email?: string;
+      plan?: string;
+      expiry?: number;
+    };
+    payment?: PaymentRequestRecord;
+    error?: string;
+  }>(
+    `/api/payment-requests/status?${params.toString()}`,
+    { method: 'GET' },
+    'Could not check payment status'
+  );
+
+  if (!res.ok || !res.data) {
+    return {
+      ok: false,
+      found: false,
+      error: res.error || 'Could not check payment status.',
+    };
+  }
+
+  if (!res.data.found || !res.data.payment) {
+    return {
+      ok: true,
+      found: false,
+      error: res.data.error || 'No payment found matching that Phone Number and Ref.',
+    };
+  }
+
+  const mappedUser = mapPaymentRequestRowToUser(res.data.payment);
+  const effectiveStatus = res.data.status || mappedUser.status || 'pending';
+
+  if (effectiveStatus === 'approved' && res.data.token) {
+    setCustomerBearerToken(res.data.token);
+    const storedUser: UserAccount = {
+      ...mappedUser,
+      id: res.data.user?.id || mappedUser.id,
+      name: res.data.user?.name || mappedUser.name,
+      phone: res.data.user?.phone || mappedUser.phone,
+      email: res.data.user?.email || mappedUser.email,
+      role: 'customer',
+      subscribed: true,
+      plan: res.data.user?.plan || mappedUser.plan || 'VIP',
+      status: 'approved',
+      expiry: Number(res.data.user?.expiry || mappedUser.expiry || 0),
+    };
+    saveStoredAuth(res.data.token, storedUser, false, true);
+    return {
+      ok: true,
+      found: true,
+      status: 'approved',
+      token: res.data.token,
+      user: storedUser,
+    };
+  }
+
+  return {
+    ok: true,
+    found: true,
+    status: effectiveStatus,
+    user: mappedUser,
+    error: res.data.error,
   };
 }
 

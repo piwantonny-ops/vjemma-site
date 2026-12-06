@@ -118,6 +118,7 @@ export interface WalletTransaction {
 
 export interface UserAccount {
   id: string;
+  ref?: string;
   name?: string;
   phone: string;
   email: string;
@@ -136,6 +137,7 @@ export interface UserAccount {
 
 export interface SessionUser {
   id?: string;
+  ref?: string;
   name?: string;
   phone: string;
   email: string;
@@ -174,6 +176,7 @@ export interface AppSettings {
 
 export interface PaymentRequestRecord {
   id: string;
+  ref?: string;
   client_name?: string | null;
   name?: string | null;
   client_phone?: string;

@@ -33,14 +33,29 @@ export function setR2UploadAuthToken(token: string | null): void {
   adminAuthTokenForUpload = token ? token.trim() : null;
 }
 
+function resolveStoredUploadToken(): string | null {
+  if (adminAuthTokenForUpload) return adminAuthTokenForUpload;
+  if (typeof window === 'undefined') return null;
+  try {
+    const tok =
+      window.localStorage.getItem('vjemma_token') ||
+      window.sessionStorage.getItem('vjemma_token') ||
+      '';
+    return tok.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
 function getUploadAuthHeaders(extra: Record<string, string> = {}): Record<string, string> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     'X-Requested-With': 'XMLHttpRequest',
     ...extra,
   };
-  if (adminAuthTokenForUpload) {
-    headers.Authorization = `Bearer ${adminAuthTokenForUpload}`;
+  const tok = resolveStoredUploadToken();
+  if (tok) {
+    headers.Authorization = `Bearer ${tok}`;
   }
   return headers;
 }

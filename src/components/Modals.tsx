@@ -32,23 +32,27 @@ import {
   PictureInPicture2,
   Captions,
   ExternalLink,
+  RefreshCw,
 } from 'lucide-react';
 import {
   checkAdminServerStatus,
+  checkPaymentStatusByPhoneAndRef,
   fetchWatchProgress,
   requestPresignedDownloadUrl,
   saveWatchProgress,
 } from '../apiClient';
 import {
+  clearPendingPaymentMemo,
   getSocialPlatformItems,
   isVipLabel,
+  loadPendingPaymentMemo,
   normalizeSocialUrl,
   parseMovieGenres,
+  savePendingPaymentMemo,
+  SUPPORT_PHONE,
   triggerDirectFileDownload,
   triggerUrlDownloadOnly,
   useResolvedMedia,
-  WHATSAPP_ADMIN_PHONE,
-  WHATSAPP_DISPLAY_PHONE,
 } from '../storage';
 import type {
   AppSettings,
@@ -61,6 +65,7 @@ import type {
   PlayerMedia,
   Season,
   SessionUser,
+  UserAccount,
 } from '../types';
 
 interface ModalShellProps {
@@ -191,16 +196,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSubmit })
   );
 };
 
-function openWhatsappTab(whatsappHref: string): void {
-  const link = document.createElement('a');
-  link.href = whatsappHref;
-  link.target = '_blank';
-  link.rel = 'noopener noreferrer';
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-}
-
 interface AdminLoginPageProps {
   onSubmit: (
     email: string,
@@ -323,6 +318,7 @@ interface PlansModalProps {
   plans: PaymentPlan[];
   onClose: () => void;
   onSelectPlan: (plan: PendingPlan) => void;
+  onOpenCheckStatus?: () => void;
 }
 
 export const PlansModal: React.FC<PlansModalProps> = ({
@@ -330,6 +326,7 @@ export const PlansModal: React.FC<PlansModalProps> = ({
   plans,
   onClose,
   onSelectPlan,
+  onOpenCheckStatus,
 }) => {
   return (
     <ModalShell
@@ -385,6 +382,20 @@ export const PlansModal: React.FC<PlansModalProps> = ({
           );
         })}
       </div>
+      {onOpenCheckStatus && (
+        <div className="mt-4 border-t border-white/10 pt-3 text-center">
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              onOpenCheckStatus();
+            }}
+            className="min-h-[40px] rounded-lg border border-[#d4af37]/50 bg-[#181226] px-4 py-2 text-xs font-bold text-[#f0cf65] hover:border-[#d4af37]"
+          >
+            Already paid? Check Payment Status (Phone + Ref)
+          </button>
+        </div>
+      )}
     </ModalShell>
   );
 };
@@ -393,61 +404,123 @@ const MOMO_MERCHANT_CODE = '68724749';
 const MOMO_BUSINESS_NAME = 'VJ EMMA';
 const MOMO_USSD_HREF = 'tel:*165*3%23';
 
-interface WhatsappCheckoutModalProps {
+interface PaymentCheckoutModalProps {
   open: boolean;
   onClose: () => void;
   plan: PendingPlan | null;
   currentUser: SessionUser | null;
-  initialMethod?: 'momo' | 'pesapal';
-  onManualWhatsappPayment: (
+  initialMethod?: 'momo' | 'pesapal' | 'lookup';
+  targetMediaTitle?: string;
+  onSubmitMomoPayment: (
     phone: string,
     email?: string,
     method?: string,
     name?: string
-  ) => Promise<{ ok: boolean; paymentId?: string; error?: string }>;
+  ) => Promise<{ ok: boolean; paymentId?: string; ref?: string; error?: string }>;
   onPesapalPayment?: (
     phone: string,
     email?: string,
     name?: string
   ) => Promise<{ ok: boolean; error?: string }>;
+  onPaymentApproved: (user: UserAccount) => void;
+  onOpenVideoPlayer?: () => void;
+  onTriggerDownload?: () => void;
   onNotify: (msg: string) => void;
 }
 
-export const WhatsappCheckoutModal: React.FC<WhatsappCheckoutModalProps> = ({
+export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
   open,
   onClose,
   plan,
   currentUser,
   initialMethod = 'momo',
-  onManualWhatsappPayment,
+  targetMediaTitle,
+  onSubmitMomoPayment,
   onPesapalPayment,
+  onPaymentApproved,
+  onOpenVideoPlayer,
+  onTriggerDownload,
   onNotify,
 }) => {
-  const [selectedMethod, setSelectedMethod] = useState<'momo' | 'pesapal'>(initialMethod);
+  const [viewMode, setViewMode] = useState<'pay' | 'waiting' | 'approved' | 'blocked' | 'lookup'>(
+    initialMethod === 'lookup' ? 'lookup' : 'pay'
+  );
+  const [selectedMethod, setSelectedMethod] = useState<'momo' | 'pesapal'>(
+    initialMethod === 'pesapal' ? 'pesapal' : 'momo'
+  );
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [customerName, setCustomerName] = useState('');
+  const [lookupPhone, setLookupPhone] = useState('');
+  const [lookupRef, setLookupRef] = useState('');
+  const [waitingPhone, setWaitingPhone] = useState('');
+  const [waitingRef, setWaitingRef] = useState('');
+  const [approvedUser, setApprovedUser] = useState<UserAccount | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
-  const [manualSubmitted, setManualSubmitted] = useState(false);
+  const [copiedRef, setCopiedRef] = useState(false);
   const [manualSubmitting, setManualSubmitting] = useState(false);
+  const [checkingNow, setCheckingNow] = useState(false);
   const [pesapalSubmitting, setPesapalSubmitting] = useState(false);
-  const [whatsappHref, setWhatsappHref] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [lastCheckText, setLastCheckText] = useState<string>('');
 
   useEffect(() => {
-    if (open) {
-      setSelectedMethod(initialMethod);
-      setPhone(currentUser?.phone || '');
-      setEmail(currentUser?.email || '');
-      setCustomerName(currentUser?.name || '');
-      setCopiedCode(false);
-      setManualSubmitted(false);
-      setManualSubmitting(false);
-      setPesapalSubmitting(false);
-      setWhatsappHref('');
-      setErrorMsg(null);
-    }
+    if (!open) return;
+    const savedMemo = loadPendingPaymentMemo();
+    setSelectedMethod(initialMethod === 'pesapal' ? 'pesapal' : 'momo');
+    setViewMode(initialMethod === 'lookup' ? 'lookup' : 'pay');
+    setPhone(currentUser?.phone || savedMemo?.phone || '');
+    setEmail(currentUser?.email || '');
+    setCustomerName(currentUser?.name || '');
+    setLookupPhone(currentUser?.phone || savedMemo?.phone || '');
+    setLookupRef(savedMemo?.ref || '');
+    setWaitingPhone(savedMemo?.phone || '');
+    setWaitingRef(savedMemo?.ref || '');
+    setApprovedUser(null);
+    setCopiedCode(false);
+    setCopiedRef(false);
+    setManualSubmitting(false);
+    setCheckingNow(false);
+    setPesapalSubmitting(false);
+    setErrorMsg(null);
+    setLastCheckText('');
   }, [open, currentUser, initialMethod]);
+
+  useEffect(() => {
+    if (!open || viewMode !== 'waiting' || !waitingPhone || !waitingRef) return;
+    let cancelled = false;
+
+    const runCheck = async () => {
+      const res = await checkPaymentStatusByPhoneAndRef(waitingPhone, waitingRef);
+      if (cancelled) return;
+      const nowLabel = new Date().toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      });
+      setLastCheckText(`Checked ${nowLabel}`);
+
+      if (res.ok && res.found && res.status === 'approved' && res.user) {
+        clearPendingPaymentMemo();
+        setApprovedUser(res.user);
+        setViewMode('approved');
+        onPaymentApproved(res.user);
+        onNotify('APPROVED! Your subscription is now active.');
+        return;
+      }
+      if (res.ok && res.found && res.status === 'blocked') {
+        clearPendingPaymentMemo();
+        setViewMode('blocked');
+        onNotify('Payment was not approved by Admin.');
+      }
+    };
+
+    const intervalId = window.setInterval(runCheck, 5000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+    };
+  }, [open, viewMode, waitingPhone, waitingRef, onPaymentApproved, onNotify]);
 
   const handleCopyCode = () => {
     if (navigator.clipboard) {
@@ -460,6 +533,18 @@ export const WhatsappCheckoutModal: React.FC<WhatsappCheckoutModalProps> = ({
         })
         .catch(() => undefined);
     }
+  };
+
+  const handleCopyRef = () => {
+    if (!waitingRef || !navigator.clipboard) return;
+    navigator.clipboard
+      .writeText(waitingRef)
+      .then(() => {
+        setCopiedRef(true);
+        onNotify(`Ref ${waitingRef} copied!`);
+        window.setTimeout(() => setCopiedRef(false), 2000);
+      })
+      .catch(() => undefined);
   };
 
   const handlePaidSubmit = async (e: React.FormEvent) => {
@@ -476,33 +561,92 @@ export const WhatsappCheckoutModal: React.FC<WhatsappCheckoutModalProps> = ({
 
     setManualSubmitting(true);
     setErrorMsg(null);
-    setManualSubmitted(false);
     try {
-      const res = await onManualWhatsappPayment(
+      const res = await onSubmitMomoPayment(
         cleanPhone,
         email.trim() || currentUser?.email || '',
         'momo_pay',
         customerName.trim() || undefined
       );
       if (res.ok) {
-        const msgLines = [
-          'NEW PAYMENT - VJ EMMA',
-          `Plan: ${plan.planName}`,
-          `Amount: UGX ${Number(plan.amount).toLocaleString()}`,
-          `Customer Phone: ${cleanPhone}`,
-          ...(res.paymentId ? [`Ref: ${res.paymentId}`] : []),
-          `Admin Panel: ${window.location.origin}/admin`,
-        ].join('\n');
-        const waUrl = `https://wa.me/${WHATSAPP_ADMIN_PHONE}?text=${encodeURIComponent(msgLines)}`;
-        setWhatsappHref(waUrl);
-        setManualSubmitted(true);
-        openWhatsappTab(waUrl);
+        const refCode = (res.ref || res.paymentId || '').trim();
+        setWaitingPhone(cleanPhone);
+        setWaitingRef(refCode);
+        setLookupPhone(cleanPhone);
+        setLookupRef(refCode);
+        savePendingPaymentMemo({
+          phone: cleanPhone,
+          ref: refCode,
+          planName: plan.planName,
+          amount: Number(plan.amount),
+          days: Number(plan.days || 1),
+          createdAt: Date.now(),
+        });
+        setViewMode('waiting');
+        onNotify('Payment saved as pending. Waiting for Admin approval...');
       } else {
-        setManualSubmitted(false);
         setErrorMsg(res.error || 'Could not save payment request.');
       }
     } finally {
       setManualSubmitting(false);
+    }
+  };
+
+  const handleManualStatusCheck = async (targetPhone: string, targetRef: string) => {
+    const cleanPhone = targetPhone.trim();
+    const cleanRef = targetRef.trim();
+    if (!cleanPhone || cleanPhone.replace(/\D+/g, '').length < 7) {
+      setErrorMsg('Enter your valid phone number.');
+      return;
+    }
+    if (!cleanRef) {
+      setErrorMsg('Enter your Ref code.');
+      return;
+    }
+
+    setCheckingNow(true);
+    setErrorMsg(null);
+    try {
+      const res = await checkPaymentStatusByPhoneAndRef(cleanPhone, cleanRef);
+      if (!res.ok) {
+        setErrorMsg(res.error || 'Could not check payment status.');
+        return;
+      }
+      if (!res.found) {
+        setErrorMsg(res.error || 'No payment found matching that Phone Number and Ref.');
+        return;
+      }
+      if (res.status === 'approved' && res.user) {
+        clearPendingPaymentMemo();
+        setApprovedUser(res.user);
+        setViewMode('approved');
+        onPaymentApproved(res.user);
+        onNotify('APPROVED! Your subscription is now active.');
+        return;
+      }
+      if (res.status === 'blocked') {
+        clearPendingPaymentMemo();
+        setViewMode('blocked');
+        return;
+      }
+      if (res.status === 'expired') {
+        setErrorMsg('This subscription has expired. Please choose a new plan.');
+        return;
+      }
+      setWaitingPhone(cleanPhone);
+      setWaitingRef(cleanRef);
+      savePendingPaymentMemo({
+        phone: cleanPhone,
+        ref: cleanRef,
+        planName: res.user?.pendingPlan || plan?.planName || 'Subscription',
+        amount: Number(res.user?.pendingAmount || plan?.amount || 0),
+        days: Number(res.user?.pendingDays || plan?.days || 1),
+        createdAt: Date.now(),
+      });
+      setViewMode('waiting');
+      setLastCheckText('Still pending approval — checking every 5 seconds...');
+    } finally {
+      setCheckingNow(false);
     }
   };
 
@@ -538,241 +682,475 @@ export const WhatsappCheckoutModal: React.FC<WhatsappCheckoutModalProps> = ({
     }
   };
 
+  const modalTitle =
+    viewMode === 'approved'
+      ? 'APPROVED — Full Access Unlocked'
+      : viewMode === 'waiting'
+        ? 'Waiting for Approval'
+        : viewMode === 'blocked'
+          ? 'Payment Not Approved'
+          : viewMode === 'lookup'
+            ? 'Check Payment Status'
+            : selectedMethod === 'pesapal'
+              ? 'Pay with Pesapal (Auto Unlock)'
+              : 'Pay with MTN MoMo Pay';
+
   return (
-    <ModalShell
-      open={open}
-      onClose={onClose}
-      title={selectedMethod === 'pesapal' ? 'Pay with Pesapal (Auto Unlock)' : 'Pay with MTN MoMo Pay'}
-      maxWidthClass="max-w-[540px]"
-    >
-      {/* TWO CLEAR PAYMENT METHOD BUTTONS: MoMo 1st, Pesapal 2nd */}
-      <div className="mb-4 grid grid-cols-1 gap-2 sm:grid-cols-2">
-        <button
-          type="button"
-          onClick={() => {
-            setSelectedMethod('momo');
-            setErrorMsg(null);
-          }}
-          className={`flex min-h-[48px] items-center justify-center gap-2 rounded-xl border-2 px-3 py-2 text-xs font-black uppercase tracking-wide transition-all ${
-            selectedMethod === 'momo'
-              ? 'border-[#ffcc00] bg-[#ffcc00] text-black shadow-lg'
-              : 'border-[#ffcc00]/45 bg-[#191408] text-[#ffcc00] hover:border-[#ffcc00]'
-          }`}
-        >
-          <Phone className="h-4 w-4 shrink-0" />
-          <span>PAY WITH MTN MoMo</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            setSelectedMethod('pesapal');
-            setErrorMsg(null);
-          }}
-          className={`flex min-h-[48px] items-center justify-center gap-2 rounded-xl border-2 px-3 py-2 text-center text-[11px] font-black uppercase leading-tight tracking-wide transition-all ${
-            selectedMethod === 'pesapal'
-              ? 'border-emerald-400 bg-emerald-500 text-black shadow-lg'
-              : 'border-emerald-500/45 bg-[#091c15] text-emerald-300 hover:border-emerald-400'
-          }`}
-        >
-          <CreditCard className="h-4 w-4 shrink-0" />
-          <span>PAY WITH PESAPAL (Card / Visa / Mastercard / Airtel Money)</span>
-        </button>
-      </div>
-
-      {plan && selectedMethod === 'momo' && (
-        <div className="mb-3.5 rounded-xl border-2 border-[#ffcc00]/70 bg-gradient-to-br from-[#1d1404] via-[#140e21] to-[#0b0912] p-4">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-extrabold uppercase tracking-wider text-[#ffcc00]">
-              MTN MoMo Pay · Full Site Access
-            </span>
-            <span className="rounded bg-[#6a0dad]/70 px-2 py-0.5 text-[11px] font-bold text-[#f0cf65]">
-              {plan.planName} ({plan.days} {plan.days === 1 ? 'Day' : 'Days'})
-            </span>
-          </div>
-
-          <div className="mt-3 space-y-1.5 text-sm">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-white/75">Merchant Code:</span>
-              <span className="flex items-center gap-2 font-black text-lg tracking-wider text-[#ffcc00] tabular-nums">
-                {MOMO_MERCHANT_CODE}
-                <button
-                  type="button"
-                  onClick={handleCopyCode}
-                  aria-label="Copy Merchant Code"
-                  className="inline-flex items-center gap-1 rounded border border-[#ffcc00]/50 bg-black/40 px-2 py-0.5 text-[11px] font-bold text-[#ffcc00] hover:bg-black/70"
-                >
-                  {copiedCode ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-                  <span>{copiedCode ? 'Copied' : 'Copy'}</span>
-                </button>
-              </span>
+    <ModalShell open={open} onClose={onClose} title={modalTitle} maxWidthClass="max-w-[540px]">
+      {viewMode === 'waiting' && (
+        <div className="space-y-4 py-1">
+          <div className="flex flex-col items-center rounded-xl border-2 border-[#d4af37] bg-gradient-to-br from-[#24133d] via-[#120d1f] to-[#08070d] p-5 text-center">
+            <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-full border border-[#d4af37]/60 bg-[#6a0dad]/40 text-[#ffcc00]">
+              <Loader2 className="h-6 w-6 animate-spin" />
             </div>
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-white/75">Business Name:</span>
-              <span className="font-extrabold text-white">{MOMO_BUSINESS_NAME}</span>
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-white/75">Amount:</span>
-              <span className="font-black text-lg text-[#f0cf65] tabular-nums">
-                UGX {Number(plan.amount).toLocaleString()}
-              </span>
-            </div>
-          </div>
+            <h4 className="font-display text-lg font-black text-[#f0cf65]">
+              Waiting for Approval...
+            </h4>
+            <p className="mt-1.5 text-sm font-bold text-white">
+              Please keep this page open. Do not close.
+            </p>
+            <p className="mt-2 text-xs leading-relaxed text-white/75">
+              Checking server automatically every 5 seconds. Once Admin approves your payment, this screen changes to APPROVED automatically and opens your Video Player and Download Button.
+            </p>
 
-          <a
-            href={MOMO_USSD_HREF}
-            className="mt-3.5 flex min-h-[46px] w-full items-center justify-center gap-2 rounded-lg bg-[#ffcc00] px-4 py-2.5 text-sm font-black uppercase tracking-wide text-black shadow-lg transition-transform active:scale-[0.98]"
-          >
-            <Phone className="h-4 w-4" />
-            <span>Pay Now (*165*3#)</span>
-          </a>
-        </div>
-      )}
-
-      {plan && selectedMethod === 'pesapal' && (
-        <div className="mb-3.5 rounded-xl border-2 border-emerald-500/70 bg-gradient-to-br from-[#071f17] via-[#100d1f] to-[#0b0912] p-4">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-extrabold uppercase tracking-wider text-emerald-300">
-              Pesapal · Instant 24/7 Auto-Unlock
-            </span>
-            <span className="rounded bg-emerald-600/35 px-2 py-0.5 text-[11px] font-bold text-emerald-200">
-              {plan.planName} ({plan.days} {plan.days === 1 ? 'Day' : 'Days'})
-            </span>
-          </div>
-          <div className="mt-2.5 flex items-center justify-between gap-2 text-sm">
-            <span className="text-white/75">Total to Pay:</span>
-            <span className="font-black text-xl text-emerald-300 tabular-nums">
-              UGX {Number(plan.amount).toLocaleString()}
-            </span>
-          </div>
-          <p className="mt-2 text-xs leading-relaxed text-emerald-100/85">
-            Supports Visa, Mastercard, Airtel Money, and Mobile Money. Your account unlocks automatically as soon as payment completes — 24/7 even at night.
-          </p>
-        </div>
-      )}
-
-      {errorMsg && (
-        <div className="mb-3 rounded-lg border border-rose-500/60 bg-rose-950/60 px-3 py-2 text-xs font-semibold text-rose-200">
-          {errorMsg}
-        </div>
-      )}
-
-      {selectedMethod === 'momo' ? (
-        <form onSubmit={handlePaidSubmit} className="space-y-3">
-          <div>
-            <label className="mb-1.5 block text-xs font-bold text-[#f0cf65]">
-              Your Phone Number
-            </label>
-            <input
-              type="tel"
-              value={phone}
-              onChange={(e) => {
-                setPhone(e.target.value);
-                setManualSubmitted(false);
-              }}
-              placeholder="0776XXXXXX"
-              required
-              className="w-full min-h-[46px] rounded-lg border border-[#6a0dad]/60 bg-[#08070c] px-3 py-2.5 text-base font-semibold text-white placeholder-white/40 focus:border-[#ffcc00] focus:outline-none"
-            />
-          </div>
-
-          {!manualSubmitted ? (
-            <button
-              type="submit"
-              disabled={manualSubmitting}
-              className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-lg border border-emerald-400/70 bg-emerald-600 px-4 py-2.5 text-sm font-black uppercase tracking-wide text-white shadow transition-transform active:scale-[0.98] disabled:opacity-65"
-            >
-              {manualSubmitting ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  <span>Sending...</span>
-                </>
-              ) : (
-                <>
-                  <CheckCircle2 className="h-4 w-4" />
-                  <span>I Have Paid</span>
-                </>
-              )}
-            </button>
-          ) : (
-            <div className="space-y-2.5 pt-1">
-              <div className="rounded-lg border border-emerald-500/40 bg-emerald-950/50 p-3 text-xs font-semibold leading-relaxed text-emerald-200">
-                WhatsApp opened! Tap <span className="font-extrabold text-white">Send</span> to notify Admin (+{WHATSAPP_ADMIN_PHONE}). Your access across the whole site unlocks immediately once Admin taps Approve.
+            <div className="mt-4 w-full space-y-2 rounded-lg border border-white/15 bg-black/50 p-3.5 text-left text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-white/70">Phone Number:</span>
+                <span className="font-extrabold text-white tabular-nums">{waitingPhone}</span>
               </div>
-              {whatsappHref && (
-                <a
-                  href={whatsappHref}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-extrabold text-white"
-                >
-                  <MessageCircle className="h-4 w-4" />
-                  <span>Open WhatsApp ({WHATSAPP_DISPLAY_PHONE})</span>
-                </a>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-white/70">Payment Ref:</span>
+                <span className="flex items-center gap-2 font-mono text-sm font-black tracking-wider text-[#ffcc00]">
+                  {waitingRef}
+                  <button
+                    type="button"
+                    onClick={handleCopyRef}
+                    className="inline-flex items-center gap-1 rounded border border-[#d4af37]/50 bg-[#1a1326] px-2 py-0.5 text-[10px] font-bold text-[#f0cf65]"
+                  >
+                    {copiedRef ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                    <span>{copiedRef ? 'Copied' : 'Copy'}</span>
+                  </button>
+                </span>
+              </div>
+              {plan && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-white/70">Plan &amp; Amount:</span>
+                  <span className="font-bold text-emerald-300 tabular-nums">
+                    {plan.planName} · UGX {Number(plan.amount).toLocaleString()}
+                  </span>
+                </div>
               )}
+            </div>
+
+            <div className="mt-3 text-[11px] font-semibold text-amber-200/90">
+              Save your Ref (<span className="font-black text-[#ffcc00]">{waitingRef}</span>). If you close this page, enter your Phone + Ref to check status anytime.
+            </div>
+
+            {lastCheckText && (
+              <div className="mt-2 text-[11px] text-white/60">{lastCheckText}</div>
+            )}
+          </div>
+
+          {errorMsg && (
+            <div className="rounded-lg border border-rose-500/60 bg-rose-950/60 px-3 py-2 text-xs font-semibold text-rose-200">
+              {errorMsg}
             </div>
           )}
-        </form>
-      ) : (
-        <form onSubmit={handlePesapalSubmit} className="space-y-3">
-          <div>
-            <label className="mb-1.5 block text-xs font-bold text-emerald-300">
-              Your Phone Number (Required)
-            </label>
-            <input
-              type="tel"
-              value={phone}
-              onChange={(e) => setPhone(e.target.value)}
-              placeholder="0750XXXXXX or 0776XXXXXX"
-              required
-              className="w-full min-h-[46px] rounded-lg border border-emerald-500/60 bg-[#08070c] px-3 py-2.5 text-base font-semibold text-white placeholder-white/40 focus:border-emerald-400 focus:outline-none"
-            />
+
+          <button
+            type="button"
+            disabled={checkingNow}
+            onClick={() => handleManualStatusCheck(waitingPhone, waitingRef)}
+            className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-lg border border-[#d4af37] bg-[#6a0dad] px-4 py-2.5 text-xs font-extrabold uppercase tracking-wide text-white disabled:opacity-60"
+          >
+            {checkingNow ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <RefreshCw className="h-4 w-4" />
+            )}
+            <span>{checkingNow ? 'Checking...' : 'Check Status Now'}</span>
+          </button>
+        </div>
+      )}
+
+      {viewMode === 'approved' && (
+        <div className="space-y-4 py-1">
+          <div className="flex flex-col items-center rounded-xl border-2 border-emerald-400 bg-gradient-to-br from-[#082419] via-[#0e1b18] to-[#08070d] p-5 text-center">
+            <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-emerald-500 text-black shadow-lg">
+              <CheckCircle2 className="h-7 w-7" />
+            </div>
+            <div className="rounded-full bg-emerald-500/20 px-3 py-1 text-xs font-black uppercase tracking-widest text-emerald-300">
+              APPROVED
+            </div>
+            <h4 className="mt-2 font-display text-lg font-black text-white">
+              {targetMediaTitle ? `Ready: ${targetMediaTitle}` : 'Full Site Access Unlocked'}
+            </h4>
+            <p className="mt-1 text-xs text-emerald-100/85">
+              Plan: <span className="font-bold text-white">{approvedUser?.plan || plan?.planName || 'Active'}</span>
+              {approvedUser?.expiry
+                ? ` · Active until ${new Date(approvedUser.expiry).toLocaleString()}`
+                : ''}
+            </p>
           </div>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <label className="mb-1.5 block text-xs font-bold text-white/80">
-                Email Address (Optional)
-              </label>
-              <input
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@example.com"
-                className="w-full min-h-[44px] rounded-lg border border-[#6a0dad]/60 bg-[#08070c] px-3 py-2 text-sm text-white placeholder-white/40 focus:border-emerald-400 focus:outline-none"
-              />
-            </div>
-            <div>
-              <label className="mb-1.5 block text-xs font-bold text-white/80">
-                Your Name (Optional)
-              </label>
-              <input
-                type="text"
-                value={customerName}
-                onChange={(e) => setCustomerName(e.target.value)}
-                placeholder="John Doe"
-                className="w-full min-h-[44px] rounded-lg border border-[#6a0dad]/60 bg-[#08070c] px-3 py-2 text-sm text-white placeholder-white/40 focus:border-emerald-400 focus:outline-none"
-              />
-            </div>
+
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            {onOpenVideoPlayer && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenVideoPlayer();
+                }}
+                className="flex min-h-[48px] items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-[#d4af37] to-[#f0cf65] px-4 py-2.5 text-xs font-black uppercase tracking-wide text-black shadow-lg transition-transform active:scale-[0.98]"
+              >
+                <Play className="h-4 w-4 fill-current" />
+                <span>Video Player</span>
+              </button>
+            )}
+            {onTriggerDownload && (
+              <button
+                type="button"
+                onClick={() => {
+                  onTriggerDownload();
+                }}
+                className="flex min-h-[48px] items-center justify-center gap-2 rounded-lg border border-emerald-400 bg-emerald-600 px-4 py-2.5 text-xs font-black uppercase tracking-wide text-white shadow-lg transition-transform active:scale-[0.98]"
+              >
+                <Download className="h-4 w-4" />
+                <span>Download Movie</span>
+              </button>
+            )}
           </div>
 
           <button
-            type="submit"
-            disabled={pesapalSubmitting}
-            className="flex min-h-[50px] w-full items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-emerald-500 to-emerald-400 px-4 py-2.5 text-xs font-black uppercase tracking-wide text-black shadow-lg transition-transform active:scale-[0.98] disabled:opacity-65"
+            type="button"
+            onClick={onClose}
+            className="flex min-h-[44px] w-full items-center justify-center rounded-lg border border-[#d4af37]/60 bg-[#1a1326] px-4 py-2 text-xs font-bold text-[#f0cf65]"
           >
-            {pesapalSubmitting ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin" />
-                <span>Connecting to Pesapal...</span>
-              </>
-            ) : (
-              <>
-                <CreditCard className="h-4 w-4 shrink-0" />
-                <span>PAY WITH PESAPAL (Card / Visa / Mastercard / Airtel Money)</span>
-              </>
-            )}
+            Open Whole Site
           </button>
-        </form>
+        </div>
+      )}
+
+      {viewMode === 'blocked' && (
+        <div className="space-y-4 py-1 text-center">
+          <div className="rounded-xl border-2 border-rose-500/70 bg-rose-950/40 p-5">
+            <AlertTriangle className="mx-auto mb-2 h-10 w-10 text-rose-400" />
+            <h4 className="font-display text-base font-black text-rose-200">
+              Payment Not Approved
+            </h4>
+            <p className="mt-1.5 text-xs leading-relaxed text-white/80">
+              Your payment request (Ref: {waitingRef}) was marked blocked or rejected by Admin. Call support at {SUPPORT_PHONE} if you believe this is an error.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="min-h-[44px] w-full rounded-lg border border-white/20 bg-white/10 px-4 py-2 text-xs font-bold text-white"
+          >
+            Close
+          </button>
+        </div>
+      )}
+
+      {viewMode === 'lookup' && (
+        <div className="space-y-3">
+          <p className="text-xs leading-relaxed text-white/80">
+            Closed the page while waiting? Enter the <span className="font-bold text-[#f0cf65]">Phone Number</span> and{' '}
+            <span className="font-bold text-[#ffcc00]">Ref</span> you used to pay. If Admin approved your payment, the site unlocks immediately.
+          </p>
+
+          {errorMsg && (
+            <div className="rounded-lg border border-rose-500/60 bg-rose-950/60 px-3 py-2 text-xs font-semibold text-rose-200">
+              {errorMsg}
+            </div>
+          )}
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleManualStatusCheck(lookupPhone, lookupRef);
+            }}
+            className="space-y-3"
+          >
+            <div>
+              <label className="mb-1.5 block text-xs font-bold text-[#f0cf65]">
+                Phone Number
+              </label>
+              <input
+                type="tel"
+                value={lookupPhone}
+                onChange={(e) => setLookupPhone(e.target.value)}
+                placeholder="0776XXXXXX"
+                required
+                className="w-full min-h-[46px] rounded-lg border border-[#6a0dad]/60 bg-[#08070c] px-3 py-2.5 text-base font-semibold text-white placeholder-white/40 focus:border-[#ffcc00] focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1.5 block text-xs font-bold text-[#f0cf65]">
+                Payment Ref
+              </label>
+              <input
+                type="text"
+                value={lookupRef}
+                onChange={(e) => setLookupRef(e.target.value)}
+                placeholder="e.g. 482910"
+                required
+                className="w-full min-h-[46px] rounded-lg border border-[#6a0dad]/60 bg-[#08070c] px-3 py-2.5 font-mono text-base font-bold uppercase text-white placeholder-white/40 focus:border-[#ffcc00] focus:outline-none"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={checkingNow}
+              className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-[#d4af37] to-[#f0cf65] px-4 py-2.5 text-xs font-black uppercase tracking-wide text-black shadow disabled:opacity-65"
+            >
+              {checkingNow ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <CheckCircle2 className="h-4 w-4" />
+              )}
+              <span>{checkingNow ? 'Checking Server...' : 'Check Status & Open Site'}</span>
+            </button>
+
+            {plan && (
+              <button
+                type="button"
+                onClick={() => {
+                  setErrorMsg(null);
+                  setViewMode('pay');
+                }}
+                className="flex min-h-[40px] w-full items-center justify-center rounded-lg border border-white/15 bg-white/5 px-4 py-2 text-xs font-bold text-white/80 hover:text-white"
+              >
+                Back to Payment Form
+              </button>
+            )}
+          </form>
+        </div>
+      )}
+
+      {viewMode === 'pay' && (
+        <>
+          <div className="mb-4 grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedMethod('momo');
+                setErrorMsg(null);
+              }}
+              className={`flex min-h-[48px] items-center justify-center gap-2 rounded-xl border-2 px-3 py-2 text-xs font-black uppercase tracking-wide transition-all ${
+                selectedMethod === 'momo'
+                  ? 'border-[#ffcc00] bg-[#ffcc00] text-black shadow-lg'
+                  : 'border-[#ffcc00]/45 bg-[#191408] text-[#ffcc00] hover:border-[#ffcc00]'
+              }`}
+            >
+              <Phone className="h-4 w-4 shrink-0" />
+              <span>PAY WITH MTN MoMo</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedMethod('pesapal');
+                setErrorMsg(null);
+              }}
+              className={`flex min-h-[48px] items-center justify-center gap-2 rounded-xl border-2 px-3 py-2 text-center text-[11px] font-black uppercase leading-tight tracking-wide transition-all ${
+                selectedMethod === 'pesapal'
+                  ? 'border-emerald-400 bg-emerald-500 text-black shadow-lg'
+                  : 'border-emerald-500/45 bg-[#091c15] text-emerald-300 hover:border-emerald-400'
+              }`}
+            >
+              <CreditCard className="h-4 w-4 shrink-0" />
+              <span>PAY WITH PESAPAL (Card / Visa / Mastercard / Airtel Money)</span>
+            </button>
+          </div>
+
+          {plan && selectedMethod === 'momo' && (
+            <div className="mb-3.5 rounded-xl border-2 border-[#ffcc00]/70 bg-gradient-to-br from-[#1d1404] via-[#140e21] to-[#0b0912] p-4">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-extrabold uppercase tracking-wider text-[#ffcc00]">
+                  MTN MoMo Pay · Full Site Access
+                </span>
+                <span className="rounded bg-[#6a0dad]/70 px-2 py-0.5 text-[11px] font-bold text-[#f0cf65]">
+                  {plan.planName} ({plan.days} {plan.days === 1 ? 'Day' : 'Days'})
+                </span>
+              </div>
+
+              <div className="mt-3 space-y-1.5 text-sm">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-white/75">Merchant Code:</span>
+                  <span className="flex items-center gap-2 font-black text-lg tracking-wider text-[#ffcc00] tabular-nums">
+                    {MOMO_MERCHANT_CODE}
+                    <button
+                      type="button"
+                      onClick={handleCopyCode}
+                      aria-label="Copy Merchant Code"
+                      className="inline-flex items-center gap-1 rounded border border-[#ffcc00]/50 bg-black/40 px-2 py-0.5 text-[11px] font-bold text-[#ffcc00] hover:bg-black/70"
+                    >
+                      {copiedCode ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                      <span>{copiedCode ? 'Copied' : 'Copy'}</span>
+                    </button>
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-white/75">Business Name:</span>
+                  <span className="font-extrabold text-white">{MOMO_BUSINESS_NAME}</span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-white/75">Amount:</span>
+                  <span className="font-black text-lg text-[#f0cf65] tabular-nums">
+                    UGX {Number(plan.amount).toLocaleString()}
+                  </span>
+                </div>
+              </div>
+
+              <a
+                href={MOMO_USSD_HREF}
+                className="mt-3.5 flex min-h-[46px] w-full items-center justify-center gap-2 rounded-lg bg-[#ffcc00] px-4 py-2.5 text-sm font-black uppercase tracking-wide text-black shadow-lg transition-transform active:scale-[0.98]"
+              >
+                <Phone className="h-4 w-4" />
+                <span>Pay Now (*165*3#)</span>
+              </a>
+            </div>
+          )}
+
+          {plan && selectedMethod === 'pesapal' && (
+            <div className="mb-3.5 rounded-xl border-2 border-emerald-500/70 bg-gradient-to-br from-[#071f17] via-[#100d1f] to-[#0b0912] p-4">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-extrabold uppercase tracking-wider text-emerald-300">
+                  Pesapal · Instant 24/7 Auto-Unlock
+                </span>
+                <span className="rounded bg-emerald-600/35 px-2 py-0.5 text-[11px] font-bold text-emerald-200">
+                  {plan.planName} ({plan.days} {plan.days === 1 ? 'Day' : 'Days'})
+                </span>
+              </div>
+              <div className="mt-2.5 flex items-center justify-between gap-2 text-sm">
+                <span className="text-white/75">Total to Pay:</span>
+                <span className="font-black text-xl text-emerald-300 tabular-nums">
+                  UGX {Number(plan.amount).toLocaleString()}
+                </span>
+              </div>
+              <p className="mt-2 text-xs leading-relaxed text-emerald-100/85">
+                Supports Visa, Mastercard, Airtel Money, and Mobile Money. Your account unlocks automatically as soon as payment completes — 24/7 even at night.
+              </p>
+            </div>
+          )}
+
+          {errorMsg && (
+            <div className="mb-3 rounded-lg border border-rose-500/60 bg-rose-950/60 px-3 py-2 text-xs font-semibold text-rose-200">
+              {errorMsg}
+            </div>
+          )}
+
+          {selectedMethod === 'momo' ? (
+            <form onSubmit={handlePaidSubmit} className="space-y-3">
+              <div>
+                <label className="mb-1.5 block text-xs font-bold text-[#f0cf65]">
+                  Your Phone Number
+                </label>
+                <input
+                  type="tel"
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  placeholder="0776XXXXXX"
+                  required
+                  className="w-full min-h-[46px] rounded-lg border border-[#6a0dad]/60 bg-[#08070c] px-3 py-2.5 text-base font-semibold text-white placeholder-white/40 focus:border-[#ffcc00] focus:outline-none"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={manualSubmitting}
+                className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-lg border border-emerald-400/70 bg-emerald-600 px-4 py-2.5 text-sm font-black uppercase tracking-wide text-white shadow transition-transform active:scale-[0.98] disabled:opacity-65"
+              >
+                {manualSubmitting ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <span>Saving Payment...</span>
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 className="h-4 w-4" />
+                    <span>I Have Paid</span>
+                  </>
+                )}
+              </button>
+            </form>
+          ) : (
+            <form onSubmit={handlePesapalSubmit} className="space-y-3">
+              <div>
+                <label className="mb-1.5 block text-xs font-bold text-emerald-300">
+                  Your Phone Number (Required)
+                </label>
+                <input
+                  type="tel"
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  placeholder="0750XXXXXX or 0776XXXXXX"
+                  required
+                  className="w-full min-h-[46px] rounded-lg border border-emerald-500/60 bg-[#08070c] px-3 py-2.5 text-base font-semibold text-white placeholder-white/40 focus:border-emerald-400 focus:outline-none"
+                />
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1.5 block text-xs font-bold text-white/80">
+                    Email Address (Optional)
+                  </label>
+                  <input
+                    type="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="you@example.com"
+                    className="w-full min-h-[44px] rounded-lg border border-[#6a0dad]/60 bg-[#08070c] px-3 py-2 text-sm text-white placeholder-white/40 focus:border-emerald-400 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1.5 block text-xs font-bold text-white/80">
+                    Your Name (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={customerName}
+                    onChange={(e) => setCustomerName(e.target.value)}
+                    placeholder="John Doe"
+                    className="w-full min-h-[44px] rounded-lg border border-[#6a0dad]/60 bg-[#08070c] px-3 py-2 text-sm text-white placeholder-white/40 focus:border-emerald-400 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={pesapalSubmitting}
+                className="flex min-h-[50px] w-full items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-emerald-500 to-emerald-400 px-4 py-2.5 text-xs font-black uppercase tracking-wide text-black shadow-lg transition-transform active:scale-[0.98] disabled:opacity-65"
+              >
+                {pesapalSubmitting ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <span>Connecting to Pesapal...</span>
+                  </>
+                ) : (
+                  <>
+                    <CreditCard className="h-4 w-4 shrink-0" />
+                    <span>PAY WITH PESAPAL (Card / Visa / Mastercard / Airtel Money)</span>
+                  </>
+                )}
+              </button>
+            </form>
+          )}
+
+          <div className="mt-3 border-t border-white/10 pt-3 text-center">
+            <button
+              type="button"
+              onClick={() => {
+                setErrorMsg(null);
+                setViewMode('lookup');
+              }}
+              className="min-h-[40px] w-full rounded-lg border border-[#d4af37]/40 bg-[#140e22] px-3 py-2 text-xs font-bold text-[#f0cf65] hover:border-[#d4af37]"
+            >
+              Already paid? Enter Phone + Ref to Check Status
+            </button>
+          </div>
+        </>
       )}
     </ModalShell>
   );
@@ -785,6 +1163,7 @@ interface VipPaymentPopupModalProps {
   onClose: () => void;
   onSelectPlanForMomo: (plan: PendingPlan) => void;
   onSelectPlanForPesapal?: (plan: PendingPlan) => void;
+  onOpenCheckStatus?: () => void;
 }
 
 export const VipPaymentPopupModal: React.FC<VipPaymentPopupModalProps> = ({
@@ -793,6 +1172,7 @@ export const VipPaymentPopupModal: React.FC<VipPaymentPopupModalProps> = ({
   onClose,
   onSelectPlanForMomo,
   onSelectPlanForPesapal,
+  onOpenCheckStatus,
 }) => {
   const [selectedPlanId, setSelectedPlanId] = useState<string>('');
 
@@ -903,6 +1283,19 @@ export const VipPaymentPopupModal: React.FC<VipPaymentPopupModalProps> = ({
             <CreditCard className="h-4 w-4 shrink-0" />
             <span>PAY WITH PESAPAL (Card / Visa / Mastercard / Airtel Money)</span>
           </button>
+
+          {onOpenCheckStatus && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenCheckStatus();
+              }}
+              className="flex min-h-[42px] w-full items-center justify-center rounded-lg border border-[#d4af37]/45 bg-[#140e22] px-4 py-2 text-xs font-bold text-[#f0cf65] hover:border-[#d4af37]"
+            >
+              Already paid? Check Status with Phone + Ref
+            </button>
+          )}
         </div>
       </div>
     </ModalShell>
@@ -912,6 +1305,7 @@ export const VipPaymentPopupModal: React.FC<VipPaymentPopupModalProps> = ({
 interface MovieDetailsModalProps {
   movie: Movie | null;
   season: Season | null;
+  allSeasons?: Season[];
   episodes: Episode[];
   isSubscribed: boolean;
   isAdmin: boolean;
@@ -920,17 +1314,22 @@ interface MovieDetailsModalProps {
   commentsCount: number;
   onClose: () => void;
   onWatchMovie: (movieId: string) => void;
-  onDownloadMovie: (movieId: string) => void;
+  onDownloadMovie: (movieId: string, quality?: string) => void;
   onWatchEpisode: (episodeId: string) => void;
-  onDownloadEpisode: (episodeId: string) => void;
+  onDownloadEpisode: (episodeId: string, quality?: string) => void;
+  onDownloadEpisodes?: (episodeIds: string[], quality: string) => Promise<void> | void;
   onLike: (id: string) => void;
   onShare: (id: string) => void;
   onOpenComments: (id: string) => void;
+  onNotify?: (msg: string) => void;
 }
+
+const QUALITY_OPTIONS = ['360p', '480p', '720p', '1080p', 'Data Saver'] as const;
 
 export const MovieDetailsModal: React.FC<MovieDetailsModalProps> = ({
   movie,
   season,
+  allSeasons,
   episodes,
   isSubscribed,
   isAdmin,
@@ -942,11 +1341,39 @@ export const MovieDetailsModal: React.FC<MovieDetailsModalProps> = ({
   onDownloadMovie,
   onWatchEpisode,
   onDownloadEpisode,
+  onDownloadEpisodes,
   onLike,
   onShare,
   onOpenComments,
+  onNotify,
 }) => {
-  const activeItem = movie || season;
+  const [activeSeasonId, setActiveSeasonId] = useState('');
+  const [episodeMode, setEpisodeMode] = useState<'download' | 'watch'>('download');
+  const [selectedEpIds, setSelectedEpIds] = useState<string[]>([]);
+  const [selectedQuality, setSelectedQuality] = useState<string>('720p');
+  const [downloadingSelected, setDownloadingSelected] = useState(false);
+
+  useEffect(() => {
+    setActiveSeasonId(season?.id || '');
+    setEpisodeMode('download');
+    setSelectedEpIds([]);
+    setDownloadingSelected(false);
+  }, [season?.id, movie?.id]);
+
+  const seriesKey = (season?.seriesTitle || '').trim().toLowerCase();
+  const matchingSeasons = season
+    ? (allSeasons && allSeasons.length > 0 ? allSeasons : [season]).filter(
+        (s) => (s.seriesTitle || '').trim().toLowerCase() === seriesKey
+      )
+    : [];
+  const seriesSeasons = (
+    matchingSeasons.length > 0 ? matchingSeasons : season ? [season] : []
+  ).sort((a, b) => (Number(a.seasonNumber) || 0) - (Number(b.seasonNumber) || 0));
+
+  const currentSeason =
+    seriesSeasons.find((s) => s.id === activeSeasonId) || seriesSeasons[0] || season;
+
+  const activeItem = movie || currentSeason;
   const posterSrc = useResolvedMedia(activeItem?.poster);
 
   if (!activeItem) return null;
@@ -955,29 +1382,78 @@ export const MovieDetailsModal: React.FC<MovieDetailsModalProps> = ({
   const isVipLocked = isVip && !isSubscribed && !isAdmin;
   const displayTitle = movie
     ? movie.title
-    : `${season!.seriesTitle} — Season ${season!.seasonNumber}`;
+    : `${currentSeason!.seriesTitle} — Season ${currentSeason!.seasonNumber}`;
   const genres = movie
     ? parseMovieGenres(movie.genres, movie.genre, movie.categories, movie.category)
-    : parseMovieGenres(season?.genres, season?.genre, season?.categories, season?.category);
-  const year = movie ? movie.year : season?.year;
-  const duration = movie ? movie.duration : season?.duration;
-  const actors = movie ? movie.actors : season?.actors;
-  const description = movie ? movie.description : season?.description;
-  const seasonEpisodes = season
+    : parseMovieGenres(
+        currentSeason?.genres,
+        currentSeason?.genre,
+        currentSeason?.categories,
+        currentSeason?.category
+      );
+  const year = movie ? movie.year : currentSeason?.year;
+  const duration = movie ? movie.duration : currentSeason?.duration;
+  const actors = movie ? movie.actors : currentSeason?.actors;
+  const description = movie ? movie.description : currentSeason?.description;
+
+  const seasonEpisodes = currentSeason
     ? episodes
-        .filter((ep) => ep.seasonId === season.id)
-        .sort((a, b) => Number(a.episodeNumber) - Number(b.episodeNumber))
+        .filter((ep) => ep.seasonId === currentSeason.id)
+        .sort((a, b) => (Number(a.episodeNumber) || 0) - (Number(b.episodeNumber) || 0))
     : [];
+
+  const allSelectedInSeason =
+    seasonEpisodes.length > 0 && seasonEpisodes.every((ep) => selectedEpIds.includes(ep.id));
+
+  const toggleEpisodeSelection = (epId: string) => {
+    setSelectedEpIds((prev) =>
+      prev.includes(epId) ? prev.filter((id) => id !== epId) : [...prev, epId]
+    );
+  };
+
+  const handleBulkSelectToggle = () => {
+    if (allSelectedInSeason) {
+      setSelectedEpIds([]);
+    } else {
+      setSelectedEpIds(seasonEpisodes.map((ep) => ep.id));
+    }
+  };
+
+  const handleDownloadSelectedEpisodes = async () => {
+    if (seasonEpisodes.length === 0) {
+      onNotify?.('No episodes in this season yet.');
+      return;
+    }
+    if (selectedEpIds.length === 0) {
+      onNotify?.('Tap episode numbers above (or Bulk Select) to choose episodes.');
+      return;
+    }
+    const orderedIds = seasonEpisodes
+      .filter((ep) => selectedEpIds.includes(ep.id))
+      .map((ep) => ep.id);
+
+    if (onDownloadEpisodes) {
+      setDownloadingSelected(true);
+      try {
+        await onDownloadEpisodes(orderedIds, selectedQuality);
+      } finally {
+        setDownloadingSelected(false);
+      }
+      return;
+    }
+
+    onDownloadEpisode(orderedIds[0], selectedQuality);
+  };
 
   return (
     <ModalShell
       open={Boolean(activeItem)}
       onClose={onClose}
-      title={movie ? 'Movie Details' : 'Series Details'}
+      title={movie ? 'Movie Details' : 'Download Options'}
       maxWidthClass="max-w-[700px]"
     >
       <div className="flex flex-col gap-4 sm:flex-row">
-        <div className="relative aspect-[2/3] w-40 shrink-0 self-center overflow-hidden rounded-xl border-2 border-[#d4af37]/70 bg-[#181228] sm:w-48 sm:self-start">
+        <div className="relative aspect-[2/3] w-36 shrink-0 self-center overflow-hidden rounded-xl border border-white/20 bg-[#0d0d12] sm:w-44 sm:self-start">
           {posterSrc ? (
             <img
               src={posterSrc}
@@ -986,13 +1462,18 @@ export const MovieDetailsModal: React.FC<MovieDetailsModalProps> = ({
               className="h-full w-full object-cover"
             />
           ) : (
-            <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-gradient-to-b from-[#2b0c4e] via-[#150b24] to-[#08060c] p-3 text-center">
-              <Film className="h-8 w-8 text-[#d4af37]" />
+            <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-[#121218] p-3 text-center">
+              <Film className="h-8 w-8 text-[#facc15]" />
               <span className="font-display text-xs font-bold text-white">{displayTitle}</span>
             </div>
           )}
+          {movie?.rating && (
+            <span className="pointer-events-none absolute bottom-1.5 left-1.5 rounded bg-black/85 px-1.5 py-0.5 text-[11px] font-bold text-[#facc15] tabular-nums">
+              ★ {movie.rating}
+            </span>
+          )}
           {isVip && (
-            <span className="absolute left-2 top-2 inline-flex items-center gap-1 rounded border border-[#f0cf65] bg-gradient-to-r from-[#d4af37] to-[#f0cf65] px-2 py-0.5 text-[10px] font-black uppercase tracking-wider text-black shadow">
+            <span className="absolute left-2 top-2 inline-flex items-center gap-1 rounded bg-gradient-to-r from-[#d4af37] to-[#f0cf65] px-2 py-0.5 text-[10px] font-black uppercase tracking-wider text-black shadow">
               {isVipLocked && <Lock className="h-3 w-3" />}
               <span>VIP</span>
             </span>
@@ -1002,73 +1483,37 @@ export const MovieDetailsModal: React.FC<MovieDetailsModalProps> = ({
         <div className="min-w-0 flex-1 space-y-3">
           <div>
             <h2 className="font-display text-xl font-extrabold text-white">{displayTitle}</h2>
-            <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
-              {year && (
-                <span className="inline-flex items-center gap-1 rounded-md border border-[#d4af37]/50 bg-[#1a1326] px-2 py-1 font-bold text-[#f0cf65] tabular-nums">
-                  <Calendar className="h-3.5 w-3.5" />
-                  <span>{year}</span>
-                </span>
-              )}
-              {duration && (
-                <span className="inline-flex items-center gap-1 rounded-md border border-[#6a0dad]/70 bg-[#140e22] px-2 py-1 font-bold text-white">
-                  <Clock className="h-3.5 w-3.5 text-[#d4af37]" />
-                  <span>{duration}</span>
-                </span>
-              )}
-              {movie?.rating && (
-                <span className="inline-flex items-center rounded-md border border-[#d4af37]/50 bg-black/70 px-2 py-1 font-extrabold text-[#d4af37]">
-                  ★ {movie.rating}
-                </span>
-              )}
-            </div>
+            {(year || duration || genres.length > 0) && (
+              <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-white/75">
+                {year && <span className="tabular-nums font-semibold text-[#facc15]">{year}</span>}
+                {year && duration && <span aria-hidden="true">·</span>}
+                {duration && <span>{duration}</span>}
+                {(year || duration) && genres.length > 0 && <span aria-hidden="true">·</span>}
+                {genres.length > 0 && <span>{genres.join(', ')}</span>}
+              </div>
+            )}
           </div>
-
-          {genres.length > 0 && (
-            <div>
-              <div className="mb-1 text-[11px] font-bold uppercase tracking-wider text-[#f0cf65]">
-                Genres
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {genres.map((g) => (
-                  <span
-                    key={g}
-                    className="rounded-md border border-[#6a0dad] bg-[#6a0dad]/35 px-2.5 py-0.5 text-[11px] font-bold text-white"
-                  >
-                    {g}
-                  </span>
-                ))}
-              </div>
-            </div>
-          )}
 
           {actors && (
-            <div className="rounded-lg border border-white/10 bg-[#0a0812] p-2.5">
-              <div className="mb-0.5 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#f0cf65]">
-                <Users className="h-3.5 w-3.5" />
-                <span>Actors Names</span>
-              </div>
-              <p className="text-xs font-medium text-white/90">{actors}</p>
+            <div className="text-xs text-white/80">
+              <span className="font-bold text-white">Actors: </span>
+              {actors}
             </div>
           )}
 
-          <div className="rounded-lg border border-white/10 bg-[#0a0812] p-2.5">
-            <div className="mb-0.5 text-[11px] font-bold uppercase tracking-wider text-[#f0cf65]">
-              Description
-            </div>
-            <p className="text-xs leading-relaxed text-[#e0d8ef]">
-              {description || 'No description added yet.'}
-            </p>
-          </div>
+          {description && (
+            <p className="text-xs leading-relaxed text-white/75">{description}</p>
+          )}
 
-          <div className="grid grid-cols-3 divide-x divide-white/15 overflow-hidden rounded-lg border border-[#6a0dad]/60 bg-[#0b0714]">
+          <div className="grid grid-cols-3 divide-x divide-white/15 overflow-hidden rounded-lg border border-white/15 bg-[#09090d]">
             <button
               type="button"
               onClick={() => onLike(activeItem.id)}
               className={`flex min-h-[38px] items-center justify-center gap-1 text-xs font-bold ${
-                isLiked ? 'text-[#d4af37]' : 'text-white'
+                isLiked ? 'text-[#facc15]' : 'text-white'
               }`}
             >
-              <Heart className={`h-3.5 w-3.5 ${isLiked ? 'fill-[#d4af37]' : ''}`} />
+              <Heart className={`h-3.5 w-3.5 ${isLiked ? 'fill-[#facc15]' : ''}`} />
               <span>{likeCount}</span>
             </button>
             <button
@@ -1090,66 +1535,221 @@ export const MovieDetailsModal: React.FC<MovieDetailsModalProps> = ({
           </div>
 
           {movie && (
-            <div className="grid grid-cols-1 gap-2 pt-1 sm:grid-cols-2">
-              <button
-                type="button"
-                onClick={() => onWatchMovie(movie.id)}
-                className="flex min-h-[46px] items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-[#d4af37] via-[#f0cf65] to-[#d4af37] px-4 py-2 text-xs font-black text-black shadow"
-              >
-                {isVipLocked ? <Lock className="h-4 w-4" /> : <Play className="h-4 w-4 fill-current" />}
-                <span>{isVipLocked ? 'VIP · Pay to Watch' : 'Watch Now'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onDownloadMovie(movie.id)}
-                className="flex min-h-[46px] items-center justify-center gap-2 rounded-lg border border-[#d4af37] bg-gradient-to-br from-[#6a0dad] to-[#4b077e] px-4 py-2 text-xs font-extrabold text-white shadow"
-              >
-                {isVipLocked ? <Lock className="h-4 w-4" /> : <Download className="h-4 w-4" />}
-                <span>{isVipLocked ? 'VIP · Pay to Download' : 'Download'}</span>
-              </button>
+            <div className="space-y-3 pt-1">
+              <div>
+                <div className="mb-1.5 text-xs font-bold text-white/85">Select Quality</div>
+                <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-5">
+                  {QUALITY_OPTIONS.map((q) => {
+                    const active = selectedQuality === q;
+                    return (
+                      <button
+                        key={q}
+                        type="button"
+                        onClick={() => setSelectedQuality(q)}
+                        className={`min-h-[36px] rounded-lg border px-2 py-1 text-xs font-bold transition-colors ${
+                          active
+                            ? 'border-emerald-400 bg-emerald-500 text-black'
+                            : 'border-white/15 bg-[#15151b] text-white/85 hover:border-emerald-400/50'
+                        }`}
+                      >
+                        {q}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <button
+                  type="button"
+                  onClick={() => onDownloadMovie(movie.id, selectedQuality)}
+                  className="flex min-h-[46px] items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-[#10b981] to-[#06b6d4] px-4 py-2 text-xs font-black text-[#021717] shadow"
+                >
+                  {isVipLocked ? <Lock className="h-4 w-4" /> : <Download className="h-4 w-4" />}
+                  <span>
+                    {isVipLocked ? 'VIP · Pay to Download' : `Download (${selectedQuality})`}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onWatchMovie(movie.id)}
+                  className="flex min-h-[46px] items-center justify-center gap-2 rounded-lg border border-white/25 bg-[#181820] px-4 py-2 text-xs font-extrabold text-white hover:border-[#facc15]"
+                >
+                  {isVipLocked ? <Lock className="h-4 w-4" /> : <Play className="h-4 w-4 fill-current" />}
+                  <span>{isVipLocked ? 'VIP · Pay to Watch' : 'Watch Now'}</span>
+                </button>
+              </div>
             </div>
           )}
         </div>
       </div>
 
-      {season && (
-        <div className="mt-4 border-t border-white/10 pt-3">
-          <div className="mb-2 text-xs font-extrabold uppercase tracking-wider text-[#f0cf65]">
-            Episodes ({seasonEpisodes.length})
+      {currentSeason && (
+        <div className="mt-4 space-y-4 border-t border-white/10 pt-4">
+          {/* MODE TOGGLE: DOWNLOAD OPTIONS OR WATCH EPISODE */}
+          <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-[#09090d] p-1 border border-white/10">
+            <button
+              type="button"
+              onClick={() => setEpisodeMode('download')}
+              className={`flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg text-xs font-extrabold transition-colors ${
+                episodeMode === 'download'
+                  ? 'bg-emerald-500 text-black'
+                  : 'text-white/75 hover:text-white'
+              }`}
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>Download Options</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setEpisodeMode('watch')}
+              className={`flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg text-xs font-extrabold transition-colors ${
+                episodeMode === 'watch'
+                  ? 'bg-emerald-500 text-black'
+                  : 'text-white/75 hover:text-white'
+              }`}
+            >
+              <Play className="h-3.5 w-3.5 fill-current" />
+              <span>Watch Episode</span>
+            </button>
           </div>
-          {seasonEpisodes.length === 0 ? (
-            <p className="text-xs text-white/70">No episodes added to this season yet.</p>
-          ) : (
-            <div className="space-y-2">
-              {seasonEpisodes.map((ep) => (
-                <div
-                  key={ep.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#6a0dad]/50 bg-[#09070f] px-3 py-2"
-                >
-                  <div className="text-xs font-bold text-white sm:text-sm">
-                    Ep {ep.episodeNumber}: {ep.title}
-                  </div>
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      onClick={() => onWatchEpisode(ep.id)}
-                      className="flex min-h-[38px] items-center gap-1 rounded-md bg-gradient-to-r from-[#d4af37] to-[#f0cf65] px-3 py-1.5 text-xs font-black text-black"
-                    >
-                      {isVipLocked ? <Lock className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5 fill-current" />}
-                      <span>Watch</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onDownloadEpisode(ep.id)}
-                      className="flex min-h-[38px] items-center gap-1 rounded-md border border-[#d4af37] bg-[#6a0dad] px-3 py-1.5 text-xs font-bold text-white"
-                    >
-                      {isVipLocked ? <Lock className="h-3.5 w-3.5" /> : <Download className="h-3.5 w-3.5" />}
-                      <span>Download</span>
-                    </button>
-                  </div>
-                </div>
+
+          {/* SEASON DROPDOWN */}
+          <div className="flex items-center justify-between gap-3">
+            <label htmlFor="popup-season-select" className="text-xs font-bold text-white">
+              Select Season
+            </label>
+            <select
+              id="popup-season-select"
+              value={currentSeason.id}
+              onChange={(e) => {
+                setActiveSeasonId(e.target.value);
+                setSelectedEpIds([]);
+              }}
+              className="min-h-[42px] flex-1 max-w-[240px] rounded-lg border border-white/20 bg-[#09090d] px-3 py-2 text-xs font-bold text-white focus:border-emerald-400 focus:outline-none"
+            >
+              {seriesSeasons.map((s) => (
+                <option key={s.id} value={s.id}>
+                  Season {s.seasonNumber}
+                </option>
               ))}
+            </select>
+          </div>
+
+          {/* EPISODE NUMBER GRID (5 PER ROW) + BULK SELECT */}
+          <div>
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <div className="text-xs font-bold text-white">
+                {episodeMode === 'download'
+                  ? `Select Episodes (${seasonEpisodes.length})`
+                  : `Pick Episode to Watch (${seasonEpisodes.length})`}
+              </div>
+              {episodeMode === 'download' && seasonEpisodes.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleBulkSelectToggle}
+                  className={`min-h-[34px] rounded-lg border px-3 py-1 text-xs font-extrabold transition-colors ${
+                    allSelectedInSeason
+                      ? 'border-emerald-400 bg-emerald-500 text-black'
+                      : 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+                  }`}
+                >
+                  {allSelectedInSeason ? 'Unselect All' : 'Bulk Select'}
+                </button>
+              )}
             </div>
+
+            {seasonEpisodes.length === 0 ? (
+              <p className="rounded-lg border border-white/10 bg-[#09090d] px-3 py-4 text-center text-xs text-white/70">
+                No episodes added to Season {currentSeason.seasonNumber} yet.
+              </p>
+            ) : (
+              <div className="grid grid-cols-5 gap-2">
+                {seasonEpisodes.map((ep, idx) => {
+                  const epLabel = String(ep.episodeNumber || idx + 1).trim();
+                  const isSelected = selectedEpIds.includes(ep.id);
+
+                  if (episodeMode === 'watch') {
+                    return (
+                      <button
+                        key={ep.id}
+                        type="button"
+                        onClick={() => onWatchEpisode(ep.id)}
+                        title={`Watch Episode ${epLabel}: ${ep.title}`}
+                        className="flex min-h-[44px] items-center justify-center rounded-lg border border-white/15 bg-[#15151c] text-sm font-bold text-white tabular-nums transition-all hover:border-emerald-400 hover:bg-emerald-500 hover:text-black active:scale-95"
+                      >
+                        {epLabel}
+                      </button>
+                    );
+                  }
+
+                  return (
+                    <button
+                      key={ep.id}
+                      type="button"
+                      onClick={() => toggleEpisodeSelection(ep.id)}
+                      title={`Episode ${epLabel}: ${ep.title}`}
+                      className={`flex min-h-[44px] items-center justify-center rounded-lg border text-sm font-extrabold tabular-nums transition-all active:scale-95 ${
+                        isSelected
+                          ? 'border-emerald-400 bg-emerald-500 text-black shadow'
+                          : 'border-white/15 bg-[#15151c] text-white hover:border-emerald-400/60'
+                      }`}
+                    >
+                      {epLabel}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {episodeMode === 'download' && (
+            <>
+              {/* SELECT QUALITY */}
+              <div>
+                <div className="mb-2 text-xs font-bold text-white">Select Quality</div>
+                <div className="grid grid-cols-3 gap-2 sm:grid-cols-5">
+                  {QUALITY_OPTIONS.map((q) => {
+                    const active = selectedQuality === q;
+                    return (
+                      <button
+                        key={q}
+                        type="button"
+                        onClick={() => setSelectedQuality(q)}
+                        className={`min-h-[38px] rounded-lg border px-2 py-1.5 text-xs font-bold transition-colors ${
+                          active
+                            ? 'border-emerald-400 bg-emerald-500 text-black'
+                            : 'border-white/15 bg-[#15151c] text-white/85 hover:border-emerald-400/50'
+                        }`}
+                      >
+                        {q}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* BOTTOM DOWNLOAD SELECTED (X) GREEN BUTTON */}
+              <button
+                type="button"
+                disabled={downloadingSelected}
+                onClick={handleDownloadSelectedEpisodes}
+                className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-3 text-sm font-extrabold text-black shadow transition-all hover:bg-emerald-400 active:scale-[0.98] disabled:opacity-60"
+              >
+                {downloadingSelected ? (
+                  <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+                ) : isVipLocked ? (
+                  <Lock className="h-4 w-4 shrink-0" />
+                ) : (
+                  <Download className="h-4 w-4 shrink-0" />
+                )}
+                <span>
+                  {downloadingSelected
+                    ? `Downloading (${selectedEpIds.length})...`
+                    : `Download Selected (${selectedEpIds.length})`}
+                </span>
+              </button>
+            </>
           )}
         </div>
       )}
@@ -1981,7 +2581,7 @@ export const InfoModal: React.FC<InfoModalProps> = ({ type, settings, onNotify, 
     },
     contacts: {
       title: 'Contacts',
-      body: 'Reach VJ EMMA - TRUE LIGHT PRODUCTION (T.L.S.P) for subscriptions, media production, and training inquiries on WhatsApp (0776043203), YouTube, Facebook, or TikTok, or visit vjemma.site.',
+      body: `Reach VJ EMMA - TRUE LIGHT PRODUCTION (T.L.S.P) for subscriptions, media production, and training inquiries on ${SUPPORT_PHONE}, YouTube, Facebook, or TikTok, or visit vjemma.site.`,
     },
     terms: {
       title: 'Terms of Service',
@@ -1989,7 +2589,7 @@ export const InfoModal: React.FC<InfoModalProps> = ({ type, settings, onNotify, 
     },
     privacy: {
       title: 'Privacy Policy',
-      body: 'We value your privacy. Your phone number and email are used strictly for account access, subscription verification, and WhatsApp payment confirmation.',
+      body: 'We value your privacy. Your phone number and email are used strictly for account access, subscription verification, and payment approval confirmation.',
     },
   };
 

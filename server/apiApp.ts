@@ -189,6 +189,7 @@ interface UsersDoc {
 
 interface PaymentRow {
   id: string;
+  ref?: string;
   client_name: string | null;
   name: string | null;
   client_phone: string;
@@ -202,8 +203,6 @@ interface PaymentRow {
   status: 'pending' | 'approved' | 'blocked';
   expiry: number;
   created_at: string;
-  approveTokenHash?: string;
-  rejectTokenHash?: string;
   pesapalOrderTrackingId?: string;
   pesapalMerchantRef?: string;
   pesapalConfirmationCode?: string;
@@ -638,62 +637,21 @@ function normalizePhoneKey(rawPhone: string): string {
   return digits.length >= 9 ? digits.slice(-9) : digits;
 }
 
-function escapeHtml(raw: string): string {
-  return String(raw || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
+function normalizeRefKey(rawRef: unknown): string {
+  return String(rawRef || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .replace(/^VJ/, '');
 }
 
-function renderPaymentActionHtml(
-  res: ExpressResponse,
-  opts: {
-    title: string;
-    heading: string;
-    accentColor: string;
-    message: string;
-    details?: { label: string; value: string }[];
-    statusCode?: number;
-    ctaHref?: string;
-    ctaLabel?: string;
+function generateShortPaymentRef(existingRows: PaymentRow[]): string {
+  const used = new Set(existingRows.map((r) => normalizeRefKey(r.ref || r.id)));
+  for (let i = 0; i < 20; i++) {
+    const code = String(crypto.randomInt(100000, 999999));
+    if (!used.has(code)) return code;
   }
-): void {
-  const detailsHtml =
-    opts.details && opts.details.length > 0
-      ? `<div style="margin-top:16px;padding:12px;border-radius:10px;background:#08070d;border:1px solid rgba(212,175,55,0.28);text-align:left;font-size:13px;line-height:1.7;">
-          ${opts.details
-            .map(
-              (d) =>
-                `<div><span style="color:#f0cf65;font-weight:700;">${escapeHtml(d.label)}:</span> <span style="color:#ffffff;">${escapeHtml(d.value)}</span></div>`
-            )
-            .join('')}
-        </div>`
-      : '';
-
-  const ctaHref = opts.ctaHref || '/';
-  const ctaLabel = opts.ctaLabel || 'Open VJ EMMA';
-
-  res.setHeader('Content-Type', 'text/html; charset=utf-8');
-  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-  res.status(opts.statusCode || 200).send(`<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>${escapeHtml(opts.title)} — VJ EMMA</title>
-</head>
-<body style="margin:0;min-height:100vh;background:#050507;color:#ffffff;font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;padding:20px;">
-  <div style="width:100%;max-width:440px;background:#111018;border:2px solid ${escapeHtml(opts.accentColor)};border-radius:16px;padding:24px;text-align:center;box-shadow:0 20px 50px rgba(0,0,0,0.6);">
-    <div style="font-size:12px;font-weight:800;letter-spacing:0.08em;color:#f0cf65;text-transform:uppercase;">VJ EMMA · TRUE LIGHT PRODUCTION</div>
-    <h1 style="margin:10px 0 8px;font-size:22px;font-weight:900;color:${escapeHtml(opts.accentColor)};">${escapeHtml(opts.heading)}</h1>
-    <p style="margin:0;font-size:14px;line-height:1.5;color:#e4e0ec;">${escapeHtml(opts.message)}</p>
-    ${detailsHtml}
-    <a href="${escapeHtml(ctaHref)}" style="display:inline-block;margin-top:20px;padding:12px 22px;border-radius:10px;background:linear-gradient(135deg,#d4af37,#f0cf65);color:#000000;font-weight:900;font-size:13px;text-decoration:none;">${escapeHtml(ctaLabel)}</a>
-  </div>
-</body>
-</html>`);
+  return String(Date.now()).slice(-6);
 }
 
 function inferDaysFromPlan(planName: string): number {
@@ -829,8 +787,13 @@ function normalizePaymentRow(row: Record<string, unknown>): PaymentRow {
         : createdMs + days * 86400000
       : 0;
 
+  const rowId = String(row.id ?? crypto.randomUUID());
+  const rawRef = String(row.ref || '').trim();
+  const fallbackRef = rowId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 6).toUpperCase();
+
   return {
-    id: String(row.id ?? crypto.randomUUID()),
+    id: rowId,
+    ref: rawRef || fallbackRef,
     client_name: row.client_name ? String(row.client_name) : row.name ? String(row.name) : null,
     name: row.client_name ? String(row.client_name) : row.name ? String(row.name) : null,
     client_phone: String(row.client_phone ?? row.phone ?? '').trim(),
@@ -844,8 +807,6 @@ function normalizePaymentRow(row: Record<string, unknown>): PaymentRow {
     status,
     expiry,
     created_at: createdAtStr,
-    ...(typeof row.approveTokenHash === 'string' ? { approveTokenHash: row.approveTokenHash } : {}),
-    ...(typeof row.rejectTokenHash === 'string' ? { rejectTokenHash: row.rejectTokenHash } : {}),
     ...(typeof row.pesapalOrderTrackingId === 'string'
       ? { pesapalOrderTrackingId: row.pesapalOrderTrackingId }
       : {}),
@@ -858,9 +819,8 @@ function normalizePaymentRow(row: Record<string, unknown>): PaymentRow {
   };
 }
 
-function stripPublicPaymentFields(row: PaymentRow): Omit<PaymentRow, 'approveTokenHash' | 'rejectTokenHash'> {
-  const { approveTokenHash: _a, rejectTokenHash: _r, ...publicRow } = row;
-  return publicRow;
+function stripPublicPaymentFields(row: PaymentRow): PaymentRow {
+  return { ...row };
 }
 
 function emptyIntegrationsConfig(): IntegrationsConfig {
@@ -1423,6 +1383,11 @@ export function createApiRouter(): express.Router {
 
   router.get('/me', async (req: ExpressRequest, res: ExpressResponse) => {
     try {
+      const authHeader = String(req.headers.authorization || '').trim();
+      const rawBearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      const rawCookie = String(parseCookies(req).vjemma_session || '').trim();
+      const activeRawToken = rawBearer || rawCookie;
+
       const verified = await verifyAnyUserToken(req);
       if (!verified.ok) {
         sendJson(req, res, { ok: false, error: 'Session expired or unauthorized.' }, 401);
@@ -1434,8 +1399,12 @@ export function createApiRouter(): express.Router {
         const adminRow = users.find((u) => u.role === 'admin') || null;
         const email = verified.email || adminRow?.email || LOCKED_ADMIN_EMAIL;
         const phone = verified.phone || adminRow?.phone || DEFAULT_ADMIN_PHONE;
+        if (activeRawToken) {
+          res.append('Set-Cookie', buildCookieString(req, 'vjemma_session', activeRawToken, 7 * 86400));
+        }
         sendJson(req, res, {
           ok: true,
+          ...(activeRawToken ? { token: activeRawToken } : {}),
           user: {
             id: adminRow?.id || 'admin_primary',
             name: adminRow?.name || 'Admin',
@@ -2197,8 +2166,11 @@ export function createApiRouter(): express.Router {
       const finalMethod = rawMethod || (auth.ok ? 'manual' : 'momo_pay');
       const nowIso = new Date().toISOString();
 
+      const existingRows = await loadPaymentsList(true);
+      const shortRef = generateShortPaymentRef(existingRows);
       const row: PaymentRow = {
         id: crypto.randomUUID(),
+        ref: shortRef,
         client_name: clientNameRaw || null,
         name: clientNameRaw || null,
         client_phone: clientPhone,
@@ -2214,10 +2186,10 @@ export function createApiRouter(): express.Router {
         created_at: nowIso,
       };
 
-      const existingRows = await loadPaymentsList(true);
       await savePaymentsList([row, ...existingRows]);
+      await bumpAppVersion();
 
-      sendJson(req, res, { ok: true, row: stripPublicPaymentFields(row) }, 201);
+      sendJson(req, res, { ok: true, ref: shortRef, row: stripPublicPaymentFields(row) }, 201);
     } catch (err) {
       sendJson(
         req,
@@ -2228,32 +2200,122 @@ export function createApiRouter(): express.Router {
     }
   });
 
-  router.get('/payment-requests/action', async (req: ExpressRequest, res: ExpressResponse) => {
-    const auth = await verifyAdminToken(req);
-    if (!auth.ok) {
-      renderPaymentActionHtml(res, {
-        statusCode: 401,
-        title: 'Admin Only',
-        heading: 'Access Blocked — Admin Only',
-        accentColor: '#f43f5e',
-        message:
-          'One-click approval and rejection links are blocked for customers. Only the signed-in VJ EMMA Admin can approve or reject payments in the Admin Panel.',
-        ctaHref: '/admin',
-        ctaLabel: 'Admin Sign In',
-      });
-      return;
-    }
+  router.get('/payment-requests/status', async (req: ExpressRequest, res: ExpressResponse) => {
+    try {
+      const qPhone = String(req.query.phone || '').trim();
+      const qRef = String(req.query.ref || req.query.id || '').trim();
+      const qPhoneKey = normalizePhoneKey(qPhone);
+      const qRefKey = normalizeRefKey(qRef);
 
-    renderPaymentActionHtml(res, {
-      statusCode: 410,
-      title: 'Use Admin Panel',
-      heading: 'Direct Link Disabled',
-      accentColor: '#d4af37',
-      message:
-        'For security, direct URL approvals are disabled. Open the VJ EMMA Admin Panel to approve or reject pending payments.',
-      ctaHref: '/admin',
-      ctaLabel: 'Open Admin Panel',
-    });
+      if (!qPhone || qPhoneKey.length < 7) {
+        sendJson(req, res, { ok: false, error: 'Enter your valid phone number.' }, 400);
+        return;
+      }
+      if (!qRef || !qRefKey) {
+        sendJson(req, res, { ok: false, error: 'Enter your payment Ref code.' }, 400);
+        return;
+      }
+
+      const rows = await loadPaymentsList(true);
+      rows.sort((a, b) => {
+        const ta = Date.parse(a.created_at);
+        const tb = Date.parse(b.created_at);
+        return (Number.isFinite(tb) ? tb : 0) - (Number.isFinite(ta) ? ta : 0);
+      });
+
+      const match = rows.find((r) => {
+        const phoneMatched =
+          r.client_phone.trim() === qPhone ||
+          (qPhoneKey && normalizePhoneKey(r.client_phone) === qPhoneKey);
+        if (!phoneMatched) return false;
+
+        const rowRefKey = normalizeRefKey(r.ref || '');
+        const rowIdLower = r.id.toLowerCase();
+        const refLower = qRef.toLowerCase();
+        return (
+          (rowRefKey && rowRefKey === qRefKey) ||
+          rowIdLower === refLower ||
+          (qRefKey.length >= 6 && normalizeRefKey(rowIdLower).startsWith(qRefKey))
+        );
+      });
+
+      if (!match) {
+        sendJson(req, res, {
+          ok: true,
+          found: false,
+          error: 'No payment request found for that Phone Number and Ref.',
+        });
+        return;
+      }
+
+      const now = Date.now();
+      if (match.status === 'blocked') {
+        sendJson(req, res, {
+          ok: true,
+          found: true,
+          status: 'blocked',
+          payment: stripPublicPaymentFields(match),
+        });
+        return;
+      }
+
+      if (match.status === 'approved') {
+        const isExpired = match.expiry > 0 && match.expiry <= now;
+        if (isExpired) {
+          sendJson(req, res, {
+            ok: true,
+            found: true,
+            status: 'expired',
+            payment: stripPublicPaymentFields(match),
+          });
+          return;
+        }
+
+        const effectiveExpiry = match.expiry > now ? match.expiry : now + Math.max(1, match.days || 1) * 86400000;
+        const effectiveEmail =
+          match.email || `${match.client_phone.replace(/[^a-zA-Z0-9]/g, '') || 'client'}@vjemma.site`;
+        const token = await issueCustomerToken({
+          id: match.id,
+          email: effectiveEmail,
+          phone: match.client_phone,
+        });
+        res.append('Set-Cookie', buildCookieString(req, 'vjemma_session', token, 7 * 86400));
+
+        sendJson(req, res, {
+          ok: true,
+          found: true,
+          status: 'approved',
+          token,
+          user: {
+            id: match.id,
+            name: match.client_name || undefined,
+            phone: match.client_phone,
+            email: effectiveEmail,
+            role: 'customer',
+            subscribed: true,
+            plan: match.plan,
+            status: 'approved',
+            expiry: effectiveExpiry,
+          },
+          payment: stripPublicPaymentFields({ ...match, expiry: effectiveExpiry }),
+        });
+        return;
+      }
+
+      sendJson(req, res, {
+        ok: true,
+        found: true,
+        status: 'pending',
+        payment: stripPublicPaymentFields(match),
+      });
+    } catch (err) {
+      sendJson(
+        req,
+        res,
+        { ok: false, error: err instanceof Error ? err.message : 'Failed to check payment status.' },
+        400
+      );
+    }
   });
 
   router.patch('/payment-requests/:id', async (req: ExpressRequest, res: ExpressResponse) => {
@@ -3576,7 +3638,7 @@ export function createApiRouter(): express.Router {
     approved: boolean;
     failed: boolean;
     statusDescription: string;
-    row?: Omit<PaymentRow, 'approveTokenHash' | 'rejectTokenHash'>;
+    row?: PaymentRow;
     message: string;
   }> {
     const trackingId = String(orderTrackingId || '').trim();

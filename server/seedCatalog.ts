@@ -114,7 +114,7 @@ export const SEED_MEDIA = {
 export const SEED_SETTINGS = {
   appName: 'VJ EMMA - TRUE LIGHT PRODUCTION',
   logoUrl: R2_SEED_LOGO_URL,
-  whatsappUrl: 'https://wa.me/256776043203',
+  whatsappUrl: '',
   youtubeUrl: 'https://youtube.com/@vjemmaofficial',
   facebookUrl: '',
   tiktokUrl: 'https://www.tiktok.com/@vjemmaoffical',

@@ -1,6 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Download, Film, Heart, Info, Lock, MessageCircle, Play, Radio, RefreshCw, Share2 } from 'lucide-react';
-import { getSocialPlatformItems, isVipLabel, normalizeSocialUrl, parseCategoryLine, parseGenreLine, parseMovieGenres, useResolvedMedia } from '../storage';
+import { CheckCircle2, ChevronLeft, ChevronRight, Download, Film, Heart, Info, Loader2, Lock, MessageCircle, Play, Radio, RefreshCw, Share2 } from 'lucide-react';
+import { checkPaymentStatusByPhoneAndRef } from '../apiClient';
+import {
+  clearPendingPaymentMemo,
+  getSocialPlatformItems,
+  isVipLabel,
+  loadPendingPaymentMemo,
+  normalizeSocialUrl,
+  parseCategoryLine,
+  parseGenreLine,
+  parseMovieGenres,
+  useResolvedMedia,
+} from '../storage';
 import { PWAInstallButton } from './PWAInstallButton';
 import type {
   AppSettings,
@@ -11,6 +22,7 @@ import type {
   LiveTvChannel,
   Movie,
   Season,
+  UserAccount,
 } from '../types';
 
 /* --------------------------------------------------------------------------
@@ -244,7 +256,7 @@ const PosterSocialBar: React.FC<{
 };
 
 /* --------------------------------------------------------------------------
-   MOVIE CARD - BOSSFLIX LOOK WITH LIKE / SHARE / COMMENT ON SAME POSTER
+   MOVIE CARD - PILES APP LOOK (2:3 POSTER, RATING BOTTOM-LEFT, 1-LINE TITLE, GREEN-CYAN DOWNLOAD)
 -------------------------------------------------------------------------- */
 interface MovieCardProps {
   movie: Movie;
@@ -267,19 +279,9 @@ interface MovieCardProps {
 const MovieCard: React.FC<MovieCardProps> = ({
   movie,
   settings,
-  likeCount,
-  isLiked,
-  commentsCount,
-  isAdmin,
-  isSubscribed,
   priority = false,
   onWatch,
   onOpenDetails,
-  onLike,
-  onShare,
-  onOpenComments,
-  onAdminEdit,
-  onAdminDelete,
 }) => {
   const posterSrc = useResolvedMedia(movie.poster);
   const [posterError, setPosterError] = useState(false);
@@ -288,27 +290,9 @@ const MovieCard: React.FC<MovieCardProps> = ({
     setPosterError(false);
   }, [posterSrc]);
 
-  const showLabel = settings.showPosterLabel !== false;
   const showRating = settings.showPosterRating !== false;
-  const showSocial = settings.showPosterSocialBar !== false;
-  const showYear = settings.showPosterYear !== false;
-  const showActors = settings.showPosterActors !== false;
-  const showDescription = settings.showPosterDescription !== false;
 
-  const tagsList = (movie.label || '')
-    .split(',')
-    .map((t) => t.trim())
-    .filter(Boolean);
-  const isVipMovie = isVipLabel(movie.label);
-  const isVipLocked = isVipMovie && !isSubscribed && !isAdmin;
-  const movieGenres = parseMovieGenres(movie.genres, movie.genre, movie.categories, movie.category);
-  const yearAndDuration = [showYear ? movie.year : '', movie.duration].filter(Boolean).join(' · ');
-
-  const handlePosterTap = () => {
-    if (isVipLocked) {
-      onWatch(movie.id);
-      return;
-    }
+  const handleOpenDetails = () => {
     if (onOpenDetails) {
       onOpenDetails(movie.id);
     } else {
@@ -317,170 +301,59 @@ const MovieCard: React.FC<MovieCardProps> = ({
   };
 
   return (
-    <article className="group flex flex-col overflow-hidden rounded-xl border border-[#6a0dad]/60 bg-[#110e1a] shadow-lg transition-colors hover:border-[#d4af37]">
-      <div className="relative aspect-[2/3] w-full overflow-hidden bg-[#181228]">
-        <button
-          type="button"
-          onClick={handlePosterTap}
-          aria-label={`Open ${movie.title}`}
-          className="block h-full w-full text-left"
-        >
-          {posterSrc && !posterError ? (
-            <div className="relative h-full w-full bg-gradient-to-br from-[#2b124d] via-[#170c2a] to-[#0a0712]">
-              <img
-                key={posterSrc}
-                src={posterSrc}
-                alt={movie.title}
-                loading={priority ? 'eager' : 'lazy'}
-                fetchPriority={priority ? 'high' : 'auto'}
-                decoding="async"
-                referrerPolicy="no-referrer"
-                onError={() => setPosterError(true)}
-                className="relative z-10 block h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
-              />
-            </div>
-          ) : (
-            <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-gradient-to-b from-[#2b0c4e] via-[#150b24] to-[#08060c] p-4 text-center">
-              <Film className="h-9 w-9 text-[#d4af37]" />
-              <span className="font-display text-xs font-bold text-white line-clamp-2">{movie.title}</span>
-            </div>
-          )}
-        </button>
-
-        {/* Top Scrim + Optional Poster Label / GOLD VIP Badge & Rating */}
-        <div className="pointer-events-none absolute inset-x-0 top-0 h-16 bg-gradient-to-b from-black/80 to-transparent" />
-        {(isVipMovie || (showLabel && tagsList.length > 0)) && (
-          <div className="pointer-events-none absolute left-2 top-2 flex max-w-[72%] flex-wrap gap-1">
-            {tagsList.slice(0, 3).map((tag) => {
-              const isVipTag = tag.toUpperCase().includes('VIP');
-              return (
-                <span
-                  key={tag}
-                  className={
-                    isVipTag
-                      ? 'inline-flex items-center gap-0.5 rounded border border-[#f0cf65] bg-gradient-to-r from-[#d4af37] to-[#f0cf65] px-1.5 py-0.5 text-[9px] font-black uppercase tracking-wider text-black shadow'
-                      : 'rounded border border-[#d4af37] bg-[#6a0dad]/95 px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wider text-[#f0cf65] shadow'
-                  }
-                >
-                  {isVipTag && isVipLocked && <Lock className="h-2.5 w-2.5" />}
-                  <span>{tag}</span>
-                </span>
-              );
-            })}
+    <article className="group flex flex-col bg-black">
+      <button
+        type="button"
+        onClick={handleOpenDetails}
+        aria-label={`Open ${movie.title}`}
+        className="relative aspect-[2/3] w-full overflow-hidden rounded-lg bg-[#0d0d12] text-left focus-visible:outline-2 focus-visible:outline-[#10b981]"
+      >
+        {posterSrc && !posterError ? (
+          <img
+            key={posterSrc}
+            src={posterSrc}
+            alt={movie.title}
+            loading={priority ? 'eager' : 'lazy'}
+            fetchPriority={priority ? 'high' : 'auto'}
+            decoding="async"
+            referrerPolicy="no-referrer"
+            onError={() => setPosterError(true)}
+            className="block h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+          />
+        ) : (
+          <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 bg-[#0f0f15] p-2 text-center">
+            <Film className="h-7 w-7 text-[#facc15]" />
+            <span className="font-display text-[11px] font-semibold text-white line-clamp-2">
+              {movie.title}
+            </span>
           </div>
         )}
-        {showRating && movie.rating && (
-          <span className="pointer-events-none absolute right-2 top-2 rounded bg-black/85 border border-[#d4af37]/50 px-1.5 py-0.5 text-[11px] font-extrabold text-[#d4af37] tabular-nums">
-            ★ {movie.rating}
+
+        {showRating && movie.rating?.trim() && (
+          <span className="pointer-events-none absolute bottom-1.5 left-1.5 z-10 inline-flex items-center rounded bg-black/80 px-1.5 py-0.5 text-[10px] font-bold leading-none text-[#facc15] tabular-nums">
+            ★ {movie.rating.trim()}
           </span>
         )}
+      </button>
 
-        {/* Bottom Scrim + Like / Share / Comment ON THE SAME POSTER */}
-        {showSocial && (
-          <PosterSocialBar
-            itemId={movie.id}
-            title={movie.title}
-            likeCount={likeCount}
-            isLiked={isLiked}
-            commentsCount={commentsCount}
-            onLike={onLike}
-            onShare={onShare}
-            onOpenComments={onOpenComments}
-          />
-        )}
-      </div>
+      <button
+        type="button"
+        onClick={handleOpenDetails}
+        title={movie.title}
+        className="mt-1.5 block w-full text-left"
+      >
+        <h3 className="truncate font-display text-[12px] sm:text-[13px] font-semibold leading-tight text-white">
+          {movie.title}
+        </h3>
+      </button>
 
-      <div className="flex flex-1 flex-col gap-1.5 p-3">
-        <button
-          type="button"
-          onClick={() => (onOpenDetails ? onOpenDetails(movie.id) : onWatch(movie.id))}
-          className="text-left"
-        >
-          <h3 className="font-display text-sm font-semibold leading-snug text-white line-clamp-2 hover:text-[#f0cf65] transition-colors">
-            {movie.title}
-          </h3>
-        </button>
-
-        {yearAndDuration && (
-          <div className="text-[11px] font-medium text-[#f0cf65] tabular-nums">
-            {yearAndDuration}
-          </div>
-        )}
-
-        {movieGenres.length > 0 && (
-          <div className="flex flex-wrap gap-1">
-            {movieGenres.map((g) => (
-              <span
-                key={g}
-                className="rounded border border-[#6a0dad]/60 bg-[#1a112a] px-1.5 py-0.5 text-[10px] font-semibold text-[#e6dcf5]"
-              >
-                {g}
-              </span>
-            ))}
-          </div>
-        )}
-
-        {showActors && movie.actors && (
-          <p className="text-[11px] font-normal text-[#e0d8ef] line-clamp-1">
-            <span className="font-semibold text-white/90">Actors:</span> {movie.actors}
-          </p>
-        )}
-
-        {showDescription && movie.description && (
-          <p className="text-[11px] leading-snug text-[#b0aab8] line-clamp-2">
-            {movie.description}
-          </p>
-        )}
-
-        <div className="mt-auto flex items-center gap-1.5 pt-1">
-          <button
-            type="button"
-            onClick={() => onWatch(movie.id)}
-            className="flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-gradient-to-r from-[#d4af37] via-[#f0cf65] to-[#d4af37] px-2.5 py-2 text-xs font-bold tracking-normal text-black shadow transition-transform active:scale-[0.98]"
-          >
-            {isVipLocked ? (
-              <>
-                <Lock className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate">VIP · Pay to Watch</span>
-              </>
-            ) : (
-              <>
-                <Play className="h-3.5 w-3.5 shrink-0 fill-current" />
-                <span>Watch</span>
-              </>
-            )}
-          </button>
-          {onOpenDetails && (
-            <button
-              type="button"
-              onClick={() => onOpenDetails(movie.id)}
-              aria-label={`Details for ${movie.title}`}
-              className="flex min-h-[42px] shrink-0 items-center justify-center rounded-lg border border-[#6a0dad] bg-[#171126] px-2.5 py-2 text-[11px] font-bold text-[#f0cf65] hover:border-[#d4af37]"
-            >
-              <Info className="h-3.5 w-3.5" />
-            </button>
-          )}
-        </div>
-
-        {isAdmin && (
-          <div className="grid grid-cols-2 gap-1.5 pt-1">
-            <button
-              type="button"
-              onClick={() => onAdminEdit?.(movie.id)}
-              className="min-h-[38px] rounded-md border border-[#d4af37] bg-[#6a0dad] px-2 py-1 text-[11px] font-bold text-[#f0cf65]"
-            >
-              Edit Poster
-            </button>
-            <button
-              type="button"
-              onClick={() => onAdminDelete?.(movie.id)}
-              className="min-h-[38px] rounded-md bg-[#b71c1c] px-2 py-1 text-[11px] font-bold text-white"
-            >
-              Delete
-            </button>
-          </div>
-        )}
-      </div>
+      <button
+        type="button"
+        onClick={handleOpenDetails}
+        className="mt-1.5 flex min-h-[34px] sm:min-h-[38px] w-full items-center justify-center rounded-md bg-gradient-to-r from-[#10b981] to-[#06b6d4] px-1.5 py-1.5 text-[10px] sm:text-xs font-extrabold tracking-wide text-[#021717] transition-transform active:scale-[0.97] hover:brightness-110 whitespace-nowrap"
+      >
+        ⬇ DOWNLOAD
+      </button>
     </article>
   );
 };
@@ -505,7 +378,7 @@ interface MoviesGridProps {
 }
 
 const MoviesSkeletonGrid: React.FC<{ count?: number; label?: string }> = ({
-  count = 8,
+  count = 9,
   label = 'Loading movies...',
 }) => (
   <div className="mb-7" role="status" aria-live="polite">
@@ -513,18 +386,15 @@ const MoviesSkeletonGrid: React.FC<{ count?: number; label?: string }> = ({
       <RefreshCw className="h-3.5 w-3.5 animate-spin" />
       <span>{label}</span>
     </div>
-    <div className="grid grid-cols-2 gap-3 md:grid-cols-4 md:gap-4">
+    <div className="grid grid-cols-3 gap-2 md:grid-cols-4 md:gap-3">
       {Array.from({ length: count }).map((_, idx) => (
         <div
           key={`skel-${idx}`}
-          className="flex flex-col overflow-hidden rounded-xl border border-[#6a0dad]/40 bg-[#110e1a] animate-pulse"
+          className="flex flex-col bg-black animate-pulse"
         >
-          <div className="aspect-[2/3] w-full bg-gradient-to-b from-[#24133d] via-[#150c24] to-[#0a0712]" />
-          <div className="space-y-2 p-3">
-            <div className="h-3.5 w-3/4 rounded bg-[#2a1746]" />
-            <div className="h-3 w-1/2 rounded bg-[#1f1234]" />
-            <div className="mt-2 h-9 w-full rounded-lg bg-[#d4af37]/25" />
-          </div>
+          <div className="aspect-[2/3] w-full rounded-lg bg-[#141418]" />
+          <div className="mt-1.5 h-3 w-4/5 rounded bg-[#1c1c22]" />
+          <div className="mt-1.5 h-8 w-full rounded-md bg-[#10b981]/25" />
         </div>
       ))}
     </div>
@@ -535,7 +405,7 @@ const MoviesGrid: React.FC<MoviesGridProps> = ({
   movies,
   emptyText,
   isLoading = false,
-  skeletonCount = 8,
+  skeletonCount = 9,
   errorText,
   retryCooldownSeconds = 0,
   onRetry,
@@ -556,7 +426,7 @@ const MoviesGrid: React.FC<MoviesGridProps> = ({
   if (movies.length === 0) {
     const retryDisabled = retryCooldownSeconds > 0;
     return (
-      <div className="mb-6 rounded-xl border border-dashed border-[#6a0dad] bg-[#110e1a] px-4 py-8 text-center text-sm font-medium text-white/80">
+      <div className="mb-6 rounded-xl border border-dashed border-white/15 bg-[#0a0a0d] px-4 py-8 text-center text-sm font-medium text-white/80">
         <p>{errorText || emptyText}</p>
         {onRetry && (
           <button
@@ -574,7 +444,7 @@ const MoviesGrid: React.FC<MoviesGridProps> = ({
   }
 
   return (
-    <div className="mb-7 grid grid-cols-2 gap-3 md:grid-cols-4 md:gap-4">
+    <div className="mb-7 grid grid-cols-3 gap-2 md:grid-cols-4 md:gap-3">
       {movies.map((m, idx) => {
         const likeInfo = state.likes[m.id] || { count: 0, liked: false };
         const commentsCount = (state.comments[m.id] || []).length;
@@ -949,13 +819,18 @@ export const HomeView: React.FC<HomeViewProps> = ({
       .slice(0, 8);
   }, [state.movies]);
 
-  const showSocial = state.settings.showPosterSocialBar !== false;
-  const showYear = state.settings.showPosterYear !== false;
-  const showActors = state.settings.showPosterActors !== false;
-  const showDescription = state.settings.showPosterDescription !== false;
+  const uniqueHomeSeries = useMemo(() => {
+    const seen = new Map<string, Season>();
+    for (const s of homeSeasons) {
+      const key = (s.seriesTitle || s.id).trim().toLowerCase();
+      if (!seen.has(key)) seen.set(key, s);
+    }
+    return Array.from(seen.values());
+  }, [homeSeasons]);
 
   return (
     <div
+      className="bg-black"
       onTouchStart={handleTouchStart}
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
@@ -985,7 +860,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
         </p>
       </div>
 
-      <div className="px-4 py-5">
+      <div className="bg-black px-2.5 py-4 sm:px-4 sm:py-5">
         {/* GENRES & CATEGORIES FILTER BAR ON HOME */}
         <div className="mb-4 flex flex-nowrap gap-2 overflow-x-auto pb-1">
           {homeFilterOptions.map((tag) => (
@@ -1107,132 +982,52 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </>
         )}
 
-        {homeSeasons.length > 0 && (
+        {uniqueHomeSeries.length > 0 && (
           <>
-            <div className="mb-3 flex items-center justify-between border-b border-[#6a0dad]/50 pb-2">
+            <div className="mb-3 flex items-center justify-between border-b border-white/15 pb-2">
               <h2 className="font-display text-lg font-semibold tracking-tight text-white">
                 Series &amp; Seasons
               </h2>
             </div>
-            <div className="mb-7 grid grid-cols-2 gap-3 md:grid-cols-4 md:gap-4">
-              {homeSeasons.map((s) => {
-                const seasonEpisodes = state.episodes.filter((ep) => ep.seasonId === s.id);
-                const likeInfo = state.likes[s.id] || { count: 0, liked: false };
-                const commentsCount = (state.comments[s.id] || []).length;
-                const isVipSeason = isVipLabel(s.label);
-                const isVipLocked = isVipSeason && !isSubscribed && !state.isAdminLoggedIn;
-                const seasonGenres = parseMovieGenres(s.genres, s.genre, s.categories, s.category);
-                const yearAndDuration = [showYear ? s.year : '', s.duration].filter(Boolean).join(' · ');
-
+            <div className="mb-7 grid grid-cols-3 gap-2 md:grid-cols-4 md:gap-3">
+              {uniqueHomeSeries.map((s) => {
                 const handleOpenSeason = () => {
-                  if (isVipLocked && onTapLockedVipSeason) {
+                  if (onOpenSeasonDetails) {
+                    onOpenSeasonDetails(s.id);
+                  } else if (onTapLockedVipSeason) {
                     onTapLockedVipSeason(s);
-                    return;
                   }
-                  onOpenSeasonDetails?.(s.id);
                 };
 
                 return (
-                  <article
-                    key={`home-sea-${s.id}`}
-                    className="group flex flex-col overflow-hidden rounded-xl border border-[#6a0dad]/60 bg-[#110e1a] shadow-lg transition-colors hover:border-[#d4af37]"
-                  >
-                    <div className="relative aspect-[2/3] w-full overflow-hidden bg-[#181228]">
-                      <button
-                        type="button"
-                        onClick={handleOpenSeason}
-                        aria-label={`Open ${s.seriesTitle}`}
-                        className="block h-full w-full text-left"
-                      >
-                        <SeasonPoster posterRef={s.poster} title={s.seriesTitle} />
-                      </button>
-                      <div className="pointer-events-none absolute inset-x-0 top-0 h-16 bg-gradient-to-b from-black/80 to-transparent" />
-                      {(s.label || '').trim() && (
-                        <div className="pointer-events-none absolute left-2 top-2 flex max-w-[72%] flex-wrap gap-1">
-                          <span
-                            className={
-                              isVipSeason
-                                ? 'inline-flex items-center gap-0.5 rounded border border-[#f0cf65] bg-gradient-to-r from-[#d4af37] to-[#f0cf65] px-1.5 py-0.5 text-[9px] font-black uppercase tracking-wider text-black shadow'
-                                : 'rounded border border-[#d4af37] bg-[#6a0dad]/95 px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wider text-[#f0cf65] shadow'
-                            }
-                          >
-                            {isVipSeason && isVipLocked && <Lock className="h-2.5 w-2.5" />}
-                            <span>{(s.label || '').trim()}</span>
-                          </span>
-                        </div>
-                      )}
-                      {showSocial && (
-                        <PosterSocialBar
-                          itemId={s.id}
-                          title={`${s.seriesTitle} - Season ${s.seasonNumber}`}
-                          likeCount={likeInfo.count}
-                          isLiked={likeInfo.liked}
-                          commentsCount={commentsCount}
-                          onLike={onLikeMovie}
-                          onShare={onShareMovie}
-                          onOpenComments={onOpenComments}
-                        />
-                      )}
-                    </div>
+                  <article key={`home-sea-${s.id}`} className="group flex flex-col bg-black">
+                    <button
+                      type="button"
+                      onClick={handleOpenSeason}
+                      aria-label={`Open ${s.seriesTitle}`}
+                      className="relative aspect-[2/3] w-full overflow-hidden rounded-lg bg-[#0d0d12] text-left focus-visible:outline-2 focus-visible:outline-[#10b981]"
+                    >
+                      <SeasonPoster posterRef={s.poster} title={s.seriesTitle} />
+                    </button>
 
-                    <div className="flex flex-1 flex-col gap-1.5 p-3">
-                      <button type="button" onClick={handleOpenSeason} className="text-left">
-                        <h3 className="font-display text-sm font-semibold leading-snug text-white line-clamp-2 hover:text-[#f0cf65] transition-colors">
-                          {s.seriesTitle}
-                        </h3>
-                      </button>
+                    <button
+                      type="button"
+                      onClick={handleOpenSeason}
+                      title={s.seriesTitle}
+                      className="mt-1.5 block w-full text-left"
+                    >
+                      <h3 className="truncate font-display text-[12px] sm:text-[13px] font-semibold leading-tight text-white">
+                        {s.seriesTitle}
+                      </h3>
+                    </button>
 
-                      <div className="text-[11px] font-medium text-[#f0cf65] tabular-nums">
-                        Season {s.seasonNumber} · {seasonEpisodes.length}{' '}
-                        {seasonEpisodes.length === 1 ? 'Ep' : 'Eps'}
-                        {yearAndDuration ? ` · ${yearAndDuration}` : ''}
-                      </div>
-
-                      {seasonGenres.length > 0 && (
-                        <div className="flex flex-wrap gap-1">
-                          {seasonGenres.map((g) => (
-                            <span
-                              key={g}
-                              className="rounded border border-[#6a0dad]/60 bg-[#1a112a] px-1.5 py-0.5 text-[10px] font-semibold text-[#e6dcf5]"
-                            >
-                              {g}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-
-                      {showActors && s.actors && (
-                        <p className="text-[11px] font-normal text-[#e0d8ef] line-clamp-1">
-                          <span className="font-semibold text-white/90">Actors:</span> {s.actors}
-                        </p>
-                      )}
-
-                      {showDescription && s.description && (
-                        <p className="text-[11px] leading-snug text-[#b0aab8] line-clamp-2">
-                          {s.description}
-                        </p>
-                      )}
-
-                      <div className="mt-auto flex items-center gap-1.5 pt-1">
-                        <button
-                          type="button"
-                          onClick={handleOpenSeason}
-                          className="flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-gradient-to-r from-[#d4af37] via-[#f0cf65] to-[#d4af37] px-2.5 py-2 text-xs font-bold tracking-normal text-black shadow transition-transform active:scale-[0.98]"
-                        >
-                          {isVipLocked ? (
-                            <>
-                              <Lock className="h-3.5 w-3.5 shrink-0" />
-                              <span className="truncate">VIP · Pay to Watch</span>
-                            </>
-                          ) : (
-                            <>
-                              <Play className="h-3.5 w-3.5 shrink-0 fill-current" />
-                              <span>Watch Series</span>
-                            </>
-                          )}
-                        </button>
-                      </div>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={handleOpenSeason}
+                      className="mt-1.5 flex min-h-[34px] sm:min-h-[38px] w-full items-center justify-center rounded-md bg-gradient-to-r from-[#10b981] to-[#06b6d4] px-1.5 py-1.5 text-[10px] sm:text-xs font-extrabold tracking-wide text-[#021717] transition-transform active:scale-[0.97] hover:brightness-110 whitespace-nowrap"
+                    >
+                      ⬇ DOWNLOAD
+                    </button>
                   </article>
                 );
               })}
@@ -1368,9 +1163,9 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
   );
 
   return (
-    <div>
-      <div className="px-4 py-5">
-        <div className="mb-3 border-b border-[#6a0dad]/50 pb-2">
+    <div className="bg-black">
+      <div className="px-2.5 py-4 sm:px-4 sm:py-5">
+        <div className="mb-3 border-b border-white/15 pb-2">
           <h2 className="font-display text-lg font-semibold text-white">All Movies</h2>
         </div>
 
@@ -1495,171 +1290,72 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
   state,
   lastUpdatedAt,
   seasons,
-  episodes,
-  socialLinksRaw: _socialLinksRaw,
-  isSubscribed = false,
-  onWatchEpisode,
-  onDownloadEpisode,
   onOpenSeasonDetails,
   onTapLockedVipSeason,
-  onLike,
-  onShare,
-  onOpenComments,
   onOpenInfo,
   onNotify,
 }) => {
-  const showSocial = state.settings.showPosterSocialBar !== false;
+  const uniqueSeries = useMemo(() => {
+    const seen = new Map<string, Season>();
+    for (const s of seasons) {
+      const key = (s.seriesTitle || s.id).trim().toLowerCase();
+      if (!seen.has(key)) seen.set(key, s);
+    }
+    return Array.from(seen.values());
+  }, [seasons]);
 
   return (
-    <div>
-      <div className="px-4 py-5">
-        <div className="mb-4 border-b border-[#6a0dad]/50 pb-2">
-          <h2 className="font-display text-lg font-semibold text-white">Series & Seasons</h2>
+    <div className="bg-black">
+      <div className="px-2.5 py-4 sm:px-4 sm:py-5">
+        <div className="mb-4 border-b border-white/15 pb-2">
+          <h2 className="font-display text-lg font-semibold text-white">Series &amp; Seasons</h2>
         </div>
 
-        {seasons.length === 0 ? (
-          <div className="mb-6 rounded-xl border border-dashed border-[#6a0dad] bg-[#110e1a] px-4 py-8 text-center text-sm font-medium text-white/80">
+        {uniqueSeries.length === 0 ? (
+          <div className="mb-6 rounded-xl border border-dashed border-white/15 bg-[#0a0a0d] px-4 py-8 text-center text-sm font-medium text-white/80">
             No series available yet. Please check back soon.
           </div>
         ) : (
-          <div className="space-y-4">
-            {seasons.map((s) => {
-              const seasonEpisodes = episodes
-                .filter((ep) => ep.seasonId === s.id)
-                .sort((a, b) => Number(a.episodeNumber) - Number(b.episodeNumber));
-              const likeInfo = state.likes[s.id] || { count: 0, liked: false };
-              const commentsCount = (state.comments[s.id] || []).length;
-              const seasonTitle = `${s.seriesTitle} - Season ${s.seasonNumber}`;
-              const isVipSeason = isVipLabel(s.label);
-              const isVipLocked = isVipSeason && !isSubscribed && !state.isAdminLoggedIn;
+          <div className="mb-7 grid grid-cols-3 gap-2 md:grid-cols-4 md:gap-3">
+            {uniqueSeries.map((s) => {
+              const handleOpenPopup = () => {
+                if (onOpenSeasonDetails) {
+                  onOpenSeasonDetails(s.id);
+                } else if (onTapLockedVipSeason) {
+                  onTapLockedVipSeason(s);
+                }
+              };
 
               return (
-                <div
-                  key={s.id}
-                  className="rounded-xl border border-[#6a0dad]/70 bg-[#110e1a] p-4"
-                >
-                  <div className="flex flex-col gap-4 sm:flex-row">
-                    <div className="relative aspect-[2/3] w-44 shrink-0 self-center overflow-hidden rounded-xl border border-[#d4af37]/60 bg-[#181228] sm:w-44 sm:self-start">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (isVipLocked && onTapLockedVipSeason) {
-                            onTapLockedVipSeason(s);
-                          } else {
-                            onOpenSeasonDetails?.(s.id);
-                          }
-                        }}
-                        aria-label={`Open ${seasonTitle}`}
-                        className="block h-full w-full"
-                      >
-                        <SeasonPoster posterRef={s.poster} title={s.seriesTitle} />
-                      </button>
-                      {(s.label || '').trim() && (
-                        <span
-                          className={
-                            isVipSeason
-                              ? 'pointer-events-none absolute left-2 top-2 inline-flex items-center gap-0.5 rounded border border-[#f0cf65] bg-gradient-to-r from-[#d4af37] to-[#f0cf65] px-1.5 py-0.5 text-[9px] font-black uppercase tracking-wider text-black shadow'
-                              : 'pointer-events-none absolute left-2 top-2 rounded border border-[#d4af37] bg-[#6a0dad]/95 px-2 py-0.5 text-[9px] font-extrabold uppercase tracking-wider text-[#f0cf65] shadow'
-                          }
-                        >
-                          {isVipSeason && isVipLocked && <Lock className="h-2.5 w-2.5" />}
-                          <span>{(s.label || '').trim()}</span>
-                        </span>
-                      )}
-                      {showSocial && (
-                        <PosterSocialBar
-                          itemId={s.id}
-                          title={seasonTitle}
-                          likeCount={likeInfo.count}
-                          isLiked={likeInfo.liked}
-                          commentsCount={commentsCount}
-                          onLike={onLike}
-                          onShare={onShare}
-                          onOpenComments={onOpenComments}
-                        />
-                      )}
-                    </div>
+                <article key={s.id} className="group flex flex-col bg-black">
+                  <button
+                    type="button"
+                    onClick={handleOpenPopup}
+                    aria-label={`Open ${s.seriesTitle}`}
+                    className="relative aspect-[2/3] w-full overflow-hidden rounded-lg bg-[#0d0d12] text-left focus-visible:outline-2 focus-visible:outline-[#10b981]"
+                  >
+                    <SeasonPoster posterRef={s.poster} title={s.seriesTitle} />
+                  </button>
 
-                    <div className="min-w-0 flex-1">
-                      <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
-                        <div>
-                          <button
-                            type="button"
-                            onClick={() => onOpenSeasonDetails?.(s.id)}
-                            className="text-left"
-                          >
-                            <h3 className="font-display text-base font-semibold text-[#d4af37] hover:underline">
-                              {s.seriesTitle}
-                            </h3>
-                          </button>
-                          <p className="text-xs font-medium text-white">
-                            Season {s.seasonNumber} · {seasonEpisodes.length} Episode(s)
-                            {s.year ? ` · ${s.year}` : ''}
-                            {s.duration ? ` · ${s.duration}` : ''}
-                          </p>
-                          {s.actors && (
-                            <p className="mt-1 text-[11px] text-[#e0d8ef]">
-                              <span className="font-semibold text-white">Actors:</span> {s.actors}
-                            </p>
-                          )}
-                          {s.description && (
-                            <p className="mt-1 text-[11px] leading-snug text-[#b0aab8] line-clamp-2">
-                              {s.description}
-                            </p>
-                          )}
-                        </div>
-                        {onOpenSeasonDetails && (
-                          <button
-                            type="button"
-                            onClick={() => onOpenSeasonDetails(s.id)}
-                            className="inline-flex min-h-[34px] items-center gap-1 rounded-md border border-[#6a0dad] bg-[#171126] px-2.5 py-1 text-[11px] font-bold text-[#f0cf65]"
-                          >
-                            <Info className="h-3.5 w-3.5" />
-                            <span>Details</span>
-                          </button>
-                        )}
-                      </div>
+                  <button
+                    type="button"
+                    onClick={handleOpenPopup}
+                    title={s.seriesTitle}
+                    className="mt-1.5 block w-full text-left"
+                  >
+                    <h3 className="truncate font-display text-[12px] sm:text-[13px] font-semibold leading-tight text-white">
+                      {s.seriesTitle}
+                    </h3>
+                  </button>
 
-                      {seasonEpisodes.length === 0 ? (
-                        <div className="text-xs text-white/75">No episodes in this season yet.</div>
-                      ) : (
-                        <div className="space-y-2">
-                          {seasonEpisodes.map((ep) => (
-                            <div
-                              key={ep.id}
-                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#6a0dad]/45 bg-[#09070f] px-3 py-2.5"
-                            >
-                              <div className="text-sm font-medium text-white">
-                                Ep {ep.episodeNumber}: {ep.title}
-                              </div>
-                              <div className="flex items-center gap-2">
-                                <button
-                                  type="button"
-                                  onClick={() => onWatchEpisode(ep.id)}
-                                  className="inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-lg bg-gradient-to-r from-[#d4af37] to-[#f0cf65] px-4 py-2 text-xs font-bold text-black"
-                                >
-                                  {isVipLocked && <Lock className="h-3.5 w-3.5" />}
-                                  <span>{isVipLocked ? 'VIP Watch' : 'Watch'}</span>
-                                </button>
-                                {onDownloadEpisode && (
-                                  <button
-                                    type="button"
-                                    onClick={() => onDownloadEpisode(ep.id)}
-                                    aria-label={`Download ${ep.title}`}
-                                    className="inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-lg border border-[#d4af37] bg-[#6a0dad] px-3 py-2 text-xs font-bold text-white"
-                                  >
-                                    {isVipLocked ? <Lock className="h-3.5 w-3.5" /> : <Download className="h-3.5 w-3.5" />}
-                                    <span>Download</span>
-                                  </button>
-                                )}
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </div>
+                  <button
+                    type="button"
+                    onClick={handleOpenPopup}
+                    className="mt-1.5 flex min-h-[34px] sm:min-h-[38px] w-full items-center justify-center rounded-md bg-gradient-to-r from-[#10b981] to-[#06b6d4] px-1.5 py-1.5 text-[10px] sm:text-xs font-extrabold tracking-wide text-[#021717] transition-transform active:scale-[0.97] hover:brightness-110 whitespace-nowrap"
+                  >
+                    ⬇ DOWNLOAD
+                  </button>
+                </article>
               );
             })}
           </div>
@@ -2002,6 +1698,9 @@ interface ProfileViewProps {
   onOpenAuth: () => void;
   onLogout: () => void;
   onOpenAdmin: () => void;
+  onPaymentApproved?: (user: UserAccount) => void;
+  onOpenFeaturedVideoPlayer?: () => void;
+  onTriggerFeaturedDownload?: () => void;
   onNotify?: (msg: string) => void;
 }
 
@@ -2011,8 +1710,20 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onOpenAuth,
   onLogout,
   onOpenAdmin,
+  onPaymentApproved,
+  onOpenFeaturedVideoPlayer,
+  onTriggerFeaturedDownload,
   onNotify,
 }) => {
+  const savedMemo = useMemo(() => loadPendingPaymentMemo(), []);
+  const [checkPhone, setCheckPhone] = useState(
+    () => state.currentUser?.phone || savedMemo?.phone || ''
+  );
+  const [checkRef, setCheckRef] = useState(() => savedMemo?.ref || '');
+  const [checkingStatus, setCheckingStatus] = useState(false);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [statusKind, setStatusKind] = useState<'info' | 'approved' | 'error'>('info');
+
   const liveAccount = state.currentUser && state.currentUser.role !== 'admin'
     ? state.users.find(
         (u) =>
@@ -2032,6 +1743,60 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       effectiveExpiry > 0 &&
       effectiveExpiry <= Date.now()
   );
+
+  const handleCheckPaymentStatus = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanPhone = checkPhone.trim();
+    const cleanRef = checkRef.trim();
+    if (!cleanPhone || !cleanRef) {
+      setStatusKind('error');
+      setStatusMessage('Enter both your Phone Number and Ref code.');
+      return;
+    }
+
+    setCheckingStatus(true);
+    setStatusMessage(null);
+    try {
+      const res = await checkPaymentStatusByPhoneAndRef(cleanPhone, cleanRef);
+      if (!res.ok) {
+        setStatusKind('error');
+        setStatusMessage(res.error || 'Could not check payment status.');
+        return;
+      }
+      if (!res.found) {
+        setStatusKind('error');
+        setStatusMessage(res.error || 'No payment found matching that Phone Number and Ref.');
+        return;
+      }
+      if (res.status === 'approved' && res.user) {
+        clearPendingPaymentMemo();
+        onPaymentApproved?.(res.user);
+        setStatusKind('approved');
+        setStatusMessage(
+          `APPROVED! ${res.user.plan || 'Subscription'} is active${
+            res.user.expiry ? ` until ${new Date(res.user.expiry).toLocaleString()}` : ''
+          }.`
+        );
+        onNotify?.('APPROVED! Full site access is now unlocked.');
+        return;
+      }
+      if (res.status === 'blocked') {
+        clearPendingPaymentMemo();
+        setStatusKind('error');
+        setStatusMessage('This payment was not approved or has been blocked by Admin.');
+        return;
+      }
+      if (res.status === 'expired') {
+        setStatusKind('error');
+        setStatusMessage('This subscription has expired. Please subscribe again.');
+        return;
+      }
+      setStatusKind('info');
+      setStatusMessage('Waiting for Approval... Still pending in Admin.');
+    } finally {
+      setCheckingStatus(false);
+    }
+  };
 
   return (
     <div className="px-4 py-5">
@@ -2073,18 +1838,26 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             <div>
               <span className="font-bold text-[#f0cf65]">Email:</span> {state.currentUser.email}
             </div>
+            {(liveAccount?.ref || state.currentUser.ref) && (
+              <div>
+                <span className="font-bold text-[#f0cf65]">Payment Ref:</span>{' '}
+                <span className="font-mono font-bold text-[#ffcc00]">
+                  {liveAccount?.ref || state.currentUser.ref}
+                </span>
+              </div>
+            )}
             <div>
               <span className="font-bold text-[#f0cf65]">Subscription:</span>{' '}
               {effectiveStatus === 'blocked' ? (
                 <span className="font-bold text-rose-400">Blocked by Admin</span>
               ) : effectiveStatus === 'pending' && !isSubscribed ? (
                 <span className="font-bold text-amber-300">
-                  Pending WhatsApp Approval
+                  Waiting for Approval
                   {liveAccount?.pendingPlan ? ` (${liveAccount.pendingPlan})` : ''}
                 </span>
               ) : isSubscribed ? (
                 <span className="font-bold text-emerald-400">
-                  Active ({liveAccount?.plan || state.currentUser.plan} until {expiryStr})
+                  APPROVED ({liveAccount?.plan || state.currentUser.plan} until {expiryStr})
                 </span>
               ) : wasSubscribedExpired ? (
                 <span className="font-bold text-amber-300">
@@ -2118,6 +1891,96 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         </div>
       )}
 
+      {/* CHECK PAYMENT STATUS BY PHONE + REF (FOR CUSTOMERS WHO CLOSED PAGE) */}
+      <div className="mb-6 rounded-xl border border-[#d4af37]/60 bg-[#110e1a] p-4">
+        <h3 className="mb-1.5 font-display text-base font-extrabold text-[#f0cf65]">
+          Check Payment Status (Phone + Ref)
+        </h3>
+        <p className="mb-3 text-xs text-white/80">
+          Already paid and closed the page? Enter your Phone Number and Ref code below to unlock the site if Admin approved your payment.
+        </p>
+
+        <form onSubmit={handleCheckPaymentStatus} className="space-y-3">
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs font-bold text-[#f0cf65]">Phone Number</label>
+              <input
+                type="tel"
+                value={checkPhone}
+                onChange={(e) => setCheckPhone(e.target.value)}
+                placeholder="0776XXXXXX"
+                required
+                className="w-full min-h-[44px] rounded-lg border border-[#6a0dad]/60 bg-[#08070c] px-3 py-2 text-sm font-semibold text-white placeholder-white/40 focus:border-[#d4af37] focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-bold text-[#f0cf65]">Payment Ref</label>
+              <input
+                type="text"
+                value={checkRef}
+                onChange={(e) => setCheckRef(e.target.value)}
+                placeholder="e.g. 482910"
+                required
+                className="w-full min-h-[44px] rounded-lg border border-[#6a0dad]/60 bg-[#08070c] px-3 py-2 font-mono text-sm font-bold uppercase text-white placeholder-white/40 focus:border-[#d4af37] focus:outline-none"
+              />
+            </div>
+          </div>
+
+          {statusMessage && (
+            <div
+              className={`rounded-lg border px-3 py-2.5 text-xs font-bold ${
+                statusKind === 'approved'
+                  ? 'border-emerald-400/70 bg-emerald-950/60 text-emerald-200'
+                  : statusKind === 'error'
+                  ? 'border-rose-500/70 bg-rose-950/60 text-rose-200'
+                  : 'border-amber-400/70 bg-amber-950/50 text-amber-200'
+              }`}
+            >
+              {statusMessage}
+            </div>
+          )}
+
+          <button
+            type="submit"
+            disabled={checkingStatus}
+            className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-[#d4af37] to-[#f0cf65] px-4 py-2 text-xs font-black uppercase tracking-wide text-black disabled:opacity-65"
+          >
+            {checkingStatus ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <CheckCircle2 className="h-4 w-4" />
+            )}
+            <span>{checkingStatus ? 'Checking...' : 'Check Status & Open Site'}</span>
+          </button>
+        </form>
+
+        {(isSubscribed || statusKind === 'approved') &&
+          (onOpenFeaturedVideoPlayer || onTriggerFeaturedDownload) && (
+            <div className="mt-3 grid grid-cols-1 gap-2 border-t border-white/10 pt-3 sm:grid-cols-2">
+              {onOpenFeaturedVideoPlayer && (
+                <button
+                  type="button"
+                  onClick={onOpenFeaturedVideoPlayer}
+                  className="flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-[#d4af37] to-[#f0cf65] px-4 py-2 text-xs font-black uppercase text-black"
+                >
+                  <Play className="h-4 w-4 fill-current" />
+                  <span>Video Player</span>
+                </button>
+              )}
+              {onTriggerFeaturedDownload && (
+                <button
+                  type="button"
+                  onClick={onTriggerFeaturedDownload}
+                  className="flex min-h-[44px] items-center justify-center gap-2 rounded-lg border border-emerald-400 bg-emerald-600 px-4 py-2 text-xs font-black uppercase text-white"
+                >
+                  <Download className="h-4 w-4" />
+                  <span>Download Movie</span>
+                </button>
+              )}
+            </div>
+          )}
+      </div>
+
       {/* INSTALL APP CARD FOR SMARTPHONES, COMPUTERS & IPHONES */}
       <div className="mb-6 rounded-xl border border-[#d4af37]/50 bg-gradient-to-br from-[#191129] to-[#0f0b17] p-4">
         <h3 className="mb-1.5 font-display text-base font-extrabold text-[#f0cf65]">
@@ -2135,7 +1998,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           Follow &amp; Contact Us
         </h3>
         <p className="mb-3 text-xs text-white/80">
-          Connect with VJ EMMA - TRUE LIGHT PRODUCTION on WhatsApp, YouTube, Facebook, and TikTok.
+          Connect with VJ EMMA - TRUE LIGHT PRODUCTION on YouTube, Facebook, and TikTok.
         </p>
         <SocialPlatformsRow settings={state.settings} onNotify={onNotify} />
       </div>

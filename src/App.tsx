@@ -8,10 +8,10 @@ import {
   CommentsModal,
   InfoModal,
   MovieDetailsModal,
+  PaymentCheckoutModal,
   PlansModal,
   PlayerModal,
   VipPaymentPopupModal,
-  WhatsappCheckoutModal,
 } from './components/Modals';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import {
@@ -46,7 +46,16 @@ import {
   updatePaymentRequest,
   verifyPesapalPayment,
 } from './apiClient';
-import type { AppState, AppView, InfoModalType, LiveTvChannel, PendingPlan, PlayerMedia, Season } from './types';
+import type {
+  AppState,
+  AppView,
+  InfoModalType,
+  LiveTvChannel,
+  PendingPlan,
+  PlayerMedia,
+  Season,
+  UserAccount,
+} from './types';
 
 function normalizePhoneMatchKey(phone?: string): string {
   const digits = (phone || '').replace(/\D+/g, '');
@@ -69,7 +78,12 @@ export default function App() {
   const [vipPopupOpen, setVipPopupOpen] = useState(false);
   const [vipPopupTitle, setVipPopupTitle] = useState<string | undefined>(undefined);
   const [pendingPlan, setPendingPlan] = useState<PendingPlan | null>(null);
-  const [pendingCheckoutMode, setPendingCheckoutMode] = useState<'momo' | 'pesapal'>('momo');
+  const [pendingCheckoutMode, setPendingCheckoutMode] = useState<'momo' | 'pesapal' | 'lookup'>('momo');
+  const [pendingTargetMedia, setPendingTargetMedia] = useState<{
+    kind: 'movie' | 'episode' | 'livetv';
+    id: string;
+    title: string;
+  } | null>(null);
   const [detailsMovieId, setDetailsMovieId] = useState<string | null>(null);
   const [detailsSeasonId, setDetailsSeasonId] = useState<string | null>(null);
   const [activePlayerMedia, setActivePlayerMedia] = useState<PlayerMedia | null>(null);
@@ -451,6 +465,9 @@ export default function App() {
           version: incomingVersion,
           limit: Math.max(20, latestStateRef.current.movies.length || 20),
         });
+        if (latestStateRef.current.isAdminLoggedIn) {
+          refreshPaymentRequests({ forceAdmin: true });
+        }
       }
     };
 
@@ -977,13 +994,13 @@ export default function App() {
     setCurrentView('home');
   };
 
-  const recordWhatsappOrder = async (
+  const recordMomoOrder = async (
     planObj: PendingPlan,
     phone: string,
     email = '',
     method = 'momo_pay',
     name?: string
-  ): Promise<{ ok: boolean; paymentId?: string; error?: string }> => {
+  ): Promise<{ ok: boolean; paymentId?: string; ref?: string; error?: string }> => {
     const cleanPhone = phone.trim();
     const cleanEmail = email.trim();
     const cleanPhoneKey = normalizePhoneMatchKey(cleanPhone);
@@ -1079,24 +1096,62 @@ export default function App() {
     });
 
     refreshPaymentRequests({ phone: cleanPhone, email: cleanEmail });
-    showToast('Opening WhatsApp for Admin approval...');
+    showToast('Payment saved! Waiting for Admin approval...');
     return {
       ok: true,
       paymentId: savedRow.id,
+      ref: savedRow.ref,
     };
   };
 
-  const handleManualWhatsappPayment = async (
+  const handleSubmitMomoPayment = async (
     phone: string,
     email = '',
     method = 'momo_pay',
     name?: string
-  ): Promise<{ ok: boolean; paymentId?: string; error?: string }> => {
+  ): Promise<{ ok: boolean; paymentId?: string; ref?: string; error?: string }> => {
     if (!pendingPlan) {
       return { ok: false, error: 'No subscription plan selected.' };
     }
-    return recordWhatsappOrder(pendingPlan, phone, email, method, name);
+    return recordMomoOrder(pendingPlan, phone, email, method, name);
   };
+
+  const handlePaymentApproved = useCallback(
+    (approvedUser: UserAccount) => {
+      const effectiveExpiry =
+        approvedUser.expiry > Date.now()
+          ? approvedUser.expiry
+          : Date.now() + Math.max(1, Number(approvedUser.pendingDays || 30)) * 86400000;
+      setState((prev) => {
+        const nextCurrentUser = {
+          id: approvedUser.id,
+          ref: approvedUser.ref,
+          name: approvedUser.name || prev.currentUser?.name,
+          phone: approvedUser.phone || prev.currentUser?.phone || '',
+          email: approvedUser.email || prev.currentUser?.email || '',
+          role: 'customer' as const,
+          subscribed: true,
+          plan: approvedUser.plan || 'VIP',
+          status: 'approved' as const,
+          expiry: effectiveExpiry,
+        };
+        const existingIdx = prev.users.findIndex((u) => u.id === approvedUser.id);
+        const nextUsers =
+          existingIdx >= 0
+            ? prev.users.map((u, idx) => (idx === existingIdx ? approvedUser : u))
+            : [approvedUser, ...prev.users];
+        const next: AppState = {
+          ...prev,
+          users: nextUsers,
+          currentUser: nextCurrentUser,
+        };
+        latestStateRef.current = next;
+        saveState(next);
+        return next;
+      });
+    },
+    []
+  );
 
   const handlePesapalPayment = async (
     phone: string,
@@ -1304,19 +1359,33 @@ export default function App() {
   const guardPlaybackAccess = (
     label: string,
     isVipPoster = false,
-    itemTitle?: string
+    itemTitle?: string,
+    targetMedia?: { kind: 'movie' | 'episode' | 'livetv'; id: string; title: string }
   ): boolean => {
     if (isBlocked) {
       showToast('Your account is blocked by Admin.');
       switchView('profile');
       return false;
     }
-    if (isPendingApproval) {
-      showToast('Your MTN MoMo payment is pending Admin approval.');
-      switchView('profile');
-      return false;
-    }
     if (!isSubscribed) {
+      if (targetMedia) {
+        setPendingTargetMedia(targetMedia);
+      }
+      if (isPendingApproval) {
+        setPendingVipTitle(itemTitle);
+        setPendingCheckoutMode('lookup');
+        setPendingPlan(
+          paymentPlans[0]
+            ? {
+                planName: paymentPlans[0].name,
+                amount: Number(paymentPlans[0].price),
+                days: Number(paymentPlans[0].days || 1),
+              }
+            : null
+        );
+        showToast('Waiting for Admin approval — enter or check your Phone + Ref.');
+        return false;
+      }
       if (isVipPoster) {
         setVipPopupTitle(itemTitle);
         setVipPopupOpen(true);
@@ -1329,11 +1398,88 @@ export default function App() {
     return true;
   };
 
+  const openUnlockedTargetVideoPlayer = async () => {
+    const target = pendingTargetMedia;
+    if (target?.kind === 'episode') {
+      const ep = state.episodes.find((x) => x.id === target.id);
+      if (ep) {
+        const url = await resolveMediaUrl(ep.video);
+        if (url) {
+          setDetailsSeasonId(null);
+          setActivePlayerMedia({
+            title: `Ep ${ep.episodeNumber}: ${ep.title}`,
+            videoUrl: url,
+            description: '',
+            fileName: buildDownloadFileName(ep.title, url),
+          });
+          return;
+        }
+      }
+    }
+    if (target?.kind === 'livetv') {
+      const ch = (state.liveTvChannels || []).find((x) => x.id === target.id);
+      if (ch && ch.streamUrl) {
+        setActivePlayerMedia({
+          title: `${ch.name} (LIVE TV)`,
+          videoUrl: ch.streamUrl,
+          description: ch.category ? `Live Broadcast · ${ch.category}` : 'Live Broadcast',
+          fileName: buildDownloadFileName(ch.name, ch.streamUrl),
+          isLive: true,
+        });
+        return;
+      }
+    }
+    const chosenMovie =
+      (target?.kind === 'movie'
+        ? state.movies.find((x) => x.id === target.id)
+        : undefined) || state.movies.find((m) => Boolean((m.video || '').trim()));
+    if (!chosenMovie) {
+      showToast('Full site unlocked! Pick any movie to watch.');
+      return;
+    }
+    const url = await resolveMediaUrl(chosenMovie.video);
+    if (!url) {
+      showToast('No video source attached to this title.');
+      return;
+    }
+    setDetailsMovieId(null);
+    setActivePlayerMedia({
+      title: chosenMovie.title,
+      videoUrl: url,
+      description: chosenMovie.description || '',
+      fileName: buildDownloadFileName(chosenMovie.title, url),
+    });
+  };
+
+  const triggerUnlockedTargetDownload = async () => {
+    const target = pendingTargetMedia;
+    if (target?.kind === 'episode') {
+      const ep = state.episodes.find((x) => x.id === target.id);
+      const rawEpUrl = (ep?.video || '').trim();
+      if (ep && rawEpUrl) {
+        await triggerDirectDownload(rawEpUrl, buildDownloadFileName(ep.title, rawEpUrl), ep.title);
+        return;
+      }
+    }
+    const chosenMovie =
+      (target?.kind === 'movie'
+        ? state.movies.find((x) => x.id === target.id)
+        : undefined) || state.movies.find((m) => Boolean((m.video || '').trim()));
+    const rawUrl = (chosenMovie?.video || '').trim();
+    if (!chosenMovie || !rawUrl) {
+      showToast('Open any movie to start downloading.');
+      return;
+    }
+    await triggerDirectDownload(rawUrl, buildDownloadFileName(chosenMovie.title, rawUrl), chosenMovie.title);
+  };
+
   const handleRequestWatchMovie = async (movieId: string) => {
     const m = state.movies.find((x) => x.id === movieId);
     if (!m) return;
     const isVipPoster = isVipLabel(m.label);
-    if (!guardPlaybackAccess('movies', isVipPoster, m.title)) return;
+    if (!guardPlaybackAccess('movies', isVipPoster, m.title, { kind: 'movie', id: m.id, title: m.title })) {
+      return;
+    }
     const url = await resolveMediaUrl(m.video);
     if (!url) {
       showToast('No video source attached to this title.');
@@ -1348,17 +1494,20 @@ export default function App() {
     });
   };
 
-  const handleRequestDownloadMovie = async (movieId: string) => {
+  const handleRequestDownloadMovie = async (movieId: string, quality?: string) => {
     const m = state.movies.find((x) => x.id === movieId);
     if (!m) return;
     const isVipPoster = isVipLabel(m.label);
-    if (!guardPlaybackAccess('downloads', isVipPoster, m.title)) return;
+    if (!guardPlaybackAccess('downloads', isVipPoster, m.title, { kind: 'movie', id: m.id, title: m.title })) {
+      return;
+    }
     const rawUrl = (m.video || '').trim();
     if (!rawUrl) {
       showToast('No downloadable video source attached to this title.');
       return;
     }
-    await triggerDirectDownload(rawUrl, buildDownloadFileName(m.title, rawUrl), m.title);
+    const labelSuffix = quality ? `_${quality.replace(/\s+/g, '')}` : '';
+    await triggerDirectDownload(rawUrl, buildDownloadFileName(`${m.title}${labelSuffix}`, rawUrl), m.title);
   };
 
   const handleRequestWatchEpisode = async (episodeId: string) => {
@@ -1367,7 +1516,9 @@ export default function App() {
     const season = state.seasons.find((s) => s.id === ep.seasonId);
     const isVipSeason = isVipLabel(season?.label);
     const titleLabel = season ? `${season.seriesTitle} · Ep ${ep.episodeNumber}` : ep.title;
-    if (!guardPlaybackAccess('episodes', isVipSeason, titleLabel)) return;
+    if (!guardPlaybackAccess('episodes', isVipSeason, titleLabel, { kind: 'episode', id: ep.id, title: titleLabel })) {
+      return;
+    }
     const url = await resolveMediaUrl(ep.video);
     if (!url) {
       showToast('No video source attached to this episode.');
@@ -1382,31 +1533,86 @@ export default function App() {
     });
   };
 
-  const handleRequestDownloadEpisode = async (episodeId: string) => {
+  const handleRequestDownloadEpisode = async (episodeId: string, quality?: string) => {
     const ep = state.episodes.find((x) => x.id === episodeId);
     if (!ep) return;
     const season = state.seasons.find((s) => s.id === ep.seasonId);
     const isVipSeason = isVipLabel(season?.label);
     const titleLabel = season ? `${season.seriesTitle} · Ep ${ep.episodeNumber}` : ep.title;
-    if (!guardPlaybackAccess('downloads', isVipSeason, titleLabel)) return;
+    if (!guardPlaybackAccess('downloads', isVipSeason, titleLabel, { kind: 'episode', id: ep.id, title: titleLabel })) {
+      return;
+    }
     const rawUrl = (ep.video || '').trim();
     if (!rawUrl) {
       showToast('No downloadable video source attached to this episode.');
       return;
     }
-    await triggerDirectDownload(rawUrl, buildDownloadFileName(ep.title, rawUrl), titleLabel);
+    const labelSuffix = quality ? `_${quality.replace(/\s+/g, '')}` : '';
+    await triggerDirectDownload(rawUrl, buildDownloadFileName(`${ep.title}${labelSuffix}`, rawUrl), titleLabel);
+  };
+
+  const handleRequestDownloadSelectedEpisodes = async (episodeIds: string[], quality: string) => {
+    const targets = episodeIds
+      .map((id) => state.episodes.find((ep) => ep.id === id))
+      .filter((ep): ep is NonNullable<typeof ep> => Boolean(ep));
+    if (targets.length === 0) {
+      showToast('No episodes selected.');
+      return;
+    }
+    const firstEp = targets[0];
+    const season = state.seasons.find((s) => s.id === firstEp.seasonId);
+    const isVipSeason = isVipLabel(season?.label);
+    const titleLabel = season
+      ? `${season.seriesTitle} · Season ${season.seasonNumber}`
+      : firstEp.title;
+
+    if (
+      !guardPlaybackAccess('downloads', isVipSeason, titleLabel, {
+        kind: 'episode',
+        id: firstEp.id,
+        title: titleLabel,
+      })
+    ) {
+      return;
+    }
+
+    const downloadable = targets.filter((ep) => Boolean((ep.video || '').trim()));
+    if (downloadable.length === 0) {
+      showToast('No downloadable video sources attached to the selected episodes.');
+      return;
+    }
+
+    showToast(`Downloading ${downloadable.length} episode(s) in ${quality}...`);
+    const labelSuffix = quality ? `_${quality.replace(/\s+/g, '')}` : '';
+    for (let i = 0; i < downloadable.length; i++) {
+      const ep = downloadable[i];
+      const rawUrl = (ep.video || '').trim();
+      await triggerDirectDownload(
+        rawUrl,
+        buildDownloadFileName(`${ep.title}_Ep${ep.episodeNumber}${labelSuffix}`, rawUrl),
+        `${titleLabel} · Ep ${ep.episodeNumber}`
+      );
+      if (i < downloadable.length - 1) {
+        await new Promise((r) => window.setTimeout(r, 450));
+      }
+    }
   };
 
   const handleTapLockedVipSeason = (season: Season) => {
+    const firstEp = state.episodes.find((ep) => ep.seasonId === season.id);
+    const title = `${season.seriesTitle} · Season ${season.seasonNumber}`;
     guardPlaybackAccess(
       'episodes',
       isVipLabel(season.label),
-      `${season.seriesTitle} · Season ${season.seasonNumber}`
+      title,
+      firstEp ? { kind: 'episode', id: firstEp.id, title } : undefined
     );
   };
 
   const handleRequestWatchLiveTv = (channel: LiveTvChannel) => {
-    if (!guardPlaybackAccess('Live TV', false, channel.name)) return;
+    if (!guardPlaybackAccess('Live TV', false, channel.name, { kind: 'livetv', id: channel.id, title: channel.name })) {
+      return;
+    }
     if (!channel.streamUrl) {
       showToast('No Live TV stream link attached to this channel.');
       return;
@@ -1550,7 +1756,7 @@ export default function App() {
     : '';
 
   return (
-    <div className="min-h-screen bg-[#050507] text-white">
+    <div className="min-h-screen bg-black text-white">
       {/* TOP HEADER: LOGO + VJ EMMA LEFT, SEARCH + SIGN IN RIGHT */}
       <header className="fixed inset-x-0 top-0 z-[900] flex h-16 items-center justify-between gap-2 border-b-2 border-[#6a0dad]/80 bg-gradient-to-r from-[#050507] via-[#130820] to-[#050507] px-2.5 sm:px-3.5 backdrop-blur-md">
         <button
@@ -1771,6 +1977,9 @@ export default function App() {
                 }}
                 onLogout={handleLogout}
                 onOpenAdmin={() => switchView('admin')}
+                onPaymentApproved={handlePaymentApproved}
+                onOpenFeaturedVideoPlayer={openUnlockedTargetVideoPlayer}
+                onTriggerFeaturedDownload={triggerUnlockedTargetDownload}
                 onNotify={showToast}
               />
             )}
@@ -1831,6 +2040,18 @@ export default function App() {
           setPendingCheckoutMode('momo');
           setPendingPlan(plan);
         }}
+        onOpenCheckStatus={() => {
+          setPendingCheckoutMode('lookup');
+          setPendingPlan(
+            paymentPlans[0]
+              ? {
+                  planName: paymentPlans[0].name,
+                  amount: Number(paymentPlans[0].price),
+                  days: Number(paymentPlans[0].days || 1),
+                }
+              : null
+          );
+        }}
       />
 
       <VipPaymentPopupModal
@@ -1848,11 +2069,24 @@ export default function App() {
           setPendingCheckoutMode('pesapal');
           setPendingPlan(plan);
         }}
+        onOpenCheckStatus={() => {
+          setPendingCheckoutMode('lookup');
+          setPendingPlan(
+            paymentPlans[0]
+              ? {
+                  planName: paymentPlans[0].name,
+                  amount: Number(paymentPlans[0].price),
+                  days: Number(paymentPlans[0].days || 1),
+                }
+              : null
+          );
+        }}
       />
 
       <MovieDetailsModal
         movie={detailsMovieId ? state.movies.find((m) => m.id === detailsMovieId) || null : null}
         season={detailsSeasonId ? state.seasons.find((s) => s.id === detailsSeasonId) || null : null}
+        allSeasons={state.seasons}
         episodes={state.episodes}
         isSubscribed={isSubscribed}
         isAdmin={state.isAdminLoggedIn}
@@ -1878,19 +2112,25 @@ export default function App() {
         onDownloadMovie={handleRequestDownloadMovie}
         onWatchEpisode={handleRequestWatchEpisode}
         onDownloadEpisode={handleRequestDownloadEpisode}
+        onDownloadEpisodes={handleRequestDownloadSelectedEpisodes}
         onLike={handleToggleLike}
         onShare={handleShareMovie}
         onOpenComments={(id) => setCommentsMovieId(id)}
+        onNotify={showToast}
       />
 
-      <WhatsappCheckoutModal
+      <PaymentCheckoutModal
         open={Boolean(pendingPlan)}
         onClose={() => setPendingPlan(null)}
         plan={pendingPlan}
         currentUser={state.currentUser}
         initialMethod={pendingCheckoutMode}
-        onManualWhatsappPayment={handleManualWhatsappPayment}
+        targetMediaTitle={pendingTargetMedia?.title || state.movies[0]?.title}
+        onSubmitMomoPayment={handleSubmitMomoPayment}
         onPesapalPayment={handlePesapalPayment}
+        onPaymentApproved={handlePaymentApproved}
+        onOpenVideoPlayer={openUnlockedTargetVideoPlayer}
+        onTriggerDownload={triggerUnlockedTargetDownload}
         onNotify={showToast}
       />
 

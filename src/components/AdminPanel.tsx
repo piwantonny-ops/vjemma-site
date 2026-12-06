@@ -254,9 +254,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [ppStatusMsg, setPpStatusMsg] = useState('');
   const [ppStatusOk, setPpStatusOk] = useState<boolean | null>(null);
   const [copiedKeyId, setCopiedKeyId] = useState('');
-  const [setWhatsappKey, setSetWhatsappKey] = useState(state.settings.whatsappKey);
   const [setSocialLinks, setSetSocialLinks] = useState(state.settings.socialLinks);
-  const [setWhatsappUrl, setSetWhatsappUrl] = useState(state.settings.whatsappUrl || '');
   const [setYoutubeUrl, setSetYoutubeUrl] = useState(state.settings.youtubeUrl || '');
   const [setFacebookUrl, setSetFacebookUrl] = useState(state.settings.facebookUrl || '');
   const [setTiktokUrl, setSetTiktokUrl] = useState(state.settings.tiktokUrl || '');
@@ -286,9 +284,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setSetCategoryLine(
       state.settings.categoryLine !== undefined ? state.settings.categoryLine : DEFAULT_CATEGORY_LINE
     );
-    setSetWhatsappKey(state.settings.whatsappKey);
     setSetSocialLinks(state.settings.socialLinks);
-    setSetWhatsappUrl(state.settings.whatsappUrl || '');
     setSetYoutubeUrl(state.settings.youtubeUrl || '');
     setSetFacebookUrl(state.settings.facebookUrl || '');
     setSetTiktokUrl(state.settings.tiktokUrl || '');
@@ -1865,18 +1861,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       ...prev,
       settings: {
         ...prev.settings,
-        whatsappUrl: setWhatsappUrl.trim(),
+        whatsappUrl: '',
         youtubeUrl: setYoutubeUrl.trim(),
         facebookUrl: setFacebookUrl.trim(),
         tiktokUrl: setTiktokUrl.trim(),
         socialLinks: setSocialLinks.trim(),
       },
     }));
-    onNotify('WhatsApp, YouTube, Facebook & TikTok links saved!');
+    onNotify('YouTube, Facebook & TikTok links saved!');
   };
 
   const saveSingleSocialPlatform = (
-    field: 'whatsappUrl' | 'youtubeUrl' | 'facebookUrl' | 'tiktokUrl',
+    field: 'youtubeUrl' | 'facebookUrl' | 'tiktokUrl',
     label: string,
     value: string
   ) => {
@@ -1928,9 +1924,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         genreLine: cleanGenreLine,
         categoryLine: cleanCategoryLine,
         r2Endpoint: r2PublicUrl.trim() || prev.settings.r2Endpoint,
-        whatsappKey: setWhatsappKey.trim(),
+        whatsappKey: '',
         socialLinks: setSocialLinks.trim(),
-        whatsappUrl: setWhatsappUrl.trim(),
+        whatsappUrl: '',
         youtubeUrl: setYoutubeUrl.trim(),
         facebookUrl: setFacebookUrl.trim(),
         tiktokUrl: setTiktokUrl.trim(),
@@ -2155,9 +2151,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setSetCategoryLine(
         state.settings.categoryLine !== undefined ? state.settings.categoryLine : DEFAULT_CATEGORY_LINE
       );
-      setSetWhatsappKey(state.settings.whatsappKey);
       setSetSocialLinks(state.settings.socialLinks);
-      setSetWhatsappUrl(state.settings.whatsappUrl || '');
       setSetYoutubeUrl(state.settings.youtubeUrl || '');
       setSetFacebookUrl(state.settings.facebookUrl || '');
       setSetTiktokUrl(state.settings.tiktokUrl || '');
@@ -2326,7 +2320,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </div>
               </div>
               <div className="rounded-lg border border-[#6a0dad]/40 bg-[#09080f] p-3">
-                <div className="text-[11px] font-bold uppercase text-[#b0aab8]">Pending WhatsApp</div>
+                <div className="text-[11px] font-bold uppercase text-[#b0aab8]">Pending Approvals</div>
                 <div className="mt-1 text-lg font-black text-amber-300 tabular-nums">
                   {pendingClientsCount}
                 </div>
@@ -2568,7 +2562,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   type="text"
                   value={clientSearch}
                   onChange={(e) => setClientSearch(e.target.value)}
-                  placeholder="Search name, phone or email..."
+                  placeholder="Search name, phone, ref or email..."
                   className="min-h-[38px] w-full rounded-lg border border-[#6a0dad]/60 bg-[#08070c] px-3 py-1.5 text-xs text-white placeholder-white/40 sm:w-56"
                 />
               </div>
@@ -2620,7 +2614,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
             {state.users.length === 0 ? (
               <p className="text-xs text-[#b0aab8]">
-                No payment requests yet. Submissions from Manual WhatsApp appear here newest-first.
+                No payment requests yet. Customer MTN MoMo and Pesapal submissions appear here newest-first.
               </p>
             ) : (
               <div className="space-y-2.5">
@@ -2632,6 +2626,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     const matchesQuery =
                       !q ||
                       (u.name || '').toLowerCase().includes(q) ||
+                      (u.ref || '').toLowerCase().includes(q) ||
                       u.phone.toLowerCase().includes(q) ||
                       u.email.toLowerCase().includes(q);
                     return matchesFilter && matchesQuery;
@@ -2655,6 +2650,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             <span className="text-sm font-bold text-white">
                               {u.name ? `${u.name} · ${u.phone}` : u.phone}
                             </span>
+                            {u.ref && (
+                              <span className="rounded border border-[#d4af37]/40 bg-[#1a1326] px-2 py-0.5 font-mono text-[10px] font-black text-[#ffcc00]">
+                                Ref: {u.ref}
+                              </span>
+                            )}
                             <span
                               className={`rounded px-2 py-0.5 text-[10px] font-extrabold uppercase ${
                                 userStatus === 'blocked'
@@ -4367,30 +4367,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       {/* TAB 5: SETTINGS (SOCIAL LINKS, ADMIN CREDENTIALS, 5 R2 LINKS, POSTER SETTINGS, MOVIES, LIVE TV) */}
       {activeTab === 'settings' && (
         <div className="space-y-4">
-          {/* 0. SOCIAL PLATFORM LINKS (WHATSAPP, YOUTUBE, FACEBOOK, TIKTOK — IMMEDIATELY VISIBLE AT TOP OF SETTINGS) */}
+          {/* 0. SOCIAL PLATFORM LINKS (YOUTUBE, FACEBOOK, TIKTOK — IMMEDIATELY VISIBLE AT TOP OF SETTINGS) */}
           <div className="rounded-xl border-2 border-[#d4af37]/60 bg-gradient-to-br from-[#170f26] to-[#111018] p-4">
             <h3 className="mb-1 font-display text-base font-bold text-[#f0cf65]">
-              Social Platform Links (WhatsApp, YouTube, Facebook &amp; TikTok)
+              Social Platform Links (YouTube, Facebook &amp; TikTok)
             </h3>
             <p className="mb-3 text-xs text-[#d3cce0]">
-              Paste your own channel/profile link (or @handle / WhatsApp number) and click{' '}
-              <span className="font-bold text-white">Save</span>. When customers tap WhatsApp,
+              Paste your own channel/profile link (or @handle) and click{' '}
+              <span className="font-bold text-white">Save</span>. When customers tap
               YouTube, Facebook, or TikTok on the site, it takes them directly to your saved
               channel or platform.
             </p>
             <div className="space-y-3">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 {(
                   [
-                    {
-                      key: 'whatsapp',
-                      field: 'whatsappUrl',
-                      label: 'WhatsApp Link or Number',
-                      val: setWhatsappUrl,
-                      setter: setSetWhatsappUrl,
-                      savedVal: state.settings.whatsappUrl,
-                      placeholder: 'https://wa.me/256776043203 or 0776043203',
-                    },
                     {
                       key: 'youtube',
                       field: 'youtubeUrl',
@@ -5515,10 +5506,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </button>
           </div>
 
-          {/* 5C. GENERAL APP & WHATSAPP API SETTINGS */}
+          {/* 5C. GENERAL APP SETTINGS */}
           <div className="rounded-xl border border-[#d4af37]/30 bg-[#111018] p-4">
             <h3 className="mb-3 font-display text-base font-extrabold text-[#d4af37]">
-              App &amp; WhatsApp API Settings
+              General App Settings
             </h3>
             <div className="space-y-3">
               <div>
@@ -5527,16 +5518,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   type="text"
                   value={setAppName}
                   onChange={(e) => setSetAppName(e.target.value)}
-                  className={inputCls}
-                />
-              </div>
-              <div>
-                <label className={labelCls}>WhatsApp API Key</label>
-                <input
-                  type="text"
-                  value={setWhatsappKey}
-                  onChange={(e) => setSetWhatsappKey(e.target.value)}
-                  placeholder="WhatsApp Cloud API Key / Phone ID"
                   className={inputCls}
                 />
               </div>
