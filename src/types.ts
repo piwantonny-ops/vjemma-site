@@ -1,4 +1,13 @@
-export type AppView = 'home' | 'movies' | 'series' | 'livetv' | 'search' | 'profile' | 'admin';
+export type AppView =
+  | 'home'
+  | 'movies'
+  | 'series'
+  | 'livetv'
+  | 'search'
+  | 'requests'
+  | 'mylist'
+  | 'profile'
+  | 'admin';
 
 export type AdminTab =
   | 'overview'
@@ -10,9 +19,13 @@ export type AdminTab =
   | 'series'
   | 'livetv'
   | 'categories'
+  | 'requests'
+  | 'comments'
   | 'settings';
 
 export type AccountStatus = 'pending' | 'approved' | 'blocked';
+
+export type MovieRequestStatus = 'pending' | 'working' | 'added';
 
 export type MovieLabel = string;
 
@@ -99,9 +112,59 @@ export interface LikeRecord {
 }
 
 export interface CommentItem {
+  id?: string;
   author: string;
   text: string;
   time: number;
+  likesCount?: number;
+  likedBy?: string[];
+  userKey?: string;
+}
+
+export interface MovieRequestItem {
+  id: string;
+  title: string;
+  message: string;
+  requesterName: string;
+  userKey?: string;
+  status: MovieRequestStatus;
+  likesCount: number;
+  likedBy?: string[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AppNotification {
+  id: string;
+  type: 'new_release' | 'request_added' | 'coming_soon' | 'system';
+  title: string;
+  message: string;
+  movieId?: string;
+  requestId?: string;
+  targetUserKey?: string;
+  createdAt: number;
+}
+
+export interface TopFanEntry {
+  userKey: string;
+  name: string;
+  score: number;
+  commentsCount: number;
+  downloadsCount: number;
+}
+
+export interface WatchProgressEntry {
+  mediaKey: string;
+  itemId: string;
+  kind: 'movie' | 'episode';
+  seasonId?: string;
+  episodeId?: string;
+  episodeNumber?: number;
+  title: string;
+  poster?: string;
+  timeSec: number;
+  durationSec: number;
+  updatedAt: number;
 }
 
 export interface WalletTransaction {
@@ -166,6 +229,7 @@ export interface AppSettings {
   priceWeekly: number;
   priceMonthly: number;
   priceVip: number;
+  priceVvip?: number;
   showPosterLabel: boolean;
   showPosterRating: boolean;
   showPosterSocialBar: boolean;
@@ -206,6 +270,12 @@ export interface AppState {
   genres: Genre[];
   likes: Record<string, LikeRecord>;
   comments: Record<string, CommentItem[]>;
+  requests?: MovieRequestItem[];
+  notifications?: AppNotification[];
+  myListIds?: string[];
+  trendingTodayIds?: { id: string; count: number }[];
+  downloadCounts?: Record<string, number>;
+  topFans?: TopFanEntry[];
   adminEmail: string;
   adminPassword: string;
   currentUser: SessionUser | null;
@@ -225,4 +295,10 @@ export interface PlayerMedia {
   description: string;
   fileName: string;
   isLive?: boolean;
+  itemId?: string;
+  kind?: 'movie' | 'episode';
+  seasonId?: string;
+  episodeId?: string;
+  episodeNumber?: number;
+  poster?: string;
 }

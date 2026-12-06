@@ -46,7 +46,9 @@ import type { AdminTab, AppState } from '../types';
 
 interface AdminPanelProps {
   state: AppState;
-  updateState: (updater: (prev: AppState) => AppState) => void;
+  updateState: (
+    updater: (prev: AppState) => AppState
+  ) => Promise<{ ok: boolean; error?: string }> | void;
   onViewSite: () => void;
   onLogout: () => void;
   onNotify: (msg: string) => void;
@@ -736,7 +738,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const cleanPosterInput = sanitizeAssetUrl(posterUrl) || sanitizeAssetUrl(moviePosterLink.trim()) || uploadedPosterRef;
     const cleanVideoInput = sanitizeAssetUrl(videoUrl) || sanitizeAssetUrl(movieVideoLink.trim()) || uploadedVideoRef;
 
-    updateState((prev) => {
+    const syncRes = await updateState((prev) => {
       if (editMovieId) {
         return {
           ...prev,
@@ -787,7 +789,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       };
     });
 
+    if (syncRes && !syncRes.ok) {
+      return false;
+    }
     resetMovieForm();
+    return true;
   };
 
   const saveMovieRecord = async () => {
@@ -878,8 +884,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setUploadInProgress(false);
     }
 
-    await commitMovieToState(nextPosterRef, nextVideoRef);
-    onNotify('Movie & poster saved live!');
+    const ok = await commitMovieToState(nextPosterRef, nextVideoRef);
+    if (ok) {
+      onNotify('Movie & poster saved live!');
+    }
   };
 
   const startEditMovie = async (id: string, stayOnCurrentTab = false) => {
@@ -1128,7 +1136,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const cleanSeasonGenres = parseMovieGenres(seasonGenre);
     const cleanSeasonCategories = parseMovieGenres(seasonCategory);
 
-    updateState((prev) => {
+    const syncRes = await updateState((prev) => {
       if (editSeasonId) {
         return {
           ...prev,
@@ -1176,8 +1184,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       };
     });
 
+    if (syncRes && !syncRes.ok) {
+      return;
+    }
     resetSeasonForm();
-    onNotify('Season saved.');
+    onNotify('Season saved live!');
   };
 
   const resetEpisodeForm = () => {
@@ -1240,10 +1251,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  const commitEpisodeToState = (videoRef: string) => {
+  const commitEpisodeToState = async (videoRef: string): Promise<boolean> => {
     const epNum = episodeNumber.trim();
     const title = episodeTitle.trim();
-    updateState((prev) => {
+    const syncRes = await updateState((prev) => {
       if (editEpisodeId) {
         return {
           ...prev,
@@ -1274,7 +1285,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         ],
       };
     });
+    if (syncRes && !syncRes.ok) {
+      return false;
+    }
     resetEpisodeForm();
+    return true;
   };
 
   const startEpisodeVideoFileUpload = async (file: File) => {
@@ -1440,8 +1455,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setEpisodeUploadInProgress(false);
     }
 
-    commitEpisodeToState(videoRef);
-    onNotify('Episode saved.');
+    const ok = await commitEpisodeToState(videoRef);
+    if (ok) {
+      onNotify('Episode saved live!');
+    }
   };
 
   /* --- LIVE TV HANDLERS --- */

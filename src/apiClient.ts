@@ -1026,118 +1026,160 @@ export async function fetchMoreMovies(
   };
 }
 
+let catalogSyncQueue: Promise<void> = Promise.resolve();
+
 export async function syncStateChangesToServer(
   prev: AppState,
   next: AppState
 ): Promise<{ ok: boolean; version?: number; updatedAt?: number; error?: string }> {
-  try {
-    const payload: Record<string, unknown> = {};
+  const payload: Record<string, unknown> = {};
 
-    if (prev.movies !== next.movies) {
-      const prevMap = new Map(prev.movies.map((m) => [m.id, m]));
-      const nextIds = new Set(next.movies.map((m) => m.id));
-      const changedMovies = next.movies
-        .filter((m) => {
-          const old = prevMap.get(m.id);
-          return !old || JSON.stringify(old) !== JSON.stringify(m);
-        })
-        .map((ch) => {
-          const prevLocal = prevMap.get(ch.id);
-          const clean = sanitizeMovieForClient(ch);
-          const explicitlyClearedPoster = Boolean(prevLocal?.poster && !clean.poster);
-          const explicitlyClearedVideo = Boolean(prevLocal?.video && !clean.video);
-          return {
-            ...clean,
-            poster: explicitlyClearedPoster ? '' : clean.poster || prevLocal?.poster || '',
-            video: explicitlyClearedVideo ? '' : clean.video || prevLocal?.video || '',
-          };
-        });
-      const deletedMovieIds = prev.movies.filter((m) => !nextIds.has(m.id)).map((m) => m.id);
-      if (changedMovies.length > 0) payload.changedMovies = changedMovies;
-      if (deletedMovieIds.length > 0) payload.deletedMovieIds = deletedMovieIds;
-    }
-
-    if (prev.seasons !== next.seasons || prev.episodes !== next.episodes) {
-      payload.seasons = next.seasons.map((s) => ({
-        ...s,
-        poster: sanitizeAssetUrl(s.poster),
-      }));
-      payload.episodes = next.episodes.map((ep) => ({
-        ...ep,
-        video: sanitizeAssetUrl(ep.video),
-      }));
-    }
-
-    if (prev.settings !== next.settings) {
-      const prevPublic = sanitizePublicSettingsForClient(prev.settings) as Record<string, unknown>;
-      const nextPublic = sanitizePublicSettingsForClient(next.settings) as Record<string, unknown>;
-      const settingsPatch: Record<string, unknown> = {};
-      for (const key of Object.keys(nextPublic)) {
-        if (JSON.stringify(prevPublic[key]) !== JSON.stringify(nextPublic[key])) {
-          settingsPatch[key] = nextPublic[key];
-        }
-      }
-      if (Object.keys(settingsPatch).length > 0) {
-        payload.settingsPatch = settingsPatch;
-      }
-    }
-
-    if (prev.banners !== next.banners) {
-      payload.banners = next.banners.map((b) => ({
-        ...b,
-        image: sanitizeAssetUrl(b.image),
-      }));
-    }
-    if (prev.liveTvChannels !== next.liveTvChannels) {
-      payload.liveTvChannels = (next.liveTvChannels || []).map((c) => ({
-        ...c,
-        poster: sanitizeAssetUrl(c.poster),
-      }));
-    }
-
-    if (prev.likes !== next.likes) {
-      const likesPatch: Record<string, LikeRecord> = {};
-      for (const [id, rec] of Object.entries(next.likes)) {
-        if (JSON.stringify(prev.likes[id]) !== JSON.stringify(rec)) {
-          likesPatch[id] = rec;
-        }
-      }
-      if (Object.keys(likesPatch).length > 0) payload.likesPatch = likesPatch;
-    }
-    if (prev.comments !== next.comments) {
-      const commentsPatch: Record<string, CommentItem[]> = {};
-      for (const [id, list] of Object.entries(next.comments)) {
-        if (JSON.stringify(prev.comments[id]) !== JSON.stringify(list)) {
-          commentsPatch[id] = list;
-        }
-      }
-      if (Object.keys(commentsPatch).length > 0) payload.commentsPatch = commentsPatch;
-    }
-
-    if (Object.keys(payload).length === 0) return { ok: true };
-
-    const res = await apiFetch('/api/catalog/sync', {
-      method: 'POST',
-      headers: authHeaders(),
-      body: JSON.stringify(payload),
-    });
-    const data = (await res.json().catch(() => ({}))) as {
-      ok?: boolean;
-      version?: number;
-      updatedAt?: number;
-      error?: string;
-    };
-    if (!res.ok || !data.ok) {
-      return { ok: false, error: data.error || `Could not save changes (HTTP ${res.status}).` };
-    }
-    invalidateCatalogCache();
-    return { ok: true, version: data.version, updatedAt: data.updatedAt };
-  } catch (err) {
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : 'Server catalog sync failed.',
-    };
+  if (prev.movies !== next.movies) {
+    const prevMap = new Map(prev.movies.map((m) => [m.id, m]));
+    const nextIds = new Set(next.movies.map((m) => m.id));
+    const changedMovies = next.movies
+      .filter((m) => {
+        const old = prevMap.get(m.id);
+        return !old || JSON.stringify(old) !== JSON.stringify(m);
+      })
+      .map((ch) => {
+        const prevLocal = prevMap.get(ch.id);
+        const clean = sanitizeMovieForClient(ch);
+        const explicitlyClearedPoster = Boolean(prevLocal?.poster && !clean.poster);
+        const explicitlyClearedVideo = Boolean(prevLocal?.video && !clean.video);
+        return {
+          ...clean,
+          poster: explicitlyClearedPoster ? '' : clean.poster || prevLocal?.poster || '',
+          video: explicitlyClearedVideo ? '' : clean.video || prevLocal?.video || '',
+        };
+      });
+    const deletedMovieIds = prev.movies.filter((m) => !nextIds.has(m.id)).map((m) => m.id);
+    if (changedMovies.length > 0) payload.changedMovies = changedMovies;
+    if (deletedMovieIds.length > 0) payload.deletedMovieIds = deletedMovieIds;
   }
+
+  if (prev.seasons !== next.seasons) {
+    const prevSeasonsMap = new Map(prev.seasons.map((s) => [s.id, s]));
+    const nextSeasonIds = new Set(next.seasons.map((s) => s.id));
+    const changedSeasons = next.seasons
+      .filter((s) => {
+        const old = prevSeasonsMap.get(s.id);
+        return !old || JSON.stringify(old) !== JSON.stringify(s);
+      })
+      .map((s) => ({
+        ...s,
+        poster: sanitizeAssetUrl(s.poster) || s.poster || '',
+      }));
+    const deletedSeasonIds = prev.seasons
+      .filter((s) => !nextSeasonIds.has(s.id))
+      .map((s) => s.id);
+    if (changedSeasons.length > 0) payload.changedSeasons = changedSeasons;
+    if (deletedSeasonIds.length > 0) payload.deletedSeasonIds = deletedSeasonIds;
+  }
+
+  if (prev.episodes !== next.episodes) {
+    const prevEpsMap = new Map(prev.episodes.map((ep) => [ep.id, ep]));
+    const nextEpIds = new Set(next.episodes.map((ep) => ep.id));
+    const changedEpisodes = next.episodes
+      .filter((ep) => {
+        const old = prevEpsMap.get(ep.id);
+        return !old || JSON.stringify(old) !== JSON.stringify(ep);
+      })
+      .map((ep) => ({
+        ...ep,
+        video: sanitizeAssetUrl(ep.video) || ep.video || '',
+      }));
+    const deletedEpisodeIds = prev.episodes
+      .filter((ep) => !nextEpIds.has(ep.id))
+      .map((ep) => ep.id);
+    if (changedEpisodes.length > 0) payload.changedEpisodes = changedEpisodes;
+    if (deletedEpisodeIds.length > 0) payload.deletedEpisodeIds = deletedEpisodeIds;
+  }
+
+  if (prev.settings !== next.settings) {
+    const prevPublic = sanitizePublicSettingsForClient(prev.settings) as Record<string, unknown>;
+    const nextPublic = sanitizePublicSettingsForClient(next.settings) as Record<string, unknown>;
+    const settingsPatch: Record<string, unknown> = {};
+    for (const key of Object.keys(nextPublic)) {
+      if (JSON.stringify(prevPublic[key]) !== JSON.stringify(nextPublic[key])) {
+        settingsPatch[key] = nextPublic[key];
+      }
+    }
+    if (Object.keys(settingsPatch).length > 0) {
+      payload.settingsPatch = settingsPatch;
+    }
+  }
+
+  if (prev.banners !== next.banners) {
+    payload.banners = next.banners.map((b) => ({
+      ...b,
+      image: sanitizeAssetUrl(b.image),
+    }));
+  }
+  if (prev.liveTvChannels !== next.liveTvChannels) {
+    payload.liveTvChannels = (next.liveTvChannels || []).map((c) => ({
+      ...c,
+      poster: sanitizeAssetUrl(c.poster),
+    }));
+  }
+
+  if (prev.likes !== next.likes) {
+    const likesPatch: Record<string, LikeRecord> = {};
+    for (const [id, rec] of Object.entries(next.likes)) {
+      if (JSON.stringify(prev.likes[id]) !== JSON.stringify(rec)) {
+        likesPatch[id] = rec;
+      }
+    }
+    if (Object.keys(likesPatch).length > 0) payload.likesPatch = likesPatch;
+  }
+  if (prev.comments !== next.comments) {
+    const commentsPatch: Record<string, CommentItem[]> = {};
+    for (const [id, list] of Object.entries(next.comments)) {
+      if (JSON.stringify(prev.comments[id]) !== JSON.stringify(list)) {
+        commentsPatch[id] = list;
+      }
+    }
+    if (Object.keys(commentsPatch).length > 0) payload.commentsPatch = commentsPatch;
+  }
+
+  if (Object.keys(payload).length === 0) return { ok: true };
+
+  let resolveResult!: (val: { ok: boolean; version?: number; updatedAt?: number; error?: string }) => void;
+  const resultPromise = new Promise<{ ok: boolean; version?: number; updatedAt?: number; error?: string }>((resolve) => {
+    resolveResult = resolve;
+  });
+
+  catalogSyncQueue = catalogSyncQueue.then(async () => {
+    try {
+      const res = await apiFetch('/api/catalog/sync', {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        version?: number;
+        updatedAt?: number;
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        resolveResult({
+          ok: false,
+          error: data.error || `Could not save changes (HTTP ${res.status}).`,
+        });
+        return;
+      }
+      invalidateCatalogCache();
+      resolveResult({ ok: true, version: data.version, updatedAt: data.updatedAt });
+    } catch (err) {
+      resolveResult({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Server catalog sync failed.',
+      });
+    }
+  });
+
+  return resultPromise;
 }
 
 function mapPaymentRequestRowToUser(row: PaymentRequestRecord): UserAccount {

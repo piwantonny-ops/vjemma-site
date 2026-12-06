@@ -122,15 +122,17 @@ export const SEED_SETTINGS = {
   genreLine:
     'Action, Adventure, Animation, Comedy, Crime, Documentary, Drama, Family, Fantasy, History, Horror, Kids, Musical, Mystery, Romance, Sci-Fi, Sport, Thriller, War, Western, Nollywood, Bollywood, Hollywood, Ugandan Movies, VJ Translated, Korean Drama, Chinese Drama, Turkish Series, Indian Series, Anime',
   categoryLine:
-    'New Releases, Trending Now, Top Rated, Most Watched, VJ Emma Exclusive, Action Movies, Comedy Movies, Horror Movies, Series & Seasons, Live TV, Coming Soon, VIP Only',
+    'VVIP Only, VVIP Exclusive, New Releases, Trending Now, Most Watched, VJ Emma Exclusive, FREE Movies, VJ Translated, Korean Drama, Anime, Nollywood, Ugandan Movies, Bollywood, Family Movies, Comedy Movies, Live TV, VIP Only, Top Rated, Action Movies, Horror Movies, Series & Seasons, Coming Soon',
   paymentPlans: [
     { id: 'plan_weekly', name: 'Weekly', price: 5000, days: 7 },
     { id: 'plan_monthly', name: 'Monthly', price: 15000, days: 30 },
     { id: 'plan_vip', name: 'VIP', price: 30000, days: 30 },
+    { id: 'plan_vvip', name: 'VVIP', price: 50000, days: 30 },
   ],
   priceWeekly: 5000,
   priceMonthly: 15000,
   priceVip: 30000,
+  priceVvip: 50000,
   showPosterLabel: true,
   showPosterRating: true,
   showPosterSocialBar: true,

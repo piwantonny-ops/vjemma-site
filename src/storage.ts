@@ -39,18 +39,28 @@ export const DEFAULT_GENRES_LIST = [
 ] as const;
 
 export const DEFAULT_CATEGORIES_LIST = [
+  'VVIP Only',
+  'VVIP Exclusive',
   'New Releases',
   'Trending Now',
-  'Top Rated',
   'Most Watched',
   'VJ Emma Exclusive',
-  'Action Movies',
+  'FREE Movies',
+  'VJ Translated',
+  'Korean Drama',
+  'Anime',
+  'Nollywood',
+  'Ugandan Movies',
+  'Bollywood',
+  'Family Movies',
   'Comedy Movies',
+  'Live TV',
+  'VIP Only',
+  'Top Rated',
+  'Action Movies',
   'Horror Movies',
   'Series & Seasons',
-  'Live TV',
   'Coming Soon',
-  'VIP Only',
 ] as const;
 
 export const DEFAULT_GENRE_LINE = DEFAULT_GENRES_LIST.join(', ');
@@ -116,8 +126,61 @@ export function parseMovieGenres(...sources: (string | string[] | undefined)[]):
   return result;
 }
 
+export function isVvipItem(item?: {
+  label?: string;
+  category?: string;
+  categories?: string[];
+}): boolean {
+  if (!item) return false;
+  const labelUp = (item.label || '').trim().toUpperCase();
+  if (labelUp.includes('VVIP')) return true;
+  const cats = parseMovieGenres(item.categories, item.category);
+  return cats.some((c) => c.toLowerCase().includes('vvip'));
+}
+
+export function isFreeItem(item?: {
+  label?: string;
+  category?: string;
+  categories?: string[];
+}): boolean {
+  if (!item) return false;
+  if (isVvipItem(item)) return false;
+  const labelUp = (item.label || '').trim().toUpperCase();
+  if (labelUp === 'FREE' || labelUp === 'FREE MOVIES') return true;
+  const cats = parseMovieGenres(item.categories, item.category);
+  return cats.some((c) => {
+    const low = c.toLowerCase();
+    return low === 'free' || low === 'free movies';
+  });
+}
+
 export function isVipLabel(label?: string): boolean {
   return (label || '').trim().toUpperCase().includes('VIP');
+}
+
+export function isVipOnlyItem(item?: {
+  label?: string;
+  category?: string;
+  categories?: string[];
+}): boolean {
+  if (!item || isVvipItem(item)) return false;
+  if (isVipLabel(item.label)) return true;
+  const cats = parseMovieGenres(item.categories, item.category);
+  return cats.some((c) => c.toLowerCase().includes('vip only'));
+}
+
+export function hasUserVvipAccess(
+  user?: {
+    role?: string;
+    subscribed?: boolean;
+    plan?: string | null;
+    expiry?: number;
+  } | null,
+  isAdmin = false
+): boolean {
+  if (isAdmin || user?.role === 'admin') return true;
+  if (!user || !user.subscribed || Number(user.expiry || 0) <= Date.now()) return false;
+  return String(user.plan || '').toLowerCase().includes('vvip');
 }
 
 const LEGACY_R2_MEDIA_MAP: Record<string, string> = {
@@ -186,15 +249,17 @@ export function createDefaultState(): AppState {
       tiktokUrl: '',
       genreLine: DEFAULT_GENRE_LINE,
       categoryLine: DEFAULT_CATEGORY_LINE,
-      movieTags: ['VIP'],
+      movieTags: ['VIP', 'VVIP', 'FREE'],
       paymentPlans: [
         { id: 'plan_weekly', name: 'Weekly', price: 5000, days: 7 },
         { id: 'plan_monthly', name: 'Monthly', price: 15000, days: 30 },
         { id: 'plan_vip', name: 'VIP', price: 30000, days: 30 },
+        { id: 'plan_vvip', name: 'VVIP', price: 50000, days: 30 },
       ],
       priceWeekly: 5000,
       priceMonthly: 15000,
       priceVip: 30000,
+      priceVvip: 50000,
       showPosterLabel: true,
       showPosterRating: true,
       showPosterSocialBar: true,
@@ -436,44 +501,18 @@ export interface PendingPaymentMemo {
   createdAt: number;
 }
 
-const PENDING_PAYMENT_MEMO_KEY = 'vjemma_pending_payment';
+let inMemoryPendingPayment: PendingPaymentMemo | null = null;
 
 export function savePendingPaymentMemo(memo: PendingPaymentMemo): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(PENDING_PAYMENT_MEMO_KEY, JSON.stringify(memo));
-  } catch {
-    // Non-fatal
-  }
+  inMemoryPendingPayment = { ...memo };
 }
 
 export function loadPendingPaymentMemo(): PendingPaymentMemo | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    const raw = window.localStorage.getItem(PENDING_PAYMENT_MEMO_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<PendingPaymentMemo>;
-    if (!parsed.phone || !parsed.ref) return null;
-    return {
-      phone: String(parsed.phone),
-      ref: String(parsed.ref),
-      planName: String(parsed.planName || 'Subscription'),
-      amount: Number(parsed.amount || 0),
-      days: Number(parsed.days || 1),
-      createdAt: Number(parsed.createdAt || Date.now()),
-    };
-  } catch {
-    return null;
-  }
+  return inMemoryPendingPayment;
 }
 
 export function clearPendingPaymentMemo(): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.removeItem(PENDING_PAYMENT_MEMO_KEY);
-  } catch {
-    // Non-fatal
-  }
+  inMemoryPendingPayment = null;
 }
 
 export function sanitizeDownloadFileName(raw?: string): string {

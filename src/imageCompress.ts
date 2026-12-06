@@ -43,8 +43,8 @@ function encodeCanvasBlob(
 
 /**
  * Compresses image assets to WebP before uploading to R2:
- * - logo / livetv: max 300px wide, max 80KB
- * - posters / banners / other images: max 800px wide, max 200KB
+ * - posters / seasons / logo / livetv: max 300px wide, max 55KB (ultra-fast load)
+ * - banners / other images: max 800px wide, max 160KB
  * Video and audio files are returned untouched.
  */
 export async function compressImageForFolder(file: File, folder: string): Promise<File> {
@@ -53,9 +53,13 @@ export async function compressImageForFolder(file: File, folder: string): Promis
   }
 
   const normalizedFolder = (folder || '').trim().toLowerCase();
-  const isSmallLogo = normalizedFolder === 'logo' || normalizedFolder === 'livetv';
-  const maxWidth = isSmallLogo ? 300 : 800;
-  const maxBytes = isSmallLogo ? 80 * 1024 : 200 * 1024;
+  const isPosterOrIcon =
+    normalizedFolder === 'posters' ||
+    normalizedFolder === 'seasons' ||
+    normalizedFolder === 'logo' ||
+    normalizedFolder === 'livetv';
+  const maxWidth = isPosterOrIcon ? 300 : 800;
+  const maxBytes = isPosterOrIcon ? 55 * 1024 : 160 * 1024;
 
   // Already a compliant small WebP under target threshold? Keep as-is.
   if (file.type === 'image/webp' && file.size <= maxBytes) {

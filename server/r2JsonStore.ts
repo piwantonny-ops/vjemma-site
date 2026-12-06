@@ -1,7 +1,6 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import { getKvDoc, isSqliteEnabled, setKvDoc } from './sqliteDb.js';
 
 const DEFAULT_R2_WORKER_URL = 'https://vjemma-upload.piwantonny.workers.dev';
 const DEFAULT_R2_BUCKET = 'vjemma-movies';
@@ -19,18 +18,12 @@ export function resolveR2BucketName(): string {
   return raw;
 }
 
-function resolveLocalStoreDir(): string {
-  if (process.env.STORE_DATA_DIR && process.env.STORE_DATA_DIR.trim()) {
-    return path.resolve(process.env.STORE_DATA_DIR.trim());
-  }
-  if (process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME) {
-    return '/tmp/vjemma_store';
-  }
-  return path.resolve(process.cwd(), '.data', 'vjemma_store');
+function isIsolatedTestMode(): boolean {
+  return Boolean(process.env.STORE_DATA_DIR && process.env.STORE_DATA_DIR.trim());
 }
 
-function safeLocalFilePath(fileName: string): string {
-  const baseDir = resolveLocalStoreDir();
+function resolveIsolatedTestFile(fileName: string): string {
+  const baseDir = path.resolve((process.env.STORE_DATA_DIR || '/tmp/vjemma_test_store').trim());
   const cleanName = path.basename(fileName).replace(/[^a-zA-Z0-9._-]/g, '_');
   const resolved = path.resolve(baseDir, cleanName || 'store.json');
   if (!resolved.startsWith(baseDir + path.sep)) {
@@ -39,12 +32,10 @@ function safeLocalFilePath(fileName: string): string {
   return resolved;
 }
 
-const memoryCache = new Map<string, { value: unknown; fetchedAt: number }>();
-const CACHE_TTL_MS = 3000;
-
-function readLocalJson<T>(fileName: string): T | null {
+function readIsolatedTestJson<T>(fileName: string): T | null {
+  if (!isIsolatedTestMode()) return null;
   try {
-    const filePath = safeLocalFilePath(fileName);
+    const filePath = resolveIsolatedTestFile(fileName);
     if (!fs.existsSync(filePath)) return null;
     const raw = fs.readFileSync(filePath, 'utf8');
     if (!raw.trim()) return null;
@@ -54,18 +45,24 @@ function readLocalJson<T>(fileName: string): T | null {
   }
 }
 
-function writeLocalJson(fileName: string, value: unknown): void {
+function writeIsolatedTestJson(fileName: string, value: unknown): boolean {
+  if (!isIsolatedTestMode()) return false;
+  if (process.env.VJEMMA_TEST_FAIL_R2 === '1') return false;
   try {
-    const filePath = safeLocalFilePath(fileName);
+    const filePath = resolveIsolatedTestFile(fileName);
     const dir = path.dirname(filePath);
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true });
     }
     fs.writeFileSync(filePath, JSON.stringify(value), 'utf8');
+    return true;
   } catch {
-    // Non-fatal on restricted filesystems
+    return false;
   }
 }
+
+const memoryCache = new Map<string, { value: unknown; fetchedAt: number }>();
+const CACHE_TTL_MS = 3000;
 
 function getOptionalEncryptionKey(): Buffer | null {
   const secret = String(
@@ -133,7 +130,7 @@ async function fetchR2Json<T>(key: string): Promise<T | null> {
   const base = resolveR2WorkerUrl();
   for (let attempt = 0; attempt < 2; attempt++) {
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), 5000) : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 7000) : null;
     try {
       const res = await fetch(`${base}/file/${encodeURIComponent(key)}?t=${Date.now()}`, {
         method: 'GET',
@@ -159,26 +156,29 @@ async function fetchR2Json<T>(key: string): Promise<T | null> {
 
 async function uploadR2Json(key: string, payload: unknown): Promise<boolean> {
   const base = resolveR2WorkerUrl();
-  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => controller.abort(), 6000) : null;
-  try {
-    const jsonText = JSON.stringify(payload);
-    const form = new FormData();
-    form.append('file', new Blob([jsonText], { type: 'application/json' }), key);
-    form.append('key', key);
-    form.append('bucket', resolveR2BucketName());
+  const jsonText = JSON.stringify(payload);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 10000) : null;
+    try {
+      const form = new FormData();
+      form.append('file', new Blob([jsonText], { type: 'application/json' }), key);
+      form.append('key', key);
+      form.append('bucket', resolveR2BucketName());
 
-    const res = await fetch(`${base}/upload`, {
-      method: 'POST',
-      body: form,
-      signal: controller ? controller.signal : undefined,
-    });
-    return res.ok;
-  } catch {
-    return false;
-  } finally {
-    if (timer) clearTimeout(timer);
+      const res = await fetch(`${base}/upload`, {
+        method: 'POST',
+        body: form,
+        signal: controller ? controller.signal : undefined,
+      });
+      if (res.ok) return true;
+    } catch {
+      // Retry once below
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
+  return false;
 }
 
 export async function readPublicDoc<T>(
@@ -192,46 +192,19 @@ export async function readPublicDoc<T>(
     return cached.value as T;
   }
 
-  // On Node/self-hosted, SQLite is the single persistent source of truth (NO settings/catalog JSON in R2)
-  if (isSqliteEnabled()) {
-    const fromDb = getKvDoc<T>(r2Key);
-    if (fromDb && typeof fromDb === 'object') {
-      memoryCache.set(cacheKey, { value: fromDb, fetchedAt: Date.now() });
-      return fromDb;
+  if (isIsolatedTestMode()) {
+    const testDoc = readIsolatedTestJson<T>(localFileName);
+    if (testDoc !== null) {
+      memoryCache.set(cacheKey, { value: testDoc, fetchedAt: Date.now() });
+      return testDoc;
     }
-
-    const fromLocal = readLocalJson<T>(localFileName);
-    if (fromLocal && typeof fromLocal === 'object') {
-      setKvDoc(r2Key, fromLocal);
-      memoryCache.set(cacheKey, { value: fromLocal, fetchedAt: Date.now() });
-      return fromLocal;
-    }
-
-    const skipRemoteR2 = Boolean(process.env.STORE_DATA_DIR && process.env.STORE_DATA_DIR.trim());
-    if (!skipRemoteR2) {
-      // One-time bootstrap migration from R2 Worker into SQLite
-      const fromR2 = await fetchR2Json<T>(r2Key);
-      if (fromR2 && typeof fromR2 === 'object') {
-        setKvDoc(r2Key, fromR2);
-        memoryCache.set(cacheKey, { value: fromR2, fetchedAt: Date.now() });
-        return fromR2;
-      }
-    }
-
     return cached ? (cached.value as T) : null;
   }
 
   const fromR2 = await fetchR2Json<T>(r2Key);
   if (fromR2 && typeof fromR2 === 'object') {
     memoryCache.set(cacheKey, { value: fromR2, fetchedAt: Date.now() });
-    writeLocalJson(localFileName, fromR2);
     return fromR2;
-  }
-
-  const fromLocal = readLocalJson<T>(localFileName);
-  if (fromLocal !== null) {
-    memoryCache.set(cacheKey, { value: fromLocal, fetchedAt: Date.now() });
-    return fromLocal;
   }
 
   return cached ? (cached.value as T) : null;
@@ -243,15 +216,24 @@ export async function writePublicDoc<T>(
   value: T
 ): Promise<boolean> {
   const cacheKey = `pub:${r2Key}`;
-  memoryCache.set(cacheKey, { value, fetchedAt: Date.now() });
 
-  if (isSqliteEnabled()) {
-    // Store ONLY in server SQLite DB; R2 keeps ONLY heavy media files
-    return setKvDoc(r2Key, value);
+  if (isIsolatedTestMode()) {
+    const ok = writeIsolatedTestJson(localFileName, value);
+    if (ok) {
+      memoryCache.set(cacheKey, { value, fetchedAt: Date.now() });
+    }
+    return ok;
   }
 
-  writeLocalJson(localFileName, value);
-  return uploadR2Json(r2Key, value);
+  // Write to Cloudflare R2 FIRST and await confirmation before reporting success
+  const r2Ok = await uploadR2Json(r2Key, value);
+  if (!r2Ok) {
+    memoryCache.delete(cacheKey);
+    return false;
+  }
+
+  memoryCache.set(cacheKey, { value, fetchedAt: Date.now() });
+  return true;
 }
 
 function unwrapPrivatePayload<T>(rawObj: unknown, encKey: Buffer | null): T | null {
@@ -282,59 +264,22 @@ export async function readPrivateDoc<T>(
   }
 
   const encKey = getOptionalEncryptionKey();
-  const skipRemoteR2 = Boolean(process.env.STORE_DATA_DIR && process.env.STORE_DATA_DIR.trim() && !encKey);
 
-  if (isSqliteEnabled()) {
-    const dbRaw = getKvDoc<unknown>(r2Key);
-    if (dbRaw !== null) {
-      const unwrapped = unwrapPrivatePayload<T>(dbRaw, encKey);
+  if (isIsolatedTestMode()) {
+    const testRaw = readIsolatedTestJson<unknown>(localFileName);
+    if (testRaw !== null) {
+      const unwrapped = unwrapPrivatePayload<T>(testRaw, encKey);
       if (unwrapped !== null) {
         memoryCache.set(cacheKey, { value: unwrapped, fetchedAt: Date.now() });
         return unwrapped;
       }
     }
-
-    const localRaw = readLocalJson<unknown>(localFileName);
-    if (localRaw !== null) {
-      const unwrapped = unwrapPrivatePayload<T>(localRaw, encKey);
-      if (unwrapped !== null) {
-        setKvDoc(r2Key, localRaw);
-        memoryCache.set(cacheKey, { value: unwrapped, fetchedAt: Date.now() });
-        return unwrapped;
-      }
-    }
-
-    if (!skipRemoteR2) {
-      // One-time bootstrap migration from R2 worker into SQLite
-      const rawR2 = await fetchR2Json<unknown>(r2Key);
-      if (rawR2 && typeof rawR2 === 'object') {
-        const unwrapped = unwrapPrivatePayload<T>(rawR2, encKey);
-        if (unwrapped !== null) {
-          setKvDoc(r2Key, rawR2);
-          memoryCache.set(cacheKey, { value: unwrapped, fetchedAt: Date.now() });
-          return unwrapped;
-        }
-      }
-    }
-
     return cached ? (cached.value as T) : null;
   }
 
-  if (!skipRemoteR2) {
-    const rawR2 = await fetchR2Json<unknown>(r2Key);
-    if (rawR2 && typeof rawR2 === 'object') {
-      const unwrapped = unwrapPrivatePayload<T>(rawR2, encKey);
-      if (unwrapped !== null) {
-        memoryCache.set(cacheKey, { value: unwrapped, fetchedAt: Date.now() });
-        writeLocalJson(localFileName, rawR2);
-        return unwrapped;
-      }
-    }
-  }
-
-  const localRaw = readLocalJson<unknown>(localFileName);
-  if (localRaw !== null) {
-    const unwrapped = unwrapPrivatePayload<T>(localRaw, encKey);
+  const rawR2 = await fetchR2Json<unknown>(r2Key);
+  if (rawR2 && typeof rawR2 === 'object') {
+    const unwrapped = unwrapPrivatePayload<T>(rawR2, encKey);
     if (unwrapped !== null) {
       memoryCache.set(cacheKey, { value: unwrapped, fetchedAt: Date.now() });
       return unwrapped;
@@ -350,24 +295,29 @@ export async function writePrivateDoc<T>(
   value: T
 ): Promise<boolean> {
   const cacheKey = `priv:${r2Key}`;
-  memoryCache.set(cacheKey, { value, fetchedAt: Date.now() });
-
   const encKey = getOptionalEncryptionKey();
   const payload = encKey ? encryptForR2(value, encKey) : value;
 
-  if (isSqliteEnabled()) {
-    return setKvDoc(r2Key, payload);
+  if (isIsolatedTestMode()) {
+    const ok = writeIsolatedTestJson(localFileName, payload);
+    if (ok) {
+      memoryCache.set(cacheKey, { value, fetchedAt: Date.now() });
+    }
+    return ok;
   }
 
-  writeLocalJson(localFileName, payload);
-
-  const skipRemoteR2 = Boolean(process.env.STORE_DATA_DIR && process.env.STORE_DATA_DIR.trim() && !encKey);
-  if (skipRemoteR2) {
-    return true;
+  // Write to Cloudflare R2 FIRST and await confirmation
+  const r2Ok = await uploadR2Json(r2Key, payload);
+  if (!r2Ok) {
+    memoryCache.delete(cacheKey);
+    return false;
   }
-  return uploadR2Json(r2Key, payload);
+
+  memoryCache.set(cacheKey, { value, fetchedAt: Date.now() });
+  return true;
 }
 
 export function clearStoreMemoryCache(): void {
   memoryCache.clear();
 }
+

@@ -463,9 +463,20 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
   const [pesapalSubmitting, setPesapalSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [lastCheckText, setLastCheckText] = useState<string>('');
+  const wasOpenRef = useRef(false);
+  const lastInitialMethodRef = useRef(initialMethod);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
+    const justOpened = !wasOpenRef.current;
+    const methodPropChanged = lastInitialMethodRef.current !== initialMethod;
+    wasOpenRef.current = true;
+    lastInitialMethodRef.current = initialMethod;
+    if (!justOpened && !methodPropChanged) return;
+
     const savedMemo = loadPendingPaymentMemo();
     setSelectedMethod(initialMethod === 'pesapal' ? 'pesapal' : 'momo');
     setViewMode(initialMethod === 'lookup' ? 'lookup' : 'pay');

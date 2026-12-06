@@ -714,18 +714,21 @@ export default function App() {
   }, [toastMessage]);
 
   const updateState = useCallback(
-    (updater: (prev: AppState) => AppState) => {
+    (updater: (prev: AppState) => AppState): Promise<{ ok: boolean; error?: string }> => {
       const prev = latestStateRef.current;
       const next = updater(prev);
       latestStateRef.current = next;
       saveState(next);
       setState(next);
-      syncStateChangesToServer(prev, next).then((res) => {
+      if (next.isAdminLoggedIn) {
+        suppressNextLiveToastRef.current = true;
+      }
+      return syncStateChangesToServer(prev, next).then((res) => {
         if (!res.ok) {
           if (next.isAdminLoggedIn) {
-            showToast(`Sync warning: ${res.error || 'Could not sync'}`);
+            showToast(`Save error: ${res.error || 'Could not sync to server'}`);
           }
-          return;
+          return { ok: false, error: res.error };
         }
         if (typeof res.version === 'number' && res.version > 0) {
           knownVersionRef.current = Math.max(knownVersionRef.current, res.version);
@@ -735,10 +738,10 @@ export default function App() {
             setLastUpdatedAt(Date.now());
           }
           if (next.isAdminLoggedIn) {
-            suppressNextLiveToastRef.current = true;
             showToast('Saved! Live for all viewers.');
           }
         }
+        return { ok: true };
       });
     },
     [showToast]
@@ -2021,68 +2024,6 @@ export default function App() {
       </nav>
 
       {/* MODALS */}
-      <AuthModal
-        open={authModalOpen}
-        onClose={() => {
-          setPendingPlansAfterAuth(false);
-          setPendingVipTitle(undefined);
-          setAuthModalOpen(false);
-        }}
-        onSubmit={handleAuthSubmit}
-      />
-
-      <PlansModal
-        open={plansModalOpen}
-        plans={paymentPlans}
-        onClose={() => setPlansModalOpen(false)}
-        onSelectPlan={(plan) => {
-          setPlansModalOpen(false);
-          setPendingCheckoutMode('momo');
-          setPendingPlan(plan);
-        }}
-        onOpenCheckStatus={() => {
-          setPendingCheckoutMode('lookup');
-          setPendingPlan(
-            paymentPlans[0]
-              ? {
-                  planName: paymentPlans[0].name,
-                  amount: Number(paymentPlans[0].price),
-                  days: Number(paymentPlans[0].days || 1),
-                }
-              : null
-          );
-        }}
-      />
-
-      <VipPaymentPopupModal
-        open={vipPopupOpen}
-        itemTitle={vipPopupTitle}
-        plans={paymentPlans}
-        onClose={() => setVipPopupOpen(false)}
-        onSelectPlanForMomo={(plan) => {
-          setVipPopupOpen(false);
-          setPendingCheckoutMode('momo');
-          setPendingPlan(plan);
-        }}
-        onSelectPlanForPesapal={(plan) => {
-          setVipPopupOpen(false);
-          setPendingCheckoutMode('pesapal');
-          setPendingPlan(plan);
-        }}
-        onOpenCheckStatus={() => {
-          setPendingCheckoutMode('lookup');
-          setPendingPlan(
-            paymentPlans[0]
-              ? {
-                  planName: paymentPlans[0].name,
-                  amount: Number(paymentPlans[0].price),
-                  days: Number(paymentPlans[0].days || 1),
-                }
-              : null
-          );
-        }}
-      />
-
       <MovieDetailsModal
         movie={detailsMovieId ? state.movies.find((m) => m.id === detailsMovieId) || null : null}
         season={detailsSeasonId ? state.seasons.find((s) => s.id === detailsSeasonId) || null : null}
@@ -2117,6 +2058,70 @@ export default function App() {
         onShare={handleShareMovie}
         onOpenComments={(id) => setCommentsMovieId(id)}
         onNotify={showToast}
+      />
+
+      <AuthModal
+        open={authModalOpen}
+        onClose={() => {
+          setPendingPlansAfterAuth(false);
+          setPendingVipTitle(undefined);
+          setAuthModalOpen(false);
+        }}
+        onSubmit={handleAuthSubmit}
+      />
+
+      <PlansModal
+        open={plansModalOpen}
+        plans={paymentPlans}
+        onClose={() => setPlansModalOpen(false)}
+        onSelectPlan={(plan) => {
+          setPlansModalOpen(false);
+          setPendingCheckoutMode('momo');
+          setPendingPlan(plan);
+        }}
+        onOpenCheckStatus={() => {
+          setPlansModalOpen(false);
+          setPendingCheckoutMode('lookup');
+          setPendingPlan(
+            paymentPlans[0]
+              ? {
+                  planName: paymentPlans[0].name,
+                  amount: Number(paymentPlans[0].price),
+                  days: Number(paymentPlans[0].days || 1),
+                }
+              : null
+          );
+        }}
+      />
+
+      <VipPaymentPopupModal
+        open={vipPopupOpen}
+        itemTitle={vipPopupTitle}
+        plans={paymentPlans}
+        onClose={() => setVipPopupOpen(false)}
+        onSelectPlanForMomo={(plan) => {
+          setVipPopupOpen(false);
+          setPendingCheckoutMode('momo');
+          setPendingPlan(plan);
+        }}
+        onSelectPlanForPesapal={(plan) => {
+          setVipPopupOpen(false);
+          setPendingCheckoutMode('pesapal');
+          setPendingPlan(plan);
+        }}
+        onOpenCheckStatus={() => {
+          setVipPopupOpen(false);
+          setPendingCheckoutMode('lookup');
+          setPendingPlan(
+            paymentPlans[0]
+              ? {
+                  planName: paymentPlans[0].name,
+                  amount: Number(paymentPlans[0].price),
+                  days: Number(paymentPlans[0].days || 1),
+                }
+              : null
+          );
+        }}
       />
 
       <PaymentCheckoutModal

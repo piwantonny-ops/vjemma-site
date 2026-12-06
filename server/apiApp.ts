@@ -1,4 +1,6 @@
 import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
 import { Readable } from 'stream';
 import express from 'express';
 import type { Request as ExpressRequest, Response as ExpressResponse, NextFunction } from 'express';
@@ -44,22 +46,6 @@ import {
   submitPesapalOrder,
   validatePesapalConfig,
 } from './pesapal.js';
-import {
-  deletePesapalPending,
-  deleteUploadResume,
-  getPesapalPending,
-  getUploadResume,
-  getUserCart,
-  getWatchProgress,
-  setPesapalPending,
-  setUploadResume,
-  setUserCart,
-  setWatchProgress,
-  syncMoviesSql,
-  syncPaymentsSql,
-  syncSettingsSql,
-  syncUsersSql,
-} from './sqliteDb.js';
 
 const HARDCODED_APP_URL = 'https://vjemma.site';
 const LOCKED_ADMIN_EMAIL = 'piwantonny@gmail.com';
@@ -78,7 +64,43 @@ const R2_KEYS = {
   sessionKey: 'vjemma_db_session_key_v1.json',
   integrations: 'vjemma_db_integrations_v1.json',
   version: 'vjemma_db_version_v1.json',
+  requests: 'vjemma_db_requests_v1.json',
+  notifications: 'vjemma_db_notifications_v1.json',
+  stats: 'vjemma_db_stats_v1.json',
+  watchProgress: 'vjemma_db_watch_progress_v1.json',
+  userLists: 'vjemma_db_user_lists_v1.json',
+  pesapalPending: 'vjemma_db_pesapal_pending_v1.json',
+  uploadResumes: 'vjemma_db_upload_resumes_v1.json',
 } as const;
+
+let cachedServerBuildId = '';
+function getServerBuildId(): string {
+  if (cachedServerBuildId) return cachedServerBuildId;
+  const envId = String(
+    process.env.VJEMMA_BUILD_ID ||
+      process.env.VERCEL_GIT_COMMIT_SHA ||
+      process.env.RAILWAY_GIT_COMMIT_SHA ||
+      ''
+  ).trim();
+  if (envId) {
+    cachedServerBuildId = envId;
+    return cachedServerBuildId;
+  }
+  try {
+    const versionJsonPath = path.resolve(process.cwd(), 'dist', 'version.json');
+    if (fs.existsSync(versionJsonPath)) {
+      const parsed = JSON.parse(fs.readFileSync(versionJsonPath, 'utf8')) as { buildId?: string };
+      if (parsed?.buildId) {
+        cachedServerBuildId = String(parsed.buildId).trim();
+        return cachedServerBuildId;
+      }
+    }
+  } catch {
+    // Ignore read failure
+  }
+  cachedServerBuildId = 'vjemma-dev';
+  return cachedServerBuildId;
+}
 
 const JWT_7_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024 * 1024; // 10 GB
@@ -251,6 +273,113 @@ interface MoviesDoc {
   deletedIds?: string[];
   items?: Record<string, unknown>[];
   movies?: Record<string, unknown>[];
+}
+
+interface StoredCommentItem {
+  id?: string;
+  author: string;
+  text: string;
+  time: number;
+  likesCount?: number;
+  likedBy?: string[];
+  userKey?: string;
+}
+
+interface StoredMovieRequest {
+  id: string;
+  title: string;
+  message: string;
+  requesterName: string;
+  userKey?: string;
+  status: 'pending' | 'working' | 'added';
+  likesCount: number;
+  likedBy?: string[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+interface RequestsDoc {
+  version?: number;
+  updatedAt?: number;
+  requests: StoredMovieRequest[];
+}
+
+interface StoredNotification {
+  id: string;
+  type: 'new_release' | 'request_added' | 'coming_soon' | 'system';
+  title: string;
+  message: string;
+  movieId?: string;
+  requestId?: string;
+  targetUserKey?: string;
+  createdAt: number;
+}
+
+interface NotificationsDoc {
+  version?: number;
+  updatedAt?: number;
+  notifications: StoredNotification[];
+  comingSoonAlerts: Record<string, string[]>;
+}
+
+interface UserFanActivity {
+  name: string;
+  commentsCount: number;
+  downloadsCount: number;
+  updatedAt: number;
+}
+
+interface StatsDoc {
+  version?: number;
+  updatedAt?: number;
+  dailyDownloads: Record<string, Record<string, number>>;
+  totalDownloads: Record<string, number>;
+  userActivity: Record<string, UserFanActivity>;
+}
+
+interface StoredWatchProgressEntry {
+  mediaKey: string;
+  itemId: string;
+  kind: 'movie' | 'episode';
+  seasonId?: string;
+  episodeId?: string;
+  episodeNumber?: number;
+  title: string;
+  poster?: string;
+  timeSec: number;
+  durationSec: number;
+  updatedAt: number;
+}
+
+interface WatchProgressDoc {
+  version?: number;
+  updatedAt?: number;
+  byOwner: Record<string, Record<string, StoredWatchProgressEntry>>;
+}
+
+interface UserListsDoc {
+  version?: number;
+  updatedAt?: number;
+  lists: Record<string, string[]>;
+}
+
+interface PesapalPendingRecord {
+  orderTrackingId?: string;
+  merchantReference?: string;
+  planName?: string;
+  createdAt?: number;
+}
+
+interface PesapalPendingDoc {
+  version?: number;
+  updatedAt?: number;
+  byOwner: Record<string, PesapalPendingRecord>;
+}
+
+interface UploadResumesDoc {
+  version?: number;
+  updatedAt?: number;
+  resumes: Record<string, Record<string, unknown>>;
 }
 
 function isAllowedOrigin(origin: string): boolean {
@@ -845,8 +974,7 @@ function emptyIntegrationsConfig(): IntegrationsConfig {
 function maskSecretHint(secret: string): string {
   const clean = (secret || '').trim();
   if (!clean) return '';
-  if (clean.length <= 6) return '••••••';
-  return `${clean.slice(0, 3)}••••••${clean.slice(-3)}`;
+  return '****';
 }
 
 async function deriveIntegrationsAesKey(): Promise<Buffer> {
@@ -1033,13 +1161,12 @@ async function loadUsersList(bypassCache = false): Promise<StoredUser[]> {
   return Array.isArray(doc?.users) ? doc.users : [];
 }
 
-async function saveUsersList(users: StoredUser[]): Promise<void> {
-  await writePrivateDoc<UsersDoc>(R2_KEYS.users, 'users_v1.json', {
+async function saveUsersList(users: StoredUser[]): Promise<boolean> {
+  return writePrivateDoc<UsersDoc>(R2_KEYS.users, 'users_v1.json', {
     version: 1,
     updatedAt: Date.now(),
     users,
   });
-  syncUsersSql(users);
 }
 
 async function loadPaymentsList(bypassCache = false): Promise<PaymentRow[]> {
@@ -1048,13 +1175,12 @@ async function loadPaymentsList(bypassCache = false): Promise<PaymentRow[]> {
   return rawRows.map((r) => normalizePaymentRow(r as unknown as Record<string, unknown>));
 }
 
-async function savePaymentsList(rows: PaymentRow[]): Promise<void> {
-  await writePrivateDoc<PaymentsDoc>(R2_KEYS.payments, 'payments_v1.json', {
+async function savePaymentsList(rows: PaymentRow[]): Promise<boolean> {
+  return writePrivateDoc<PaymentsDoc>(R2_KEYS.payments, 'payments_v1.json', {
     version: 1,
     updatedAt: Date.now(),
     rows,
   });
-  syncPaymentsSql(rows);
 }
 
 async function loadMoviesList(bypassCache = false): Promise<{
@@ -1105,12 +1231,193 @@ async function saveMoviesList(
   const normalized = movies
     .map((m) => normalizeMovieItem(m))
     .filter((x): x is Record<string, unknown> => Boolean(x));
-  syncMoviesSql(normalized);
   return writePublicDoc<MoviesDoc>(R2_KEYS.movies, 'movies_v1.json', {
     version: 1,
     updatedAt: Date.now(),
     deletedIds,
     items: normalized,
+  });
+}
+
+function getTodayDateKey(): string {
+  // Kampala UTC+3
+  const kampala = new Date(Date.now() + 3 * 60 * 60 * 1000);
+  return kampala.toISOString().slice(0, 10);
+}
+
+async function loadRequestsDoc(bypassCache = false): Promise<RequestsDoc> {
+  const doc = await readPublicDoc<RequestsDoc>(R2_KEYS.requests, 'requests_v1.json', bypassCache);
+  return {
+    version: 1,
+    updatedAt: Number(doc?.updatedAt || 0),
+    requests: Array.isArray(doc?.requests) ? doc.requests : [],
+  };
+}
+
+async function saveRequestsDoc(requests: StoredMovieRequest[]): Promise<boolean> {
+  return writePublicDoc<RequestsDoc>(R2_KEYS.requests, 'requests_v1.json', {
+    version: 1,
+    updatedAt: Date.now(),
+    requests,
+  });
+}
+
+async function loadNotificationsDoc(bypassCache = false): Promise<NotificationsDoc> {
+  const doc = await readPublicDoc<NotificationsDoc>(
+    R2_KEYS.notifications,
+    'notifications_v1.json',
+    bypassCache
+  );
+  return {
+    version: 1,
+    updatedAt: Number(doc?.updatedAt || 0),
+    notifications: Array.isArray(doc?.notifications) ? doc.notifications : [],
+    comingSoonAlerts:
+      doc?.comingSoonAlerts && typeof doc.comingSoonAlerts === 'object' ? doc.comingSoonAlerts : {},
+  };
+}
+
+async function pushNotificationEntry(
+  entry: Omit<StoredNotification, 'id' | 'createdAt'>
+): Promise<boolean> {
+  try {
+    const doc = await loadNotificationsDoc(true);
+    const nextItem: StoredNotification = {
+      id: `notif_${crypto.randomUUID()}`,
+      createdAt: Date.now(),
+      ...entry,
+    };
+    const nextList = [nextItem, ...doc.notifications].slice(0, 120);
+    return writePublicDoc<NotificationsDoc>(R2_KEYS.notifications, 'notifications_v1.json', {
+      version: 1,
+      updatedAt: Date.now(),
+      notifications: nextList,
+      comingSoonAlerts: doc.comingSoonAlerts,
+    });
+  } catch {
+    return false;
+  }
+}
+
+async function loadStatsDoc(bypassCache = false): Promise<StatsDoc> {
+  const doc = await readPublicDoc<StatsDoc>(R2_KEYS.stats, 'stats_v1.json', bypassCache);
+  return {
+    version: 1,
+    updatedAt: Number(doc?.updatedAt || 0),
+    dailyDownloads:
+      doc?.dailyDownloads && typeof doc.dailyDownloads === 'object' ? doc.dailyDownloads : {},
+    totalDownloads:
+      doc?.totalDownloads && typeof doc.totalDownloads === 'object' ? doc.totalDownloads : {},
+    userActivity: doc?.userActivity && typeof doc.userActivity === 'object' ? doc.userActivity : {},
+  };
+}
+
+function buildHighlightsFromStats(stats: StatsDoc) {
+  const todayKey = getTodayDateKey();
+  const todayMap = stats.dailyDownloads[todayKey] || {};
+  const trendingTodayIds = Object.entries(todayMap)
+    .filter(([, cnt]) => Number(cnt) > 0)
+    .sort((a, b) => Number(b[1]) - Number(a[1]))
+    .slice(0, 10)
+    .map(([id, count]) => ({ id, count: Number(count) }));
+
+  const topFans = Object.entries(stats.userActivity || {})
+    .map(([userKey, info]) => {
+      const commentsCount = Number(info?.commentsCount || 0);
+      const downloadsCount = Number(info?.downloadsCount || 0);
+      return {
+        userKey,
+        name: String(info?.name || 'Fan'),
+        commentsCount,
+        downloadsCount,
+        score: commentsCount * 3 + downloadsCount * 2,
+      };
+    })
+    .filter((f) => f.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 20);
+
+  return {
+    trendingTodayIds,
+    downloadCounts: stats.totalDownloads || {},
+    topFans,
+  };
+}
+
+async function recordStatsActivity(input: {
+  downloadItemId?: string;
+  commentUserKey?: string;
+  downloadUserKey?: string;
+  displayName?: string;
+}): Promise<ReturnType<typeof buildHighlightsFromStats>> {
+  const stats = await loadStatsDoc(true);
+  const todayKey = getTodayDateKey();
+
+  // Keep only last 14 days of daily buckets to stay lean
+  const sortedDays = Object.keys(stats.dailyDownloads).sort();
+  if (sortedDays.length > 14) {
+    for (const oldDay of sortedDays.slice(0, sortedDays.length - 14)) {
+      delete stats.dailyDownloads[oldDay];
+    }
+  }
+
+  if (input.downloadItemId) {
+    const cleanItemId = String(input.downloadItemId).trim();
+    if (cleanItemId) {
+      if (!stats.dailyDownloads[todayKey]) stats.dailyDownloads[todayKey] = {};
+      stats.dailyDownloads[todayKey][cleanItemId] =
+        Number(stats.dailyDownloads[todayKey][cleanItemId] || 0) + 1;
+      stats.totalDownloads[cleanItemId] = Number(stats.totalDownloads[cleanItemId] || 0) + 1;
+    }
+  }
+
+  const fanKey = (input.commentUserKey || input.downloadUserKey || '').trim();
+  if (fanKey) {
+    const prev = stats.userActivity[fanKey] || {
+      name: input.displayName || 'Fan',
+      commentsCount: 0,
+      downloadsCount: 0,
+      updatedAt: Date.now(),
+    };
+    const nextName =
+      input.displayName && input.displayName.trim() && input.displayName !== 'Guest'
+        ? input.displayName.trim().slice(0, 60)
+        : prev.name;
+    stats.userActivity[fanKey] = {
+      name: nextName,
+      commentsCount: prev.commentsCount + (input.commentUserKey ? 1 : 0),
+      downloadsCount: prev.downloadsCount + (input.downloadUserKey ? 1 : 0),
+      updatedAt: Date.now(),
+    };
+  }
+
+  await writePublicDoc<StatsDoc>(R2_KEYS.stats, 'stats_v1.json', {
+    version: 1,
+    updatedAt: Date.now(),
+    dailyDownloads: stats.dailyDownloads,
+    totalDownloads: stats.totalDownloads,
+    userActivity: stats.userActivity,
+  });
+
+  return buildHighlightsFromStats(stats);
+}
+
+function itemHasVvipTag(item?: Record<string, unknown> | null): boolean {
+  if (!item) return false;
+  const label = String(item.label || '').toUpperCase();
+  if (label.includes('VVIP')) return true;
+  const tags = parseTagsServer(item.categories, item.category);
+  return tags.some((t) => t.toLowerCase().includes('vvip'));
+}
+
+function itemHasFreeTag(item?: Record<string, unknown> | null): boolean {
+  if (!item || itemHasVvipTag(item)) return false;
+  const label = String(item.label || '').toUpperCase();
+  if (label === 'FREE' || label === 'FREE MOVIES') return true;
+  const tags = parseTagsServer(item.categories, item.category);
+  return tags.some((t) => {
+    const low = t.toLowerCase();
+    return low === 'free' || low === 'free movies';
   });
 }
 
@@ -1139,10 +1446,26 @@ async function loadCatalogAll(bypassCache = false) {
     ),
   ]);
 
+  const deletedSeasonIds = Array.isArray((seriesDoc as { deletedSeasonIds?: unknown[] } | null)?.deletedSeasonIds)
+    ? ((seriesDoc as { deletedSeasonIds?: unknown[] }).deletedSeasonIds || [])
+        .map((x) => String(x).trim())
+        .filter(Boolean)
+    : [];
+  const deletedEpisodeIds = Array.isArray((seriesDoc as { deletedEpisodeIds?: unknown[] } | null)?.deletedEpisodeIds)
+    ? ((seriesDoc as { deletedEpisodeIds?: unknown[] }).deletedEpisodeIds || [])
+        .map((x) => String(x).trim())
+        .filter(Boolean)
+    : [];
+  const hasStoredSeriesDoc = Boolean(
+    seriesDoc && (Array.isArray(seriesDoc.seasons) || Array.isArray(seriesDoc.episodes))
+  );
+
   const rawSeasons =
     Array.isArray(seriesDoc?.seasons) && seriesDoc.seasons.length > 0
       ? seriesDoc.seasons
-      : SEED_SERIES.seasons.map((s) => ({ ...s }));
+      : hasStoredSeriesDoc && deletedSeasonIds.length > 0
+        ? []
+        : SEED_SERIES.seasons.map((s) => ({ ...s }));
   const seasons = rawSeasons.map((s) => {
     if (!s || typeof s !== 'object') return s;
     const rec = s as Record<string, unknown>;
@@ -1152,7 +1475,9 @@ async function loadCatalogAll(bypassCache = false) {
   const episodes =
     Array.isArray(seriesDoc?.episodes) && seriesDoc.episodes.length > 0
       ? seriesDoc.episodes
-      : SEED_SERIES.episodes.map((e) => ({ ...e }));
+      : hasStoredSeriesDoc && (deletedEpisodeIds.length > 0 || deletedSeasonIds.length > 0)
+        ? []
+        : SEED_SERIES.episodes.map((e) => ({ ...e }));
 
   const rawSettingsBase =
     settingsDoc?.settings && typeof settingsDoc.settings === 'object'
@@ -1330,6 +1655,7 @@ export function createApiRouter(): express.Router {
       ok: true,
       version: ver.version,
       updatedAt: ver.updatedAt,
+      buildId: getServerBuildId(),
     });
   });
 
@@ -2029,18 +2355,40 @@ export function createApiRouter(): express.Router {
         movies.map((m) => [String(m.id), m])
       );
       const deletedSet = new Set(deletedIds);
+      const addedTitles: { id: string; title: string }[] = [];
 
       for (const raw of incomingList) {
         const clean = normalizeMovieItem(raw);
         if (!clean) continue;
-        map.set(String(clean.id), clean);
-        deletedSet.delete(String(clean.id));
+        const cleanId = String(clean.id);
+        if (!map.has(cleanId)) {
+          addedTitles.push({ id: cleanId, title: String(clean.title || 'New Movie') });
+        }
+        map.set(cleanId, clean);
+        deletedSet.delete(cleanId);
       }
 
       const nextMovies = Array.from(map.values()).sort(
         (a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0)
       );
-      await saveMoviesList(nextMovies, Array.from(deletedSet));
+      const moviesSaved = await saveMoviesList(nextMovies, Array.from(deletedSet));
+      if (!moviesSaved) {
+        sendJson(
+          req,
+          res,
+          { ok: false, error: 'Failed to save movies directly to Cloudflare R2. Please retry.' },
+          500
+        );
+        return;
+      }
+      for (const item of addedTitles) {
+        await pushNotificationEntry({
+          type: 'new_release',
+          title: 'New Release',
+          message: `🔥 NEW: ${item.title} is now on VJ Emma`,
+          movieId: item.id,
+        });
+      }
       const ver = await bumpAppVersion();
       sendJson(req, res, { ok: true, movies: nextMovies, version: ver.version, updatedAt: ver.updatedAt });
     } catch (err) {
@@ -2447,15 +2795,33 @@ export function createApiRouter(): express.Router {
       const offset = Number.isFinite(offsetParam) && offsetParam >= 0 ? Math.floor(offsetParam) : 0;
       const includeMeta = req.query.includeMeta !== '0' && offset === 0;
 
-      const [catalog, ver] = await Promise.all([loadCatalogAll(true), getAppVersion(true)]);
+      const [catalog, ver, requestsDoc, notifDoc, statsDoc] = await Promise.all([
+        loadCatalogAll(true),
+        getAppVersion(true),
+        includeMeta
+          ? loadRequestsDoc(false).catch(() => ({ requests: [] }))
+          : Promise.resolve({ requests: [] }),
+        includeMeta
+          ? loadNotificationsDoc(false).catch(() => ({ notifications: [], comingSoonAlerts: {} }))
+          : Promise.resolve({ notifications: [], comingSoonAlerts: {} }),
+        includeMeta
+          ? loadStatsDoc(false).catch(() => ({
+              dailyDownloads: {},
+              totalDownloads: {},
+              userActivity: {},
+            }))
+          : Promise.resolve({ dailyDownloads: {}, totalDownloads: {}, userActivity: {} }),
+      ]);
       const sliced = catalog.movies.slice(offset, offset + limit);
       const resolvedSettings = catalog.settings || { ...SEED_SETTINGS };
       const { categories, genres } = buildCategoriesAndGenresFromSettings(resolvedSettings);
+      const highlights = includeMeta ? buildHighlightsFromStats(statsDoc) : null;
 
       sendJson(req, res, {
         ok: true,
         version: ver.version,
         updatedAt: ver.updatedAt,
+        buildId: getServerBuildId(),
         movies: sliced,
         pagination: {
           limit,
@@ -2475,6 +2841,11 @@ export function createApiRouter(): express.Router {
               comments: catalog.comments,
               categories,
               genres,
+              requests: requestsDoc.requests,
+              notifications: notifDoc.notifications,
+              trendingTodayIds: highlights?.trendingTodayIds || [],
+              downloadCounts: highlights?.downloadCounts || {},
+              topFans: highlights?.topFans || [],
             }
           : {}),
       });
@@ -2511,8 +2882,12 @@ export function createApiRouter(): express.Router {
       const body = (req.body || {}) as {
         changedMovies?: Record<string, unknown>[];
         deletedMovieIds?: string[];
-        seasons?: unknown[];
-        episodes?: unknown[];
+        changedSeasons?: Record<string, unknown>[];
+        deletedSeasonIds?: string[];
+        changedEpisodes?: Record<string, unknown>[];
+        deletedEpisodeIds?: string[];
+        seasons?: Record<string, unknown>[];
+        episodes?: Record<string, unknown>[];
         settingsPatch?: Record<string, unknown>;
         banners?: unknown[];
         liveTvChannels?: unknown[];
@@ -2520,11 +2895,18 @@ export function createApiRouter(): express.Router {
         commentsPatch?: Record<string, unknown>;
       };
 
+      const hasSeriesDelta =
+        (Array.isArray(body.changedSeasons) && body.changedSeasons.length > 0) ||
+        (Array.isArray(body.deletedSeasonIds) && body.deletedSeasonIds.length > 0) ||
+        (Array.isArray(body.changedEpisodes) && body.changedEpisodes.length > 0) ||
+        (Array.isArray(body.deletedEpisodeIds) && body.deletedEpisodeIds.length > 0) ||
+        Array.isArray(body.seasons) ||
+        Array.isArray(body.episodes);
+
       const hasAdminMutations =
         (Array.isArray(body.changedMovies) && body.changedMovies.length > 0) ||
         (Array.isArray(body.deletedMovieIds) && body.deletedMovieIds.length > 0) ||
-        Array.isArray(body.seasons) ||
-        Array.isArray(body.episodes) ||
+        hasSeriesDelta ||
         (body.settingsPatch && Object.keys(body.settingsPatch).length > 0) ||
         Array.isArray(body.banners) ||
         Array.isArray(body.liveTvChannels);
@@ -2542,6 +2924,8 @@ export function createApiRouter(): express.Router {
         }
       }
 
+      const addedNewNotifications: { title: string; movieId: string }[] = [];
+
       if (
         (Array.isArray(body.changedMovies) && body.changedMovies.length > 0) ||
         (Array.isArray(body.deletedMovieIds) && body.deletedMovieIds.length > 0)
@@ -2556,8 +2940,32 @@ export function createApiRouter(): express.Router {
           for (const raw of body.changedMovies) {
             const clean = normalizeMovieItem(raw);
             if (!clean) continue;
-            movieMap.set(String(clean.id), clean);
-            deletedSet.delete(String(clean.id));
+            const cleanId = String(clean.id);
+            const prevMovie = movieMap.get(cleanId);
+            if (!prevMovie) {
+              addedNewNotifications.push({
+                movieId: cleanId,
+                title: String(clean.title || 'New Movie'),
+              });
+            } else {
+              const prevCats = parseTagsServer(prevMovie.categories, prevMovie.category).map((x) =>
+                x.toLowerCase()
+              );
+              const nextCats = parseTagsServer(clean.categories, clean.category).map((x) =>
+                x.toLowerCase()
+              );
+              const hadComingSoon = prevCats.some((c) => c.includes('coming soon'));
+              const stillComingSoon = nextCats.some((c) => c.includes('coming soon'));
+              const nowHasVideo = Boolean(clean.video && !prevMovie.video);
+              if ((hadComingSoon && !stillComingSoon) || nowHasVideo) {
+                addedNewNotifications.push({
+                  movieId: cleanId,
+                  title: String(clean.title || 'New Release'),
+                });
+              }
+            }
+            movieMap.set(cleanId, clean);
+            deletedSet.delete(cleanId);
           }
         }
         if (Array.isArray(body.deletedMovieIds)) {
@@ -2572,22 +2980,159 @@ export function createApiRouter(): express.Router {
         const nextMovies = Array.from(movieMap.values()).sort(
           (a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0)
         );
-        await saveMoviesList(nextMovies, Array.from(deletedSet));
+        const moviesSaved = await saveMoviesList(nextMovies, Array.from(deletedSet));
+        if (!moviesSaved) {
+          sendJson(
+            req,
+            res,
+            { ok: false, error: 'Failed to save movies directly to Cloudflare R2. Please retry.' },
+            500
+          );
+          return;
+        }
       }
 
-      if (Array.isArray(body.seasons) || Array.isArray(body.episodes)) {
+      if (hasSeriesDelta) {
         const existing =
-          (await readPublicDoc<{ seasons?: unknown[]; episodes?: unknown[] }>(
-            R2_KEYS.series,
-            'series_v1.json',
-            true
-          )) || {};
-        await writePublicDoc(R2_KEYS.series, 'series_v1.json', {
+          (await readPublicDoc<{
+            seasons?: Record<string, unknown>[];
+            episodes?: Record<string, unknown>[];
+            deletedSeasonIds?: string[];
+            deletedEpisodeIds?: string[];
+          }>(R2_KEYS.series, 'series_v1.json', true)) || {};
+
+        const existingSeasons = Array.isArray(existing.seasons)
+          ? existing.seasons
+          : SEED_SERIES.seasons.map((s) => ({ ...s })) as Record<string, unknown>[];
+        const existingEpisodes = Array.isArray(existing.episodes)
+          ? existing.episodes
+          : SEED_SERIES.episodes.map((e) => ({ ...e })) as Record<string, unknown>[];
+
+        const seasonMap = new Map<string, Record<string, unknown>>(
+          existingSeasons
+            .filter((s) => s && typeof s === 'object' && String(s.id || '').trim())
+            .map((s) => [String(s.id).trim(), s])
+        );
+        const episodeMap = new Map<string, Record<string, unknown>>(
+          existingEpisodes
+            .filter((ep) => ep && typeof ep === 'object' && String(ep.id || '').trim())
+            .map((ep) => [String(ep.id).trim(), ep])
+        );
+        const deletedSeasonsSet = new Set(
+          Array.isArray(existing.deletedSeasonIds)
+            ? existing.deletedSeasonIds.map((x) => String(x).trim()).filter(Boolean)
+            : []
+        );
+        const deletedEpisodesSet = new Set(
+          Array.isArray(existing.deletedEpisodeIds)
+            ? existing.deletedEpisodeIds.map((x) => String(x).trim()).filter(Boolean)
+            : []
+        );
+
+        const usedExplicitDelta =
+          Array.isArray(body.changedSeasons) ||
+          Array.isArray(body.deletedSeasonIds) ||
+          Array.isArray(body.changedEpisodes) ||
+          Array.isArray(body.deletedEpisodeIds);
+
+        if (usedExplicitDelta) {
+          if (Array.isArray(body.changedSeasons)) {
+            for (const rawSeason of body.changedSeasons) {
+              if (!rawSeason || typeof rawSeason !== 'object') continue;
+              const sId = String(rawSeason.id || '').trim();
+              if (!sId) continue;
+              if (!seasonMap.has(sId)) {
+                const sTitle = String(rawSeason.seriesTitle || 'New Series');
+                const sNum = String(rawSeason.seasonNumber || '1');
+                addedNewNotifications.push({
+                  movieId: sId,
+                  title: `${sTitle} Season ${sNum}`,
+                });
+              }
+              const posterClean = sanitizeAssetUrlServer(rawSeason.poster);
+              seasonMap.set(sId, {
+                ...rawSeason,
+                id: sId,
+                poster: posterClean || String(rawSeason.poster || ''),
+              });
+              deletedSeasonsSet.delete(sId);
+            }
+          }
+          if (Array.isArray(body.deletedSeasonIds)) {
+            for (const rawDelId of body.deletedSeasonIds) {
+              const delId = String(rawDelId).trim();
+              if (!delId) continue;
+              seasonMap.delete(delId);
+              deletedSeasonsSet.add(delId);
+              for (const [epId, ep] of Array.from(episodeMap.entries())) {
+                if (String(ep.seasonId || '').trim() === delId) {
+                  episodeMap.delete(epId);
+                  deletedEpisodesSet.add(epId);
+                }
+              }
+            }
+          }
+          if (Array.isArray(body.changedEpisodes)) {
+            for (const rawEp of body.changedEpisodes) {
+              if (!rawEp || typeof rawEp !== 'object') continue;
+              const epId = String(rawEp.id || '').trim();
+              if (!epId) continue;
+              const videoClean = sanitizeAssetUrlServer(rawEp.video);
+              episodeMap.set(epId, {
+                ...rawEp,
+                id: epId,
+                video: videoClean || String(rawEp.video || ''),
+              });
+              deletedEpisodesSet.delete(epId);
+            }
+          }
+          if (Array.isArray(body.deletedEpisodeIds)) {
+            for (const rawDelId of body.deletedEpisodeIds) {
+              const delId = String(rawDelId).trim();
+              if (!delId) continue;
+              episodeMap.delete(delId);
+              deletedEpisodesSet.add(delId);
+            }
+          }
+        } else {
+          // Legacy full-array callers: merge incoming items safely rather than deleting unseen items
+          if (Array.isArray(body.seasons)) {
+            for (const rawSeason of body.seasons) {
+              if (!rawSeason || typeof rawSeason !== 'object') continue;
+              const sId = String(rawSeason.id || '').trim();
+              if (!sId) continue;
+              seasonMap.set(sId, rawSeason);
+              deletedSeasonsSet.delete(sId);
+            }
+          }
+          if (Array.isArray(body.episodes)) {
+            for (const rawEp of body.episodes) {
+              if (!rawEp || typeof rawEp !== 'object') continue;
+              const epId = String(rawEp.id || '').trim();
+              if (!epId) continue;
+              episodeMap.set(epId, rawEp);
+              deletedEpisodesSet.delete(epId);
+            }
+          }
+        }
+
+        const seriesSaved = await writePublicDoc(R2_KEYS.series, 'series_v1.json', {
           version: 1,
           updatedAt: Date.now(),
-          seasons: Array.isArray(body.seasons) ? body.seasons : existing.seasons || [],
-          episodes: Array.isArray(body.episodes) ? body.episodes : existing.episodes || [],
+          deletedSeasonIds: Array.from(deletedSeasonsSet),
+          deletedEpisodeIds: Array.from(deletedEpisodesSet),
+          seasons: Array.from(seasonMap.values()),
+          episodes: Array.from(episodeMap.values()),
         });
+        if (!seriesSaved) {
+          sendJson(
+            req,
+            res,
+            { ok: false, error: 'Failed to save series & episodes directly to Cloudflare R2.' },
+            500
+          );
+          return;
+        }
       }
 
       if (body.settingsPatch && typeof body.settingsPatch === 'object') {
@@ -2605,12 +3150,20 @@ export function createApiRouter(): express.Router {
           ...prevSettings,
           ...body.settingsPatch,
         };
-        await writePublicDoc(R2_KEYS.settings, 'settings_v1.json', {
+        const settingsSaved = await writePublicDoc(R2_KEYS.settings, 'settings_v1.json', {
           version: 1,
           updatedAt: Date.now(),
           settings: nextSettings,
         });
-        syncSettingsSql(nextSettings);
+        if (!settingsSaved) {
+          sendJson(
+            req,
+            res,
+            { ok: false, error: 'Failed to save settings directly to Cloudflare R2.' },
+            500
+          );
+          return;
+        }
       }
 
       if (Array.isArray(body.banners) || Array.isArray(body.liveTvChannels)) {
@@ -2620,7 +3173,7 @@ export function createApiRouter(): express.Router {
             'media_v1.json',
             true
           )) || {};
-        await writePublicDoc(R2_KEYS.media, 'media_v1.json', {
+        const mediaSaved = await writePublicDoc(R2_KEYS.media, 'media_v1.json', {
           version: 1,
           updatedAt: Date.now(),
           banners: Array.isArray(body.banners) ? body.banners : existingMedia.banners || [],
@@ -2628,6 +3181,15 @@ export function createApiRouter(): express.Router {
             ? body.liveTvChannels
             : existingMedia.liveTvChannels || [],
         });
+        if (!mediaSaved) {
+          sendJson(
+            req,
+            res,
+            { ok: false, error: 'Failed to save banners/Live TV directly to Cloudflare R2.' },
+            500
+          );
+          return;
+        }
       }
 
       if (body.likesPatch || body.commentsPatch) {
@@ -2636,11 +3198,29 @@ export function createApiRouter(): express.Router {
             likes?: Record<string, unknown>;
             comments?: Record<string, unknown>;
           }>(R2_KEYS.social, 'social_v1.json', true)) || {};
-        await writePublicDoc(R2_KEYS.social, 'social_v1.json', {
+        const socialSaved = await writePublicDoc(R2_KEYS.social, 'social_v1.json', {
           version: 1,
           updatedAt: Date.now(),
           likes: { ...(existingSocial.likes || {}), ...(body.likesPatch || {}) },
           comments: { ...(existingSocial.comments || {}), ...(body.commentsPatch || {}) },
+        });
+        if (!socialSaved) {
+          sendJson(
+            req,
+            res,
+            { ok: false, error: 'Failed to save likes/comments directly to Cloudflare R2.' },
+            500
+          );
+          return;
+        }
+      }
+
+      for (const notif of addedNewNotifications) {
+        await pushNotificationEntry({
+          type: 'new_release',
+          title: 'New Release',
+          message: `🔥 NEW: ${notif.title} is now on VJ Emma`,
+          movieId: notif.movieId,
         });
       }
 
@@ -2663,13 +3243,56 @@ export function createApiRouter(): express.Router {
   // =========================================================================
   router.get('/download-url', async (req: ExpressRequest, res: ExpressResponse) => {
     try {
+      const rawKey = String(req.query.key || '').trim();
+      const rawUrl = String(req.query.url || '').trim();
+      const rawFilename = String(req.query.filename || '').trim();
+      const rawItemId = String(req.query.itemId || '').trim();
+
+      // Identify catalog item to enforce VVIP / FREE access accurately
+      const catalog = await loadCatalogAll(false).catch(() => null);
+      let matchedCatalogItem: Record<string, unknown> | null = null;
+      if (catalog) {
+        if (rawItemId) {
+          matchedCatalogItem =
+            catalog.movies.find((m) => String(m.id) === rawItemId) ||
+            (catalog.seasons.find(
+              (s) => s && typeof s === 'object' && String((s as Record<string, unknown>).id) === rawItemId
+            ) as Record<string, unknown> | undefined) ||
+            null;
+        }
+        if (!matchedCatalogItem && rawUrl) {
+          matchedCatalogItem =
+            catalog.movies.find((m) => String(m.video || m.videoUrl || '').trim() === rawUrl) || null;
+          if (!matchedCatalogItem) {
+            const matchedEp = catalog.episodes.find(
+              (ep) =>
+                ep &&
+                typeof ep === 'object' &&
+                String((ep as Record<string, unknown>).video || '').trim() === rawUrl
+            ) as Record<string, unknown> | undefined;
+            if (matchedEp?.seasonId) {
+              matchedCatalogItem =
+                (catalog.seasons.find(
+                  (s) =>
+                    s &&
+                    typeof s === 'object' &&
+                    String((s as Record<string, unknown>).id) === String(matchedEp.seasonId)
+                ) as Record<string, unknown> | undefined) || null;
+            }
+          }
+        }
+      }
+
+      const isItemFree = itemHasFreeTag(matchedCatalogItem);
+      const isItemVvip = itemHasVvipTag(matchedCatalogItem);
+
       const auth = await verifyAnyUserToken(req);
-      if (!auth.ok) {
+      if (!auth.ok && !isItemFree) {
         sendJson(req, res, { ok: false, error: 'Please sign in to download movies.' }, 401);
         return;
       }
 
-      if (!auth.isAdmin) {
+      if (auth.ok && !auth.isAdmin) {
         const [users, allPayments] = await Promise.all([
           loadUsersList(false).catch(() => [] as StoredUser[]),
           loadPaymentsList(true).catch(() => [] as PaymentRow[]),
@@ -2702,20 +3325,35 @@ export function createApiRouter(): express.Router {
         }
         const now = Date.now();
         const activePr = prRows.find((r) => r.status === 'approved' && r.expiry > now);
-        if (!activePr) {
+        if (!isItemFree && !activePr) {
           sendJson(
             req,
             res,
-            { ok: false, error: 'Pay to Download: Please subscribe to download.' },
+            {
+              ok: false,
+              requiresVvip: isItemVvip,
+              error: isItemVvip
+                ? 'Upgrade to VVIP to watch or download VVIP Exclusive movies.'
+                : 'Pay to Download: Please subscribe to download.',
+            },
+            403
+          );
+          return;
+        }
+        if (isItemVvip && activePr && !String(activePr.plan || '').toLowerCase().includes('vvip')) {
+          sendJson(
+            req,
+            res,
+            {
+              ok: false,
+              requiresVvip: true,
+              error: 'Upgrade to VVIP: This movie is VVIP Only.',
+            },
             403
           );
           return;
         }
       }
-
-      const rawKey = String(req.query.key || '').trim();
-      const rawUrl = String(req.query.url || '').trim();
-      const rawFilename = String(req.query.filename || '').trim();
 
       const cfg = await readIntegrationsConfig(true);
       const r2Err = validateR2Config(cfg.r2);
@@ -3809,6 +4447,9 @@ export function createApiRouter(): express.Router {
         if (lower.includes('week')) {
           serverAmount = Number(settingsObj.priceWeekly || SEED_SETTINGS.priceWeekly || 5000);
           serverDays = 7;
+        } else if (lower.includes('vvip')) {
+          serverAmount = Number(settingsObj.priceVvip || SEED_SETTINGS.priceVvip || 50000);
+          serverDays = 30;
         } else if (lower.includes('vip')) {
           serverAmount = Number(settingsObj.priceVip || SEED_SETTINGS.priceVip || 30000);
           serverDays = 30;
@@ -3977,7 +4618,494 @@ export function createApiRouter(): express.Router {
   });
 
   // =========================================================================
-  // SERVER-SIDE USER & UPLOAD STATE (NO BROWSER LOCALSTORAGE)
+  // COMMENTS (NAME + COMMENT + TIME + LIKES + ADMIN DELETE) — R2 ONLY
+  // =========================================================================
+  router.post('/comments', async (req: ExpressRequest, res: ExpressResponse) => {
+    try {
+      const body = (req.body || {}) as {
+        itemId?: string;
+        author?: string;
+        text?: string;
+      };
+      const itemId = String(body.itemId || '').trim().slice(0, 120);
+      const author = String(body.author || 'Guest').trim().slice(0, 60) || 'Guest';
+      const text = String(body.text || '').trim().slice(0, 800);
+      if (!itemId || !text) {
+        sendJson(req, res, { ok: false, error: 'Comment text and movie id are required.' }, 400);
+        return;
+      }
+
+      const ownerKey = await resolveOwnerKey(req, res, true);
+      const existingSocial =
+        (await readPublicDoc<{
+          likes?: Record<string, unknown>;
+          comments?: Record<string, StoredCommentItem[]>;
+        }>(R2_KEYS.social, 'social_v1.json', true)) || {};
+
+      const existingComments = { ...(existingSocial.comments || {}) };
+      const itemList = Array.isArray(existingComments[itemId]) ? [...existingComments[itemId]] : [];
+      const newComment: StoredCommentItem = {
+        id: `cmt_${crypto.randomUUID()}`,
+        author,
+        text,
+        time: Date.now(),
+        likesCount: 0,
+        likedBy: [],
+        userKey: ownerKey,
+      };
+      itemList.push(newComment);
+      existingComments[itemId] = itemList;
+
+      const saved = await writePublicDoc(R2_KEYS.social, 'social_v1.json', {
+        version: 1,
+        updatedAt: Date.now(),
+        likes: existingSocial.likes || {},
+        comments: existingComments,
+      });
+      if (!saved) {
+        sendJson(
+          req,
+          res,
+          { ok: false, error: 'Failed to save comment directly to Cloudflare R2.' },
+          500
+        );
+        return;
+      }
+
+      const highlights = await recordStatsActivity({
+        commentUserKey: ownerKey,
+        displayName: author,
+      }).catch(() => null);
+      await bumpAppVersion();
+
+      sendJson(req, res, {
+        ok: true,
+        comment: newComment,
+        comments: itemList,
+        ...(highlights ? { topFans: highlights.topFans } : {}),
+      });
+    } catch (err) {
+      sendJson(
+        req,
+        res,
+        { ok: false, error: err instanceof Error ? err.message : 'Failed to post comment.' },
+        400
+      );
+    }
+  });
+
+  router.post('/comments/like', async (req: ExpressRequest, res: ExpressResponse) => {
+    try {
+      const body = (req.body || {}) as {
+        itemId?: string;
+        commentId?: string;
+        index?: number;
+      };
+      const itemId = String(body.itemId || '').trim().slice(0, 120);
+      const commentId = String(body.commentId || '').trim();
+      const index = Number(body.index ?? -1);
+      if (!itemId) {
+        sendJson(req, res, { ok: false, error: 'Movie id is required.' }, 400);
+        return;
+      }
+      const ownerKey = await resolveOwnerKey(req, res, true);
+      const existingSocial =
+        (await readPublicDoc<{
+          likes?: Record<string, unknown>;
+          comments?: Record<string, StoredCommentItem[]>;
+        }>(R2_KEYS.social, 'social_v1.json', true)) || {};
+
+      const existingComments = { ...(existingSocial.comments || {}) };
+      const itemList = Array.isArray(existingComments[itemId]) ? [...existingComments[itemId]] : [];
+      const targetIdx = commentId
+        ? itemList.findIndex((c) => c.id === commentId)
+        : index >= 0 && index < itemList.length
+          ? index
+          : -1;
+      if (targetIdx === -1) {
+        sendJson(req, res, { ok: false, error: 'Comment not found.' }, 404);
+        return;
+      }
+
+      const prev = itemList[targetIdx];
+      const prevLikedBy = Array.isArray(prev.likedBy) ? [...prev.likedBy] : [];
+      const already = prevLikedBy.includes(ownerKey);
+      const nextLikedBy = already
+        ? prevLikedBy.filter((k) => k !== ownerKey)
+        : [...prevLikedBy, ownerKey];
+      itemList[targetIdx] = {
+        ...prev,
+        id: prev.id || `cmt_${targetIdx}_${prev.time}`,
+        likedBy: nextLikedBy,
+        likesCount: nextLikedBy.length,
+      };
+      existingComments[itemId] = itemList;
+
+      const saved = await writePublicDoc(R2_KEYS.social, 'social_v1.json', {
+        version: 1,
+        updatedAt: Date.now(),
+        likes: existingSocial.likes || {},
+        comments: existingComments,
+      });
+      if (!saved) {
+        sendJson(req, res, { ok: false, error: 'Failed to save like to Cloudflare R2.' }, 500);
+        return;
+      }
+
+      sendJson(req, res, { ok: true, comments: itemList });
+    } catch (err) {
+      sendJson(
+        req,
+        res,
+        { ok: false, error: err instanceof Error ? err.message : 'Failed to like comment.' },
+        400
+      );
+    }
+  });
+
+  router.delete('/comments', async (req: ExpressRequest, res: ExpressResponse) => {
+    try {
+      const auth = await verifyAdminToken(req);
+      if (!auth.ok) {
+        sendJson(req, res, { ok: false, error: 'Admin authentication required.' }, 401);
+        return;
+      }
+      const body = (req.body || {}) as {
+        itemId?: string;
+        commentId?: string;
+        index?: number;
+      };
+      const itemId = String(body.itemId || req.query.itemId || '').trim().slice(0, 120);
+      const commentId = String(body.commentId || req.query.commentId || '').trim();
+      const index = Number(body.index ?? req.query.index ?? -1);
+      if (!itemId) {
+        sendJson(req, res, { ok: false, error: 'Movie id is required.' }, 400);
+        return;
+      }
+
+      const existingSocial =
+        (await readPublicDoc<{
+          likes?: Record<string, unknown>;
+          comments?: Record<string, StoredCommentItem[]>;
+        }>(R2_KEYS.social, 'social_v1.json', true)) || {};
+
+      const existingComments = { ...(existingSocial.comments || {}) };
+      const itemList = Array.isArray(existingComments[itemId]) ? [...existingComments[itemId]] : [];
+      const nextList = commentId
+        ? itemList.filter((c, i) => (c.id ? c.id !== commentId : i !== index))
+        : index >= 0 && index < itemList.length
+          ? itemList.filter((_, i) => i !== index)
+          : itemList;
+
+      existingComments[itemId] = nextList;
+      const saved = await writePublicDoc(R2_KEYS.social, 'social_v1.json', {
+        version: 1,
+        updatedAt: Date.now(),
+        likes: existingSocial.likes || {},
+        comments: existingComments,
+      });
+      if (!saved) {
+        sendJson(req, res, { ok: false, error: 'Failed to delete comment from Cloudflare R2.' }, 500);
+        return;
+      }
+      await bumpAppVersion();
+      sendJson(req, res, { ok: true, comments: nextList });
+    } catch (err) {
+      sendJson(
+        req,
+        res,
+        { ok: false, error: err instanceof Error ? err.message : 'Failed to delete comment.' },
+        400
+      );
+    }
+  });
+
+  // =========================================================================
+  // MOVIE REQUEST WALL (PUBLIC WALL + LIKES + ADMIN STATUS) — R2 ONLY
+  // =========================================================================
+  router.get('/requests', async (req: ExpressRequest, res: ExpressResponse) => {
+    const doc = await loadRequestsDoc(true).catch(() => ({ requests: [] }));
+    sendJson(req, res, { ok: true, requests: doc.requests });
+  });
+
+  router.post('/requests', async (req: ExpressRequest, res: ExpressResponse) => {
+    try {
+      const body = (req.body || {}) as {
+        title?: string;
+        message?: string;
+        requesterName?: string;
+      };
+      const title = String(body.title || '').trim().slice(0, 120);
+      const message = String(body.message || '').trim().slice(0, 500);
+      const requesterName = String(body.requesterName || 'Customer').trim().slice(0, 60) || 'Customer';
+      if (!title) {
+        sendJson(req, res, { ok: false, error: 'Please enter the Movie / Series Name.' }, 400);
+        return;
+      }
+      const ownerKey = await resolveOwnerKey(req, res, true);
+      const doc = await loadRequestsDoc(true);
+      const now = Date.now();
+      const newReq: StoredMovieRequest = {
+        id: `req_${crypto.randomUUID()}`,
+        title,
+        message,
+        requesterName,
+        userKey: ownerKey,
+        status: 'pending',
+        likesCount: 0,
+        likedBy: [],
+        createdAt: now,
+        updatedAt: now,
+      };
+      const nextRequests = [newReq, ...doc.requests].slice(0, 300);
+      const saved = await saveRequestsDoc(nextRequests);
+      if (!saved) {
+        sendJson(
+          req,
+          res,
+          { ok: false, error: 'Failed to save movie request directly to Cloudflare R2.' },
+          500
+        );
+        return;
+      }
+      await bumpAppVersion();
+      sendJson(req, res, { ok: true, request: newReq, requests: nextRequests }, 201);
+    } catch (err) {
+      sendJson(
+        req,
+        res,
+        { ok: false, error: err instanceof Error ? err.message : 'Failed to submit movie request.' },
+        400
+      );
+    }
+  });
+
+  router.post('/requests/:id/like', async (req: ExpressRequest, res: ExpressResponse) => {
+    try {
+      const reqId = String(req.params.id || '').trim();
+      if (!reqId) {
+        sendJson(req, res, { ok: false, error: 'Request ID is required.' }, 400);
+        return;
+      }
+      const ownerKey = await resolveOwnerKey(req, res, true);
+      const doc = await loadRequestsDoc(true);
+      const idx = doc.requests.findIndex((r) => r.id === reqId);
+      if (idx === -1) {
+        sendJson(req, res, { ok: false, error: 'Movie request not found.' }, 404);
+        return;
+      }
+      const prev = doc.requests[idx];
+      const likedBy = Array.isArray(prev.likedBy) ? [...prev.likedBy] : [];
+      const already = likedBy.includes(ownerKey);
+      const nextLikedBy = already ? likedBy.filter((k) => k !== ownerKey) : [...likedBy, ownerKey];
+      const updated: StoredMovieRequest = {
+        ...prev,
+        likedBy: nextLikedBy,
+        likesCount: nextLikedBy.length,
+        updatedAt: Date.now(),
+      };
+      const nextRequests = [...doc.requests];
+      nextRequests[idx] = updated;
+
+      const saved = await saveRequestsDoc(nextRequests);
+      if (!saved) {
+        sendJson(req, res, { ok: false, error: 'Failed to save like directly to Cloudflare R2.' }, 500);
+        return;
+      }
+      sendJson(req, res, { ok: true, request: updated, requests: nextRequests });
+    } catch (err) {
+      sendJson(
+        req,
+        res,
+        { ok: false, error: err instanceof Error ? err.message : 'Failed to like request.' },
+        400
+      );
+    }
+  });
+
+  router.patch('/requests/:id', async (req: ExpressRequest, res: ExpressResponse) => {
+    try {
+      const auth = await verifyAdminToken(req);
+      if (!auth.ok) {
+        sendJson(req, res, { ok: false, error: 'Admin authentication required.' }, 401);
+        return;
+      }
+      const reqId = String(req.params.id || '').trim();
+      const body = (req.body || {}) as { status?: string };
+      const status =
+        body.status === 'working' || body.status === 'added' ? body.status : 'pending';
+
+      const doc = await loadRequestsDoc(true);
+      const idx = doc.requests.findIndex((r) => r.id === reqId);
+      if (idx === -1) {
+        sendJson(req, res, { ok: false, error: 'Movie request not found.' }, 404);
+        return;
+      }
+      const prev = doc.requests[idx];
+      const updated: StoredMovieRequest = {
+        ...prev,
+        status,
+        updatedAt: Date.now(),
+      };
+      const nextRequests = [...doc.requests];
+      nextRequests[idx] = updated;
+
+      const saved = await saveRequestsDoc(nextRequests);
+      if (!saved) {
+        sendJson(req, res, { ok: false, error: 'Failed to update request in Cloudflare R2.' }, 500);
+        return;
+      }
+      if (status === 'added' && prev.status !== 'added') {
+        await pushNotificationEntry({
+          type: 'request_added',
+          title: 'Requested Movie Added ✅',
+          message: `✅ Added: "${prev.title}" requested by ${prev.requesterName || 'Customer'} is now on VJ Emma!`,
+          requestId: prev.id,
+          targetUserKey: prev.userKey,
+        });
+      }
+      await bumpAppVersion();
+      sendJson(req, res, { ok: true, request: updated, requests: nextRequests });
+    } catch (err) {
+      sendJson(
+        req,
+        res,
+        { ok: false, error: err instanceof Error ? err.message : 'Failed to update request.' },
+        400
+      );
+    }
+  });
+
+  router.delete('/requests/:id', async (req: ExpressRequest, res: ExpressResponse) => {
+    try {
+      const auth = await verifyAdminToken(req);
+      if (!auth.ok) {
+        sendJson(req, res, { ok: false, error: 'Admin authentication required.' }, 401);
+        return;
+      }
+      const reqId = String(req.params.id || '').trim();
+      const doc = await loadRequestsDoc(true);
+      const nextRequests = doc.requests.filter((r) => r.id !== reqId);
+      const saved = await saveRequestsDoc(nextRequests);
+      if (!saved) {
+        sendJson(req, res, { ok: false, error: 'Failed to delete request from Cloudflare R2.' }, 500);
+        return;
+      }
+      await bumpAppVersion();
+      sendJson(req, res, { ok: true, requests: nextRequests });
+    } catch (err) {
+      sendJson(
+        req,
+        res,
+        { ok: false, error: err instanceof Error ? err.message : 'Failed to delete request.' },
+        400
+      );
+    }
+  });
+
+  // =========================================================================
+  // NOTIFICATIONS, COMING SOON ALERTS, STATS (TRENDING TODAY & TOP FANS)
+  // =========================================================================
+  router.get('/notifications', async (req: ExpressRequest, res: ExpressResponse) => {
+    const ownerKey = await resolveOwnerKey(req, res, false);
+    const doc = await loadNotificationsDoc(true).catch(() => ({
+      notifications: [],
+      comingSoonAlerts: {},
+    }));
+    const comingSoonAlertIds = ownerKey
+      ? Object.entries(doc.comingSoonAlerts || {})
+          .filter(([, keys]) => Array.isArray(keys) && keys.includes(ownerKey))
+          .map(([movieId]) => movieId)
+      : [];
+    sendJson(req, res, {
+      ok: true,
+      notifications: doc.notifications,
+      comingSoonAlertIds,
+    });
+  });
+
+  router.post('/coming-soon/notify', async (req: ExpressRequest, res: ExpressResponse) => {
+    try {
+      const body = (req.body || {}) as { movieId?: string; title?: string };
+      const movieId = String(body.movieId || '').trim().slice(0, 120);
+      if (!movieId) {
+        sendJson(req, res, { ok: false, error: 'Missing movieId.' }, 400);
+        return;
+      }
+      const ownerKey = await resolveOwnerKey(req, res, true);
+      const doc = await loadNotificationsDoc(true);
+      const alertsMap = { ...(doc.comingSoonAlerts || {}) };
+      const existingKeys = Array.isArray(alertsMap[movieId]) ? [...alertsMap[movieId]] : [];
+      const already = existingKeys.includes(ownerKey);
+      const nextKeys = already
+        ? existingKeys.filter((k) => k !== ownerKey)
+        : [...existingKeys, ownerKey];
+      alertsMap[movieId] = nextKeys;
+
+      const saved = await writePublicDoc<NotificationsDoc>(
+        R2_KEYS.notifications,
+        'notifications_v1.json',
+        {
+          version: 1,
+          updatedAt: Date.now(),
+          notifications: doc.notifications,
+          comingSoonAlerts: alertsMap,
+        }
+      );
+      if (!saved) {
+        sendJson(req, res, { ok: false, error: 'Failed to save alert preference to R2.' }, 500);
+        return;
+      }
+      const comingSoonAlertIds = Object.entries(alertsMap)
+        .filter(([, keys]) => Array.isArray(keys) && keys.includes(ownerKey))
+        .map(([id]) => id);
+      sendJson(req, res, {
+        ok: true,
+        subscribed: !already,
+        comingSoonAlertIds,
+      });
+    } catch (err) {
+      sendJson(
+        req,
+        res,
+        { ok: false, error: err instanceof Error ? err.message : 'Failed to toggle alert.' },
+        400
+      );
+    }
+  });
+
+  router.post('/stats/download', async (req: ExpressRequest, res: ExpressResponse) => {
+    try {
+      const body = (req.body || {}) as { itemId?: string; displayName?: string };
+      const itemId = String(body.itemId || '').trim().slice(0, 120);
+      if (!itemId) {
+        sendJson(req, res, { ok: false, error: 'itemId is required.' }, 400);
+        return;
+      }
+      const ownerKey = await resolveOwnerKey(req, res, true);
+      const displayName = String(body.displayName || '').trim().slice(0, 60);
+      const highlights = await recordStatsActivity({
+        downloadItemId: itemId,
+        downloadUserKey: ownerKey,
+        displayName,
+      });
+      sendJson(req, res, { ok: true, ...highlights });
+    } catch {
+      sendJson(req, res, { ok: true });
+    }
+  });
+
+  router.get('/highlights', async (req: ExpressRequest, res: ExpressResponse) => {
+    const stats = await loadStatsDoc(false).catch(() => ({
+      dailyDownloads: {},
+      totalDownloads: {},
+      userActivity: {},
+    }));
+    sendJson(req, res, { ok: true, ...buildHighlightsFromStats(stats) });
+  });
+
+  // =========================================================================
+  // SERVER-SIDE USER & UPLOAD STATE (ALL CLOUDFLARE R2 — NO LOCAL STORAGE)
   // =========================================================================
   router.get('/watch-progress', async (req: ExpressRequest, res: ExpressResponse) => {
     const mediaKey = String(req.query.mediaKey || '').trim().slice(0, 400);
@@ -3990,7 +5118,12 @@ export function createApiRouter(): express.Router {
       sendJson(req, res, { ok: true, timeSec: 0, durationSec: 0 });
       return;
     }
-    const saved = getWatchProgress(ownerKey, mediaKey);
+    const doc = await readPublicDoc<WatchProgressDoc>(
+      R2_KEYS.watchProgress,
+      'watch_progress_v1.json',
+      false
+    ).catch(() => null);
+    const saved = doc?.byOwner?.[ownerKey]?.[mediaKey];
     sendJson(req, res, {
       ok: true,
       timeSec: saved?.timeSec || 0,
@@ -3998,9 +5131,34 @@ export function createApiRouter(): express.Router {
     });
   });
 
+  router.get('/watch-progress/list', async (req: ExpressRequest, res: ExpressResponse) => {
+    const ownerKey = await resolveOwnerKey(req, res, false);
+    if (!ownerKey) {
+      sendJson(req, res, { ok: true, entries: [] });
+      return;
+    }
+    const doc = await readPublicDoc<WatchProgressDoc>(
+      R2_KEYS.watchProgress,
+      'watch_progress_v1.json',
+      false
+    ).catch(() => null);
+    const userMap = doc?.byOwner?.[ownerKey] || {};
+    const entries = Object.values(userMap).sort(
+      (a, b) => Number(b.updatedAt || 0) - Number(a.updatedAt || 0)
+    );
+    sendJson(req, res, { ok: true, entries });
+  });
+
   router.post('/watch-progress', async (req: ExpressRequest, res: ExpressResponse) => {
     const body = (req.body || {}) as {
       mediaKey?: string;
+      itemId?: string;
+      kind?: 'movie' | 'episode';
+      seasonId?: string;
+      episodeId?: string;
+      episodeNumber?: number;
+      title?: string;
+      poster?: string;
       timeSec?: number;
       durationSec?: number;
     };
@@ -4012,13 +5170,102 @@ export function createApiRouter(): express.Router {
       return;
     }
     const ownerKey = await resolveOwnerKey(req, res, true);
-    setWatchProgress(
-      ownerKey,
+    const doc =
+      (await readPublicDoc<WatchProgressDoc>(
+        R2_KEYS.watchProgress,
+        'watch_progress_v1.json',
+        true
+      )) || { version: 1, byOwner: {} };
+
+    const byOwner = { ...(doc.byOwner || {}) };
+    const prevUserMap = { ...(byOwner[ownerKey] || {}) };
+    const existingEntry = prevUserMap[mediaKey];
+    prevUserMap[mediaKey] = {
       mediaKey,
-      Math.max(0, timeSec),
-      Number.isFinite(durationSec) && durationSec > 0 ? durationSec : 0
+      itemId: String(body.itemId || existingEntry?.itemId || mediaKey).slice(0, 120),
+      kind: body.kind === 'episode' || existingEntry?.kind === 'episode' ? 'episode' : 'movie',
+      ...(body.seasonId || existingEntry?.seasonId
+        ? { seasonId: String(body.seasonId || existingEntry?.seasonId).slice(0, 120) }
+        : {}),
+      ...(body.episodeId || existingEntry?.episodeId
+        ? { episodeId: String(body.episodeId || existingEntry?.episodeId).slice(0, 120) }
+        : {}),
+      ...(Number.isFinite(Number(body.episodeNumber ?? existingEntry?.episodeNumber))
+        ? { episodeNumber: Number(body.episodeNumber ?? existingEntry?.episodeNumber) }
+        : {}),
+      title: String(body.title || existingEntry?.title || '').slice(0, 160),
+      poster: String(body.poster || existingEntry?.poster || '').slice(0, 400),
+      timeSec: Math.max(0, timeSec),
+      durationSec: Number.isFinite(durationSec) && durationSec > 0 ? durationSec : 0,
+      updatedAt: Date.now(),
+    };
+    byOwner[ownerKey] = prevUserMap;
+
+    const saved = await writePublicDoc<WatchProgressDoc>(
+      R2_KEYS.watchProgress,
+      'watch_progress_v1.json',
+      { version: 1, updatedAt: Date.now(), byOwner }
     );
-    sendJson(req, res, { ok: true });
+    if (!saved) {
+      sendJson(req, res, { ok: false, error: 'Failed to save watch progress to R2.' }, 500);
+      return;
+    }
+    sendJson(req, res, { ok: true, entry: prevUserMap[mediaKey] });
+  });
+
+  router.get('/my-list', async (req: ExpressRequest, res: ExpressResponse) => {
+    const ownerKey = await resolveOwnerKey(req, res, false);
+    if (!ownerKey) {
+      sendJson(req, res, { ok: true, items: [] });
+      return;
+    }
+    const doc = await readPublicDoc<UserListsDoc>(
+      R2_KEYS.userLists,
+      'user_lists_v1.json',
+      false
+    ).catch(() => null);
+    const items = doc?.lists?.[ownerKey];
+    sendJson(req, res, { ok: true, items: Array.isArray(items) ? items : [] });
+  });
+
+  router.post('/my-list/toggle', async (req: ExpressRequest, res: ExpressResponse) => {
+    try {
+      const body = (req.body || {}) as { itemId?: string };
+      const itemId = String(body.itemId || '').trim().slice(0, 120);
+      if (!itemId) {
+        sendJson(req, res, { ok: false, error: 'itemId is required.' }, 400);
+        return;
+      }
+      const ownerKey = await resolveOwnerKey(req, res, true);
+      const doc =
+        (await readPublicDoc<UserListsDoc>(R2_KEYS.userLists, 'user_lists_v1.json', true)) || {
+          version: 1,
+          lists: {},
+        };
+      const lists = { ...(doc.lists || {}) };
+      const prev = Array.isArray(lists[ownerKey]) ? [...lists[ownerKey]] : [];
+      const exists = prev.includes(itemId);
+      const next = exists ? prev.filter((id) => id !== itemId) : [itemId, ...prev].slice(0, 200);
+      lists[ownerKey] = next;
+
+      const saved = await writePublicDoc<UserListsDoc>(R2_KEYS.userLists, 'user_lists_v1.json', {
+        version: 1,
+        updatedAt: Date.now(),
+        lists,
+      });
+      if (!saved) {
+        sendJson(req, res, { ok: false, error: 'Failed to save My List to Cloudflare R2.' }, 500);
+        return;
+      }
+      sendJson(req, res, { ok: true, saved: !exists, items: next });
+    } catch (err) {
+      sendJson(
+        req,
+        res,
+        { ok: false, error: err instanceof Error ? err.message : 'Failed to update My List.' },
+        400
+      );
+    }
   });
 
   router.get('/user/cart', async (req: ExpressRequest, res: ExpressResponse) => {
@@ -4027,7 +5274,12 @@ export function createApiRouter(): express.Router {
       sendJson(req, res, { ok: true, items: [] });
       return;
     }
-    const items = getUserCart<string[]>(ownerKey);
+    const doc = await readPublicDoc<UserListsDoc>(
+      R2_KEYS.userLists,
+      'user_lists_v1.json',
+      false
+    ).catch(() => null);
+    const items = doc?.lists?.[ownerKey];
     sendJson(req, res, { ok: true, items: Array.isArray(items) ? items : [] });
   });
 
@@ -4040,7 +5292,21 @@ export function createApiRouter(): express.Router {
           .slice(0, 100)
       : [];
     const ownerKey = await resolveOwnerKey(req, res, true);
-    setUserCart(ownerKey, cleanItems);
+    const doc =
+      (await readPublicDoc<UserListsDoc>(R2_KEYS.userLists, 'user_lists_v1.json', true)) || {
+        version: 1,
+        lists: {},
+      };
+    const lists = { ...(doc.lists || {}), [ownerKey]: cleanItems };
+    const saved = await writePublicDoc<UserListsDoc>(R2_KEYS.userLists, 'user_lists_v1.json', {
+      version: 1,
+      updatedAt: Date.now(),
+      lists,
+    });
+    if (!saved) {
+      sendJson(req, res, { ok: false, error: 'Failed to save list to Cloudflare R2.' }, 500);
+      return;
+    }
     sendJson(req, res, { ok: true, items: cleanItems });
   });
 
@@ -4050,18 +5316,24 @@ export function createApiRouter(): express.Router {
       sendJson(req, res, { ok: true, pending: null });
       return;
     }
-    const pending = getPesapalPending<{
-      orderTrackingId?: string;
-      merchantReference?: string;
-      planName?: string;
-      createdAt?: number;
-    }>(ownerKey);
+    const doc = await readPrivateDoc<PesapalPendingDoc>(
+      R2_KEYS.pesapalPending,
+      'pesapal_pending_v1.json',
+      false
+    ).catch(() => null);
+    const pending = doc?.byOwner?.[ownerKey] || null;
     if (
       pending &&
       pending.createdAt &&
       Date.now() - Number(pending.createdAt) > 24 * 60 * 60 * 1000
     ) {
-      deletePesapalPending(ownerKey);
+      const nextByOwner = { ...(doc?.byOwner || {}) };
+      delete nextByOwner[ownerKey];
+      await writePrivateDoc<PesapalPendingDoc>(
+        R2_KEYS.pesapalPending,
+        'pesapal_pending_v1.json',
+        { version: 1, updatedAt: Date.now(), byOwner: nextByOwner }
+      ).catch(() => {});
       sendJson(req, res, { ok: true, pending: null });
       return;
     }
@@ -4082,20 +5354,44 @@ export function createApiRouter(): express.Router {
       return;
     }
     const ownerKey = await resolveOwnerKey(req, res, true);
-    const pending = {
+    const pending: PesapalPendingRecord = {
       orderTrackingId,
       merchantReference,
       planName,
       createdAt: Date.now(),
     };
-    setPesapalPending(ownerKey, pending);
+    const doc =
+      (await readPrivateDoc<PesapalPendingDoc>(
+        R2_KEYS.pesapalPending,
+        'pesapal_pending_v1.json',
+        true
+      )) || { version: 1, byOwner: {} };
+    const nextByOwner = { ...(doc.byOwner || {}), [ownerKey]: pending };
+    await writePrivateDoc<PesapalPendingDoc>(
+      R2_KEYS.pesapalPending,
+      'pesapal_pending_v1.json',
+      { version: 1, updatedAt: Date.now(), byOwner: nextByOwner }
+    );
     sendJson(req, res, { ok: true, pending });
   });
 
   router.delete('/pesapal/pending', async (req: ExpressRequest, res: ExpressResponse) => {
     const ownerKey = await resolveOwnerKey(req, res, false);
     if (ownerKey) {
-      deletePesapalPending(ownerKey);
+      const doc = await readPrivateDoc<PesapalPendingDoc>(
+        R2_KEYS.pesapalPending,
+        'pesapal_pending_v1.json',
+        true
+      ).catch(() => null);
+      if (doc?.byOwner?.[ownerKey]) {
+        const nextByOwner = { ...doc.byOwner };
+        delete nextByOwner[ownerKey];
+        await writePrivateDoc<PesapalPendingDoc>(
+          R2_KEYS.pesapalPending,
+          'pesapal_pending_v1.json',
+          { version: 1, updatedAt: Date.now(), byOwner: nextByOwner }
+        ).catch(() => {});
+      }
     }
     sendJson(req, res, { ok: true });
   });
@@ -4111,8 +5407,13 @@ export function createApiRouter(): express.Router {
       sendJson(req, res, { ok: true, resume: null });
       return;
     }
-    const resume = getUploadResume<Record<string, unknown>>(fp);
-    sendJson(req, res, { ok: true, resume: resume || null });
+    const doc = await readPrivateDoc<UploadResumesDoc>(
+      R2_KEYS.uploadResumes,
+      'upload_resumes_v1.json',
+      false
+    ).catch(() => null);
+    const resume = doc?.resumes?.[fp] || null;
+    sendJson(req, res, { ok: true, resume });
   });
 
   router.post('/upload/resume', async (req: ExpressRequest, res: ExpressResponse) => {
@@ -4129,7 +5430,14 @@ export function createApiRouter(): express.Router {
       sendJson(req, res, { ok: false, error: 'Missing resume fingerprint, key, or uploadId.' }, 400);
       return;
     }
-    setUploadResume(fp, {
+    const doc =
+      (await readPrivateDoc<UploadResumesDoc>(
+        R2_KEYS.uploadResumes,
+        'upload_resumes_v1.json',
+        true
+      )) || { version: 1, resumes: {} };
+    const resumes = { ...(doc.resumes || {}) };
+    resumes[fp] = {
       key,
       uploadId,
       publicUrl: String(body.publicUrl || ''),
@@ -4138,7 +5446,12 @@ export function createApiRouter(): express.Router {
       chunkSize: Number(body.chunkSize || 0),
       completedParts: Array.isArray(body.completedParts) ? body.completedParts : [],
       updatedAt: Date.now(),
-    });
+    };
+    await writePrivateDoc<UploadResumesDoc>(
+      R2_KEYS.uploadResumes,
+      'upload_resumes_v1.json',
+      { version: 1, updatedAt: Date.now(), resumes }
+    );
     sendJson(req, res, { ok: true });
   });
 
@@ -4150,7 +5463,20 @@ export function createApiRouter(): express.Router {
     }
     const fp = String(req.query.fingerprint || '').trim().slice(0, 200);
     if (fp) {
-      deleteUploadResume(fp);
+      const doc = await readPrivateDoc<UploadResumesDoc>(
+        R2_KEYS.uploadResumes,
+        'upload_resumes_v1.json',
+        true
+      ).catch(() => null);
+      if (doc?.resumes?.[fp]) {
+        const resumes = { ...doc.resumes };
+        delete resumes[fp];
+        await writePrivateDoc<UploadResumesDoc>(
+          R2_KEYS.uploadResumes,
+          'upload_resumes_v1.json',
+          { version: 1, updatedAt: Date.now(), resumes }
+        ).catch(() => {});
+      }
     }
     sendJson(req, res, { ok: true });
   });
