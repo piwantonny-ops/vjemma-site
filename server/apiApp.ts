@@ -1733,6 +1733,22 @@ export function createApiRouter(): express.Router {
     });
   });
 
+  router.post('/admin/check-updates', async (req: ExpressRequest, res: ExpressResponse) => {
+    const auth = await verifyAdminToken(req);
+    if (!auth.ok) {
+      sendJson(req, res, { ok: false, error: 'Admin authentication required.' }, 401);
+      return;
+    }
+    const nextDoc = await bumpAppVersion();
+    sendJson(req, res, {
+      ok: true,
+      version: nextDoc.version,
+      updatedAt: nextDoc.updatedAt,
+      buildId: getServerBuildId(),
+      message: `Live version v${nextDoc.version} pushed to all online users.`,
+    });
+  });
+
   router.get('/live', async (req: ExpressRequest, res: ExpressResponse) => {
     const cors = getCorsHeaders(req);
     for (const [k, v] of Object.entries(cors)) {

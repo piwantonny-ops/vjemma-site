@@ -2624,3 +2624,40 @@ export async function clearPesapalPendingServer(): Promise<void> {
   }
 }
 
+export async function triggerAdminCheckUpdates(): Promise<{
+  ok: boolean;
+  version?: number;
+  buildId?: string;
+  message?: string;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/admin/check-updates', {
+      method: 'POST',
+      credentials: 'include',
+      cache: 'no-store',
+      headers: authHeaders(),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      version?: number;
+      buildId?: string;
+      message?: string;
+      error?: string;
+    };
+    if (!res.ok || !data.ok) {
+      return { ok: false, error: data.error || 'Could not check for updates.' };
+    }
+    return {
+      ok: true,
+      version: data.version,
+      buildId: data.buildId,
+      message: data.message,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Update check failed.',
+    };
+  }
+}

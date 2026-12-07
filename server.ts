@@ -64,21 +64,38 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else if (fs.existsSync(distDir)) {
+    const setNoCacheHtmlHeaders = (res: ExpressResponse) => {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+    };
+
     app.get('/version.json', (_req: ExpressRequest, res: ExpressResponse) => {
-      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      setNoCacheHtmlHeaders(res);
       res.sendFile(path.join(distDir, 'version.json'));
     });
     app.use(
       express.static(distDir, {
+        index: false,
         setHeaders: (res, filePath) => {
-          if (filePath.endsWith('index.html') || filePath.endsWith('sw.js') || filePath.endsWith('version.json')) {
-            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+          const low = filePath.toLowerCase();
+          if (
+            low.endsWith('index.html') ||
+            low.endsWith('sw.js') ||
+            low.endsWith('version.json') ||
+            low.endsWith('manifest.webmanifest')
+          ) {
+            setNoCacheHtmlHeaders(res);
+          } else if (/\.(png|jpg|jpeg|webp|gif|svg|ico)$/i.test(low)) {
+            res.setHeader('Cache-Control', 'public, max-age=2592000, stale-while-revalidate=86400');
+          } else if (/[\\/]assets[\\/]/i.test(low) && /\.(js|css)$/i.test(low)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
           }
         },
       })
     );
     app.get('*', (_req: ExpressRequest, res: ExpressResponse) => {
-      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      setNoCacheHtmlHeaders(res);
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }

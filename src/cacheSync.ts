@@ -14,13 +14,27 @@ export function setSwRegistration(reg: ServiceWorkerRegistration | undefined): v
   swRegistrationRef = reg;
 }
 
+const PRESERVED_IMAGE_CACHES = new Set([
+  'r2-images-cache',
+  'site-images-cache',
+  'google-fonts-cache',
+  'gstatic-fonts-cache',
+]);
+
+export function getSwRegistration(): ServiceWorkerRegistration | undefined {
+  return swRegistrationRef;
+}
+
 export async function clearOldCachesAndCheckUpdates(clearAll = false): Promise<void> {
   try {
     if (typeof window !== 'undefined' && 'caches' in window) {
       const cacheKeys = await window.caches.keys();
       await Promise.all(
         cacheKeys.map((key) => {
-          if (clearAll || !key.startsWith('workbox-precache-v2')) {
+          if (PRESERVED_IMAGE_CACHES.has(key)) {
+            return Promise.resolve(false);
+          }
+          if (clearAll || key.includes('html') || key.includes('precache')) {
             return window.caches.delete(key);
           }
           return Promise.resolve(false);
@@ -52,8 +66,11 @@ export async function clearOldCachesAndCheckUpdates(clearAll = false): Promise<v
   }
 }
 
-export async function fetchRemoteBuildId(): Promise<string> {
-  if (typeof fetch !== 'function') return '';
+export async function fetchRemoteBuildId(): Promise<{
+  buildId: string;
+  assetVersion?: string;
+}> {
+  if (typeof fetch !== 'function') return { buildId: '' };
   try {
     const res = await fetch(`/version.json?t=${Date.now()}`, {
       method: 'GET',
@@ -63,8 +80,16 @@ export async function fetchRemoteBuildId(): Promise<string> {
     if (res.ok) {
       const ct = (res.headers.get('content-type') || '').toLowerCase();
       if (ct.includes('json')) {
-        const data = (await res.json().catch(() => null)) as { buildId?: string } | null;
-        if (data?.buildId) return String(data.buildId).trim();
+        const data = (await res.json().catch(() => null)) as {
+          buildId?: string;
+          assetVersion?: string;
+        } | null;
+        if (data?.buildId) {
+          return {
+            buildId: String(data.buildId).trim(),
+            assetVersion: data.assetVersion ? String(data.assetVersion).trim() : undefined,
+          };
+        }
       }
     }
   } catch {
@@ -79,26 +104,49 @@ export async function fetchRemoteBuildId(): Promise<string> {
     });
     if (res.ok) {
       const data = (await res.json().catch(() => null)) as { buildId?: string } | null;
-      if (data?.buildId) return String(data.buildId).trim();
+      if (data?.buildId) return { buildId: String(data.buildId).trim() };
     }
   } catch {
     // Offline
   }
-  return '';
+  return { buildId: '' };
 }
 
 export async function checkForAppBuildUpdate(): Promise<{
   updateAvailable: boolean;
   localBuildId: string;
   remoteBuildId: string;
+  swWaiting: boolean;
 }> {
+  try {
+    if (swRegistrationRef) {
+      await swRegistrationRef.update();
+    } else if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (reg) {
+        swRegistrationRef = reg;
+        await reg.update();
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
+
+  const swWaiting = Boolean(swRegistrationRef?.waiting);
   const localBuildId = getLocalAppBuildId();
-  const remoteBuildId = await fetchRemoteBuildId();
-  const updateAvailable = Boolean(
-    remoteBuildId &&
-      remoteBuildId !== 'vjemma-dev' &&
+  const remote = await fetchRemoteBuildId();
+  const buildChanged = Boolean(
+    remote.buildId &&
+      remote.buildId !== 'vjemma-dev' &&
       localBuildId !== 'vjemma-dev' &&
-      remoteBuildId !== localBuildId
+      remote.buildId !== localBuildId
   );
-  return { updateAvailable, localBuildId, remoteBuildId };
+
+  return {
+    updateAvailable: buildChanged || swWaiting,
+    localBuildId,
+    remoteBuildId: remote.buildId,
+    swWaiting,
+  };
 }
+

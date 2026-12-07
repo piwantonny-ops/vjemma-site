@@ -29,8 +29,10 @@ import {
   testGosentePaySettings,
   testPesapalSettings,
   testR2S3Settings,
+  triggerAdminCheckUpdates,
   updateAdminPassword,
 } from '../apiClient';
+import { checkForAppBuildUpdate, clearOldCachesAndCheckUpdates } from '../cacheSync';
 import {
   formatBytesShort,
   formatUploadProgressBanner,
@@ -50,6 +52,7 @@ import {
   resolveMediaUrl,
   sanitizeAssetUrl,
   useResolvedMedia,
+  WHATSAPP_NUMBERS,
 } from '../storage';
 import type { AdminTab, AppState, MovieRequestStatus } from '../types';
 
@@ -81,6 +84,7 @@ interface AdminPanelProps {
   onClearInitialEditMovie?: () => void;
   initialEditChannelId?: string | null;
   onClearInitialEditChannel?: () => void;
+  onCheckForUpdates?: () => Promise<{ ok: boolean; message?: string; error?: string }>;
 }
 
 const AdminThumb: React.FC<{ srcRef?: string; className?: string }> = ({ srcRef, className = 'h-16 w-12' }) => {
@@ -120,8 +124,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   onClearInitialEditMovie,
   initialEditChannelId,
   onClearInitialEditChannel,
+  onCheckForUpdates,
 }) => {
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
 
   /* --- MOVIES STATE --- */
   const [editMovieId, setEditMovieId] = useState('');
@@ -2442,6 +2448,43 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            disabled={checkingUpdates}
+            onClick={async () => {
+              if (checkingUpdates) return;
+              setCheckingUpdates(true);
+              try {
+                if (onCheckForUpdates) {
+                  const res = await onCheckForUpdates();
+                  onNotify(
+                    res.ok
+                      ? res.message || 'Update signal sent! All online users get the latest site.'
+                      : res.error || 'Could not check for updates.'
+                  );
+                } else {
+                  const res = await triggerAdminCheckUpdates();
+                  await clearOldCachesAndCheckUpdates(false);
+                  const buildCheck = await checkForAppBuildUpdate();
+                  if (!res.ok) {
+                    onNotify(res.error || 'Could not check for updates.');
+                  } else if (buildCheck.updateAvailable) {
+                    onNotify('New update available - Refreshing site!');
+                    await clearOldCachesAndCheckUpdates(true);
+                    window.location.reload();
+                  } else {
+                    onNotify(res.message || 'Update signal sent! All online users get the latest site.');
+                  }
+                }
+              } finally {
+                setCheckingUpdates(false);
+              }
+            }}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-emerald-400/70 bg-emerald-600/90 px-3.5 py-2 text-xs font-bold text-white transition-colors hover:bg-emerald-500 disabled:opacity-60"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${checkingUpdates ? 'animate-spin' : ''}`} />
+            <span>{checkingUpdates ? 'Checking...' : 'Check for Updates'}</span>
+          </button>
           <button
             type="button"
             onClick={onViewSite}
@@ -4827,18 +4870,57 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       {/* TAB 5: SETTINGS (SOCIAL LINKS, ADMIN CREDENTIALS, 5 R2 LINKS, POSTER SETTINGS, MOVIES, LIVE TV) */}
       {activeTab === 'settings' && (
         <div className="space-y-4">
-          {/* 0. SOCIAL PLATFORM LINKS (YOUTUBE, FACEBOOK, TIKTOK — IMMEDIATELY VISIBLE AT TOP OF SETTINGS) */}
+          {/* 0. SOCIAL PLATFORM LINKS (WHATSAPP ABOVE YOUTUBE, FACEBOOK & TIKTOK) */}
           <div className="rounded-xl border-2 border-[#d4af37]/60 bg-gradient-to-br from-[#170f26] to-[#111018] p-4">
             <h3 className="mb-1 font-display text-base font-bold text-[#f0cf65]">
-              Social Platform Links (YouTube, Facebook &amp; TikTok)
+              Social Platform Links (WhatsApp, Facebook, TikTok &amp; YouTube)
             </h3>
             <p className="mb-3 text-xs text-[#d3cce0]">
-              Paste your own channel/profile link (or @handle) and click{' '}
-              <span className="font-bold text-white">Save</span>. When customers tap
-              YouTube, Facebook, or TikTok on the site, it takes them directly to your saved
-              channel or platform.
+              WhatsApp icons on the top bar open chat only and never approve payments. Saved
+              YouTube, Facebook, and TikTok links appear right below.
             </p>
             <div className="space-y-3">
+              {/* WHATSAPP NUMBERS (ABOVE YOUTUBE, FACEBOOK, TIKTOK) */}
+              <div className="rounded-lg border border-[#25D366]/55 bg-[#071810] p-3">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-[#25D366]">
+                    WhatsApp Support Numbers (wa.me · Chat Only)
+                  </span>
+                  <span className="rounded border border-emerald-500/40 bg-emerald-950/90 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
+                    Active on Top Bar
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  {WHATSAPP_NUMBERS.map((wa) => (
+                    <div
+                      key={wa.intlDigits}
+                      className="rounded-lg border border-[#25D366]/35 bg-[#0b0912] p-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-[#25D366]">{wa.label}</span>
+                        <span className="rounded border border-emerald-500/40 bg-emerald-950/90 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
+                          Saved
+                        </span>
+                      </div>
+                      <div className="mt-1 text-sm font-black tabular-nums text-white">
+                        {wa.displayPhone}
+                      </div>
+                      <div className="mt-1 flex items-center justify-between gap-2 text-[11px]">
+                        <span className="truncate text-[#b0aab8]">{wa.href}</span>
+                        <a
+                          href={wa.href}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="shrink-0 font-bold text-[#25D366] underline hover:text-white"
+                        >
+                          Test Chat
+                        </a>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 {(
                   [

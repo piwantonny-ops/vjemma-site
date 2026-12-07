@@ -32,10 +32,12 @@ import {
   isVvipItem,
   loadState,
   LOCKED_ADMIN_EMAIL,
+  normalizeSocialUrl,
   resolveMediaUrl,
   saveState,
   triggerDirectFileDownload,
   triggerUrlDownloadOnly,
+  WHATSAPP_NUMBERS,
 } from './storage';
 import { checkForAppBuildUpdate, clearOldCachesAndCheckUpdates } from './cacheSync';
 import {
@@ -68,6 +70,7 @@ import {
   toggleCommentLikeApi,
   toggleMovieRequestLikeApi,
   toggleMyListApi,
+  triggerAdminCheckUpdates,
   updatePaymentRequest,
   verifyPesapalPayment,
 } from './apiClient';
@@ -121,6 +124,8 @@ export default function App() {
   const [comingSoonAlertIds, setComingSoonAlertIds] = useState<string[]>([]);
   const [prefillRequestTitle, setPrefillRequestTitle] = useState('');
   const [appUpdateCountdown, setAppUpdateCountdown] = useState<number | null>(null);
+  const [whatsappMenuOpen, setWhatsappMenuOpen] = useState(false);
+  const whatsappMenuRef = useRef<HTMLDivElement | null>(null);
   const [infoModalType, setInfoModalType] = useState<InfoModalType | null>(null);
   const [adminEditMovieId, setAdminEditMovieId] = useState<string | null>(null);
   const [adminEditChannelId, setAdminEditChannelId] = useState<string | null>(null);
@@ -146,6 +151,31 @@ export default function App() {
   const knownVersionRef = useRef<number>(0);
   const suppressNextLiveToastRef = useRef<boolean>(false);
   const updateTriggeredRef = useRef<boolean>(false);
+  const updateCountdownTimerRef = useRef<number | null>(null);
+
+  const startAppUpdateCountdown = useCallback(() => {
+    if (typeof window === 'undefined' || updateTriggeredRef.current) return;
+    updateTriggeredRef.current = true;
+    setAppUpdateCountdown(3);
+    let remaining = 3;
+    if (updateCountdownTimerRef.current !== null) {
+      window.clearInterval(updateCountdownTimerRef.current);
+    }
+    updateCountdownTimerRef.current = window.setInterval(async () => {
+      remaining -= 1;
+      if (remaining > 0) {
+        setAppUpdateCountdown(remaining);
+        return;
+      }
+      if (updateCountdownTimerRef.current !== null) {
+        window.clearInterval(updateCountdownTimerRef.current);
+        updateCountdownTimerRef.current = null;
+      }
+      setAppUpdateCountdown(0);
+      await clearOldCachesAndCheckUpdates(true);
+      window.location.reload();
+    }, 1000);
+  }, []);
 
   useEffect(() => {
     if (retryCooldownSeconds <= 0) return;
@@ -512,54 +542,52 @@ export default function App() {
     refreshEngagementData,
   ]);
 
-  // GLOBAL FAST AUTO-UPDATE CHECK (ON OPEN, FOCUS, ONLINE, AND EVERY 60s)
+  // GLOBAL FAST AUTO-UPDATE CHECK (IMMEDIATELY ON OPEN, VISIBILITYCHANGE, FOCUS, ONLINE, SW UPDATE, AND EVERY 30s)
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    let countdownTimer: number | undefined;
 
     const runBuildCheck = async () => {
       if (updateTriggeredRef.current) return;
       const check = await checkForAppBuildUpdate();
       if (check.updateAvailable && !updateTriggeredRef.current) {
-        updateTriggeredRef.current = true;
-        setAppUpdateCountdown(3);
-        let remaining = 3;
-        countdownTimer = window.setInterval(async () => {
-          remaining -= 1;
-          if (remaining > 0) {
-            setAppUpdateCountdown(remaining);
-            return;
-          }
-          if (countdownTimer) window.clearInterval(countdownTimer);
-          setAppUpdateCountdown(0);
-          await clearOldCachesAndCheckUpdates(true);
-          window.location.reload();
-        }, 1000);
+        startAppUpdateCountdown();
       }
     };
 
-    const initialTimer = window.setTimeout(() => {
-      void runBuildCheck();
-    }, 1500);
+    void runBuildCheck();
     const interval = window.setInterval(() => {
       void runBuildCheck();
-    }, 60000);
+    }, 30000);
     const onFocusOrOnline = () => {
       void runBuildCheck();
     };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void runBuildCheck();
+      }
+    };
+    const onSwUpdateEvent = () => {
+      startAppUpdateCountdown();
+    };
     window.addEventListener('focus', onFocusOrOnline);
     window.addEventListener('online', onFocusOrOnline);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('vjemma:sw-update', onSwUpdateEvent);
 
     return () => {
-      window.clearTimeout(initialTimer);
       window.clearInterval(interval);
-      if (countdownTimer) window.clearInterval(countdownTimer);
+      if (updateCountdownTimerRef.current !== null) {
+        window.clearInterval(updateCountdownTimerRef.current);
+        updateCountdownTimerRef.current = null;
+      }
       window.removeEventListener('focus', onFocusOrOnline);
       window.removeEventListener('online', onFocusOrOnline);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('vjemma:sw-update', onSwUpdateEvent);
     };
-  }, []);
+  }, [startAppUpdateCountdown]);
 
-  // FIX 5: Instant real-time SSE (/api/live) + 10s /api/version fallback polling for zero-delay catalog sync
+  // FIX 5: Instant real-time SSE (/api/live) + 10s /api/version fallback polling for zero-delay catalog & build sync
   useEffect(() => {
     if (typeof window === 'undefined') return;
     let es: EventSource | null = null;
@@ -577,11 +605,17 @@ export default function App() {
       }
 
       if (isMutationEvent && hadVersionBefore) {
-        if (suppressNextLiveToastRef.current) {
+        const suppressed = suppressNextLiveToastRef.current;
+        if (suppressed) {
           suppressNextLiveToastRef.current = false;
-        } else {
-          setToastMessage('New update - VJ Emma just added something!');
         }
+        void checkForAppBuildUpdate().then((check) => {
+          if (check.updateAvailable) {
+            startAppUpdateCountdown();
+          } else if (!suppressed) {
+            setToastMessage('New update available - Live content refreshed!');
+          }
+        });
         refreshCatalog({
           bypassCache: true,
           version: incomingVersion,
@@ -661,7 +695,7 @@ export default function App() {
       window.clearInterval(versionPollInterval);
       es?.close();
     };
-  }, [refreshCatalog]);
+  }, [refreshCatalog, startAppUpdateCountdown]);
 
   useEffect(() => {
     const onPopState = () => {
@@ -674,6 +708,24 @@ export default function App() {
   useEffect(() => {
     document.title = 'VJ Emma - True Light Production | The Pride of Luo';
   }, []);
+
+  useEffect(() => {
+    if (!whatsappMenuOpen) return;
+    const handleOutside = (ev: MouseEvent) => {
+      if (whatsappMenuRef.current && !whatsappMenuRef.current.contains(ev.target as Node)) {
+        setWhatsappMenuOpen(false);
+      }
+    };
+    const handleEscape = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setWhatsappMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [whatsappMenuOpen]);
 
   // Preload active brand logo + first 3 movie posters cleanly for instant visual load
   useEffect(() => {
@@ -829,6 +881,37 @@ export default function App() {
       setIsCatalogLoading(false);
     }
   }, [refreshCatalog, refreshPaymentRequests, showToast]);
+
+  const handleAdminCheckForUpdates = useCallback(async () => {
+    suppressNextLiveToastRef.current = true;
+    const serverRes = await triggerAdminCheckUpdates();
+    await clearOldCachesAndCheckUpdates(false);
+    const buildCheck = await checkForAppBuildUpdate();
+    await refreshCatalog({
+      bypassCache: true,
+      limit: Math.max(20, latestStateRef.current.movies.length || 20),
+    });
+
+    if (!serverRes.ok) {
+      return {
+        ok: false,
+        error: serverRes.error || 'Could not trigger live update check.',
+      };
+    }
+
+    if (buildCheck.updateAvailable) {
+      startAppUpdateCountdown();
+      return {
+        ok: true,
+        message: 'New update available - Refreshing site & notifying all online users!',
+      };
+    }
+
+    return {
+      ok: true,
+      message: serverRes.message || 'Update signal sent! All online users now get the latest site.',
+    };
+  }, [refreshCatalog, startAppUpdateCountdown]);
 
   useEffect(() => {
     if (!toastMessage) return;
@@ -2105,14 +2188,18 @@ export default function App() {
     }
   };
 
+  const facebookHref = normalizeSocialUrl(state.settings.facebookUrl, 'facebook');
+  const tiktokHref = normalizeSocialUrl(state.settings.tiktokUrl, 'tiktok');
+  const youtubeHref = normalizeSocialUrl(state.settings.youtubeUrl, 'youtube');
+
   return (
     <div className="min-h-screen bg-black text-white">
-      {/* TOP HEADER: LOGO + VJ EMMA LEFT, BELL + SEARCH + SIGN IN RIGHT */}
-      <header className="fixed inset-x-0 top-0 z-[900] flex h-16 items-center justify-between gap-1.5 border-b-2 border-[#6a0dad]/80 bg-gradient-to-r from-[#050507] via-[#130820] to-[#050507] px-2.5 sm:px-3.5 backdrop-blur-md">
+      {/* TOP HEADER: LOGO + VJ EMMA LEFT, 4 SOCIAL ICONS (WHATSAPP, FACEBOOK, TIKTOK, YOUTUBE) + CONTROLS RIGHT */}
+      <header className="fixed inset-x-0 top-0 z-[900] flex h-16 items-center justify-between gap-1 sm:gap-2 border-b-2 border-[#6a0dad]/80 bg-gradient-to-r from-[#050507] via-[#130820] to-[#050507] px-1.5 sm:px-3.5 backdrop-blur-md">
         <button
           type="button"
           onClick={() => switchView('home')}
-          className="flex min-w-0 shrink items-center gap-1.5 sm:gap-2.5 text-left"
+          className="flex min-w-0 shrink-0 items-center gap-1 sm:gap-2 text-left"
         >
           <img
             src={state.settings.logoUrl || BRAND_LOGO_URL}
@@ -2121,26 +2208,167 @@ export default function App() {
             fetchPriority="high"
             decoding="async"
             referrerPolicy="no-referrer"
-            className="h-9 w-9 sm:h-11 sm:w-11 shrink-0 rounded-full border-2 border-[#d4af37] bg-[#050507] object-cover shadow"
+            className="h-7 w-7 sm:h-10 sm:w-10 shrink-0 rounded-full border-2 border-[#d4af37] bg-[#050507] object-cover shadow"
           />
-          <span className="whitespace-nowrap font-brand text-[15px] sm:text-xl font-bold tracking-[0.02em] sm:tracking-[0.06em] text-[#f0cf65]">
+          <span className="whitespace-nowrap font-brand text-[11px] sm:text-lg font-bold tracking-[0.01em] sm:tracking-[0.05em] text-[#f0cf65]">
             {brandTitle}
           </span>
         </button>
 
-        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+        {/* 4 TOP BAR SOCIAL ICONS (VISIBLE ON MOBILE & DESKTOP: WHATSAPP, FACEBOOK, TIKTOK, YOUTUBE) */}
+        <nav
+          aria-label="Official Social Channels"
+          className="flex shrink-0 items-center gap-1 sm:gap-1.5"
+        >
+          {/* 1. WHATSAPP (CHAT ONLY - NEVER APPROVES ANYONE) */}
+          <div ref={whatsappMenuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setWhatsappMenuOpen((prev) => !prev)}
+              aria-label="WhatsApp Chat"
+              aria-expanded={whatsappMenuOpen}
+              title="WhatsApp Chat (0776043203 / 0779818746)"
+              className="flex h-7 w-7 sm:h-9 sm:w-9 items-center justify-center rounded-full border border-[#25D366]/80 bg-[#0d2818] text-[#25D366] transition-transform hover:scale-105 hover:bg-[#133b23] active:scale-95"
+            >
+              <svg viewBox="0 0 24 24" fill="currentColor" className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true">
+                <path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38c1.45.79 3.08 1.21 4.74 1.21 5.46 0 9.91-4.45 9.91-9.91C21.95 6.45 17.5 2 12.04 2zm5.77 14.01c-.24.67-1.39 1.28-1.93 1.36-.49.07-1.12.1-1.81-.11-.42-.13-.96-.31-1.65-.61-2.91-1.25-4.81-4.18-4.96-4.38-.14-.19-1.18-1.57-1.18-3 0-1.43.75-2.13 1.02-2.42.27-.29.59-.36.79-.36h.56c.18 0 .42-.07.66.5.24.58.83 2.02.9 2.17.07.14.12.31.02.5-.1.19-.15.31-.29.48-.14.17-.3.38-.43.51-.14.14-.29.3-.13.58.17.29.75 1.24 1.61 2 1.11.99 2.05 1.3 2.34 1.44.29.14.46.12.63-.07.17-.19.72-.84.91-1.13.19-.29.39-.24.65-.14.27.1 1.69.8 1.98.94.29.14.48.22.55.34.07.12.07.69-.17 1.36z" />
+              </svg>
+            </button>
+
+            {whatsappMenuOpen && (
+              <div className="fixed left-3 right-3 top-[68px] z-[960] rounded-xl border border-[#25D366]/70 bg-[#08130e] p-2.5 shadow-2xl sm:absolute sm:left-1/2 sm:right-auto sm:top-full sm:mt-2 sm:w-64 sm:-translate-x-1/2">
+                <div className="mb-1.5 px-1 text-[11px] font-bold text-[#25D366]">
+                  Chat on WhatsApp
+                </div>
+                <div className="space-y-1.5">
+                  {WHATSAPP_NUMBERS.map((wa) => (
+                    <a
+                      key={wa.intlDigits}
+                      href={wa.href}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={() => setWhatsappMenuOpen(false)}
+                      className="flex min-h-[42px] items-center justify-between gap-2 rounded-lg border border-[#25D366]/40 bg-[#0e2418] px-3 py-2 text-xs font-bold text-white transition-colors hover:border-[#25D366] hover:bg-[#143322]"
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate text-[11px] font-extrabold text-[#25D366]">
+                          {wa.label}
+                        </div>
+                        <div className="text-xs font-black tabular-nums text-white">
+                          {wa.displayPhone}
+                        </div>
+                      </div>
+                      <span className="shrink-0 rounded bg-[#25D366] px-2 py-0.5 text-[10px] font-black text-black">
+                        Chat
+                      </span>
+                    </a>
+                  ))}
+                </div>
+                <p className="mt-2 px-1 text-[10px] leading-snug text-white/65">
+                  WhatsApp opens support chat only. Payments unlock automatically via GosentePay/Pesapal or Admin approval.
+                </p>
+              </div>
+            )}
+          </div>
+
+          {/* 2. FACEBOOK */}
+          {facebookHref ? (
+            <a
+              href={facebookHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="Facebook"
+              title="Facebook"
+              className="flex h-7 w-7 sm:h-9 sm:w-9 items-center justify-center rounded-full border border-[#1877F2]/80 bg-[#0b1930] text-[#4599ff] transition-transform hover:scale-105 hover:bg-[#13294b] active:scale-95"
+            >
+              <svg viewBox="0 0 24 24" fill="currentColor" className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true">
+                <path d="M13.5 22v-8.2h2.75l.41-3.2H13.5V8.56c0-.93.26-1.56 1.59-1.56h1.7V4.14c-.29-.04-1.3-.14-2.47-.14-2.44 0-4.12 1.49-4.12 4.23v2.37H7.45v3.2h2.75V22h3.3z" />
+              </svg>
+            </a>
+          ) : (
+            <button
+              type="button"
+              onClick={() => showToast('Facebook link not set yet. Admin can add it in Settings.')}
+              aria-label="Facebook"
+              title="Facebook"
+              className="flex h-7 w-7 sm:h-9 sm:w-9 items-center justify-center rounded-full border border-[#1877F2]/60 bg-[#0b1930]/80 text-[#4599ff] transition-transform hover:scale-105 active:scale-95"
+            >
+              <svg viewBox="0 0 24 24" fill="currentColor" className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true">
+                <path d="M13.5 22v-8.2h2.75l.41-3.2H13.5V8.56c0-.93.26-1.56 1.59-1.56h1.7V4.14c-.29-.04-1.3-.14-2.47-.14-2.44 0-4.12 1.49-4.12 4.23v2.37H7.45v3.2h2.75V22h3.3z" />
+              </svg>
+            </button>
+          )}
+
+          {/* 3. TIKTOK */}
+          {tiktokHref ? (
+            <a
+              href={tiktokHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="TikTok"
+              title="TikTok"
+              className="flex h-7 w-7 sm:h-9 sm:w-9 items-center justify-center rounded-full border border-[#d4af37]/70 bg-[#181024] text-white transition-transform hover:scale-105 hover:border-[#25f4ee] active:scale-95"
+            >
+              <svg viewBox="0 0 24 24" fill="currentColor" className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true">
+                <path d="M19.59 6.69a4.83 4.83 0 0 1-3.77-4.25V2h-3.45v13.67a2.89 2.89 0 0 1-5.2 1.74 2.89 2.89 0 0 1 2.31-4.64 2.93 2.93 0 0 1 .88.13V9.4a6.84 6.84 0 0 0-1-.05A6.33 6.33 0 0 0 5 20.1a6.34 6.34 0 0 0 10.86-4.43v-7a8.16 8.16 0 0 0 4.77 1.52v-3.4a4.85 4.85 0 0 1-1.04-.1z" />
+              </svg>
+            </a>
+          ) : (
+            <button
+              type="button"
+              onClick={() => showToast('TikTok link not set yet. Admin can add it in Settings.')}
+              aria-label="TikTok"
+              title="TikTok"
+              className="flex h-7 w-7 sm:h-9 sm:w-9 items-center justify-center rounded-full border border-[#d4af37]/50 bg-[#181024]/80 text-white/90 transition-transform hover:scale-105 active:scale-95"
+            >
+              <svg viewBox="0 0 24 24" fill="currentColor" className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true">
+                <path d="M19.59 6.69a4.83 4.83 0 0 1-3.77-4.25V2h-3.45v13.67a2.89 2.89 0 0 1-5.2 1.74 2.89 2.89 0 0 1 2.31-4.64 2.93 2.93 0 0 1 .88.13V9.4a6.84 6.84 0 0 0-1-.05A6.33 6.33 0 0 0 5 20.1a6.34 6.34 0 0 0 10.86-4.43v-7a8.16 8.16 0 0 0 4.77 1.52v-3.4a4.85 4.85 0 0 1-1.04-.1z" />
+              </svg>
+            </button>
+          )}
+
+          {/* 4. YOUTUBE */}
+          {youtubeHref ? (
+            <a
+              href={youtubeHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="YouTube"
+              title="YouTube"
+              className="flex h-7 w-7 sm:h-9 sm:w-9 items-center justify-center rounded-full border border-[#FF0000]/80 bg-[#2a090c] text-[#ff3b3b] transition-transform hover:scale-105 hover:bg-[#410e12] active:scale-95"
+            >
+              <svg viewBox="0 0 24 24" fill="currentColor" className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true">
+                <path d="M23.5 6.19a3.02 3.02 0 0 0-2.12-2.14C19.5 3.5 12 3.5 12 3.5s-7.5 0-9.38.55A3.02 3.02 0 0 0 .5 6.19C0 8.07 0 12 0 12s0 3.93.5 5.81a3.02 3.02 0 0 0 2.12 2.14c1.87.55 9.38.55 9.38.55s7.5 0 9.38-.55a3.02 3.02 0 0 0 2.12-2.14C24 15.93 24 12 24 12s0-3.93-.5-5.81zM9.54 15.57V8.43L15.82 12l-6.28 3.57z" />
+              </svg>
+            </a>
+          ) : (
+            <button
+              type="button"
+              onClick={() => showToast('YouTube link not set yet. Admin can add it in Settings.')}
+              aria-label="YouTube"
+              title="YouTube"
+              className="flex h-7 w-7 sm:h-9 sm:w-9 items-center justify-center rounded-full border border-[#FF0000]/60 bg-[#2a090c]/80 text-[#ff3b3b] transition-transform hover:scale-105 active:scale-95"
+            >
+              <svg viewBox="0 0 24 24" fill="currentColor" className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true">
+                <path d="M23.5 6.19a3.02 3.02 0 0 0-2.12-2.14C19.5 3.5 12 3.5 12 3.5s-7.5 0-9.38.55A3.02 3.02 0 0 0 .5 6.19C0 8.07 0 12 0 12s0 3.93.5 5.81a3.02 3.02 0 0 0 2.12 2.14c1.87.55 9.38.55 9.38.55s7.5 0 9.38-.55a3.02 3.02 0 0 0 2.12-2.14C24 15.93 24 12 24 12s0-3.93-.5-5.81zM9.54 15.57V8.43L15.82 12l-6.28 3.57z" />
+              </svg>
+            </button>
+          )}
+        </nav>
+
+        <div className="flex shrink-0 items-center gap-1 sm:gap-2">
           {!isAdminRoute && (
             <button
               type="button"
               onClick={openNotificationsDrawer}
               aria-label="Notifications"
-              className="relative flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full border border-[#6a0dad] bg-[#140d22] text-white hover:border-[#d4af37] transition-colors"
+              className="relative flex h-7 w-7 sm:h-9 sm:w-9 items-center justify-center rounded-full border border-[#6a0dad] bg-[#140d22] text-white hover:border-[#d4af37] transition-colors"
             >
-              <Bell className="h-4 w-4 text-[#f0cf65]" />
+              <Bell className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-[#f0cf65]" />
               {hasUnreadNotifications && (
                 <span
                   aria-label="Unread notifications"
-                  className="absolute right-1.5 top-1.5 h-2.5 w-2.5 rounded-full bg-red-500 ring-2 ring-[#140d22]"
+                  className="absolute right-1 top-1 h-2 w-2 sm:h-2.5 sm:w-2.5 rounded-full bg-red-500 ring-2 ring-[#140d22]"
                 />
               )}
             </button>
@@ -2150,20 +2378,20 @@ export default function App() {
             type="button"
             onClick={() => switchView('search')}
             aria-label="Search movies and series"
-            className={`flex min-h-[38px] sm:min-h-[40px] items-center gap-1 whitespace-nowrap rounded-full border px-2.5 sm:px-3.5 py-1.5 text-[11px] sm:text-xs font-semibold transition-colors active:scale-95 ${
+            className={`flex h-7 w-7 sm:h-9 sm:w-auto items-center justify-center gap-1 whitespace-nowrap rounded-full border sm:px-3 py-1 text-[11px] sm:text-xs font-semibold transition-colors active:scale-95 ${
               currentView === 'search' && !isAdminRoute
                 ? 'border-[#d4af37] bg-[#d4af37] text-black'
                 : 'border-[#6a0dad] bg-[#140d22] text-white hover:border-[#d4af37]'
             }`}
           >
             <Search className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
-            <span className="hidden xs:inline sm:inline">Search</span>
+            <span className="hidden sm:inline">Search</span>
           </button>
 
           <button
             type="button"
             onClick={handleHeaderAction}
-            className="min-h-[38px] sm:min-h-[40px] shrink-0 whitespace-nowrap rounded-full border border-[#d4af37] bg-gradient-to-r from-[#6a0dad] to-[#4a077a] px-3 sm:px-4 py-1.5 text-[11px] sm:text-xs font-semibold text-white shadow transition-transform active:scale-95"
+            className="h-7 sm:h-9 shrink-0 whitespace-nowrap rounded-full border border-[#d4af37] bg-gradient-to-r from-[#6a0dad] to-[#4a077a] px-2 sm:px-3.5 py-1 text-[10px] sm:text-xs font-semibold text-white shadow transition-transform active:scale-95"
           >
             {headerBtnLabel}
           </button>
@@ -2177,17 +2405,21 @@ export default function App() {
           className="fixed inset-x-0 top-16 z-[1550] flex items-center justify-center gap-3 border-b border-[#facc15] bg-[#241804] px-3 py-2 text-xs font-extrabold text-[#fde047] shadow-lg"
         >
           <span>
-            New version ready! Updating &amp; reloading in {appUpdateCountdown}s...
+            New update available - Refresh ({appUpdateCountdown > 0 ? `auto in ${appUpdateCountdown}s` : 'updating...'})
           </span>
           <button
             type="button"
             onClick={async () => {
+              if (updateCountdownTimerRef.current !== null) {
+                window.clearInterval(updateCountdownTimerRef.current);
+                updateCountdownTimerRef.current = null;
+              }
               await clearOldCachesAndCheckUpdates(true);
               window.location.reload();
             }}
             className="rounded bg-[#facc15] px-2.5 py-0.5 text-[11px] font-black text-black"
           >
-            Update Now
+            Refresh
           </button>
         </div>
       )}
@@ -2273,6 +2505,7 @@ export default function App() {
             onClearInitialEditMovie={() => setAdminEditMovieId(null)}
             initialEditChannelId={adminEditChannelId}
             onClearInitialEditChannel={() => setAdminEditChannelId(null)}
+            onCheckForUpdates={handleAdminCheckForUpdates}
           />
         ) : (
           <>

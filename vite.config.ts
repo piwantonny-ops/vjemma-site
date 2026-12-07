@@ -6,6 +6,7 @@ import { defineConfig, type Plugin } from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(({ command }) => {
+  const assetVersion = command === 'build' ? String(Date.now()) : 'dev';
   const buildId =
     command === 'build'
       ? `vjemma-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`
@@ -13,6 +14,13 @@ export default defineConfig(({ command }) => {
 
   const emitVersionPlugin: Plugin = {
     name: 'emit-vjemma-version-json',
+    transformIndexHtml(html) {
+      if (command !== 'build') return html;
+      return html.replace(
+        /(<(?:script|link)\b[^>]*?\b(?:src|href)=["'])([^"'?#]+\.(?:js|css))(["'])/gi,
+        `$1$2?v=${assetVersion}$3`
+      );
+    },
     generateBundle() {
       this.emitFile({
         type: 'asset',
@@ -20,6 +28,7 @@ export default defineConfig(({ command }) => {
         source: JSON.stringify(
           {
             buildId,
+            assetVersion,
             builtAt: Date.now(),
           },
           null,
@@ -82,10 +91,23 @@ export default defineConfig(({ command }) => {
           skipWaiting: true,
           clientsClaim: true,
           cleanupOutdatedCaches: true,
+          navigateFallback: null,
           navigateFallbackDenylist: [/^\/api\//, /^\/version\.json/],
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg,woff,woff2}'],
+          ignoreURLParametersMatching: [/^v$/],
+          globPatterns: ['**/*.{js,css,ico,png,svg,jpg,webp,woff,woff2}'],
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           runtimeCaching: [
+            {
+              urlPattern: ({ request }) => request.mode === 'navigate',
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'html-pages-cache',
+                networkTimeoutSeconds: 3,
+                cacheableResponse: {
+                  statuses: [200],
+                },
+              },
+            },
             {
               urlPattern: /\/version\.json$/i,
               handler: 'NetworkOnly',
@@ -97,6 +119,20 @@ export default defineConfig(({ command }) => {
             {
               urlPattern: /^https:\/\/vjemma-upload\.piwantonny\.workers\.dev\/file\/.*/i,
               handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: /\.(?:png|jpg|jpeg|webp|gif|svg|ico)(?:\?.*)?$/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'site-images-cache',
+                expiration: {
+                  maxEntries: 250,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
             },
             {
               urlPattern: /^https:\/\/pub-[^/]+\.r2\.dev\/.*\.(webp|jpg|jpeg|png)$/i,

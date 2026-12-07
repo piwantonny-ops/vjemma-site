@@ -52,6 +52,9 @@ if (typeof window !== 'undefined') {
     try {
       let hadController = Boolean(navigator.serviceWorker?.controller);
       let swReloading = false;
+      const emitSwUpdateReady = () => {
+        window.dispatchEvent(new CustomEvent('vjemma:sw-update'));
+      };
       navigator.serviceWorker?.addEventListener('controllerchange', () => {
         if (!hadController) {
           hadController = true;
@@ -63,9 +66,30 @@ if (typeof window !== 'undefined') {
       });
       registerSW({
         immediate: true,
+        onNeedRefresh() {
+          emitSwUpdateReady();
+        },
         onRegisteredSW(_swUrl, reg) {
           setSwRegistration(reg);
-          reg?.update().catch(() => undefined);
+          if (!reg) return;
+          if (reg.waiting) {
+            emitSwUpdateReady();
+          }
+          reg.addEventListener('updatefound', () => {
+            const installing = reg.installing;
+            if (!installing) return;
+            installing.addEventListener('statechange', () => {
+              if (installing.state === 'installed' && navigator.serviceWorker?.controller) {
+                emitSwUpdateReady();
+              }
+            });
+          });
+          reg.update().catch(() => undefined);
+          document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible') {
+              reg.update().catch(() => undefined);
+            }
+          });
         },
       });
     } catch {

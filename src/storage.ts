@@ -4,6 +4,24 @@ import type { AppSettings, AppState, UserAccount } from './types';
 export const BRAND_LOGO_URL =
   'https://pub-479958c54a6249db913bbfa5a6ebb275.r2.dev/logo/vjemma-logo.webp';
 export const SUPPORT_PHONE = '0776043203';
+
+export const WHATSAPP_NUMBERS = [
+  {
+    rank: 1 as const,
+    label: 'WhatsApp 1 (MAIN)',
+    displayPhone: '0776043203',
+    intlDigits: '256776043203',
+    href: 'https://wa.me/256776043203',
+  },
+  {
+    rank: 2 as const,
+    label: 'WhatsApp 2 (SECOND)',
+    displayPhone: '0779818746',
+    intlDigits: '256779818746',
+    href: 'https://wa.me/256779818746',
+  },
+] as const;
+
 export const LOCKED_ADMIN_EMAIL = 'piwantonny@gmail.com';
 export const DEFAULT_GENRES_LIST = [
   'Action',
