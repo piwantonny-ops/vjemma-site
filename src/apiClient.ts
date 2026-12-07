@@ -17,6 +17,7 @@ import {
 } from './storage';
 import type {
   AccountStatus,
+  AppNotification,
   AppSettings,
   AppState,
   Banner,
@@ -25,10 +26,14 @@ import type {
   LikeRecord,
   LiveTvChannel,
   Movie,
+  MovieRequestItem,
+  MovieRequestStatus,
   PaymentRequestRecord,
   Season,
+  TopFanEntry,
   UserAccount,
   WalletTransaction,
+  WatchProgressEntry,
 } from './types';
 
 let adminBearerToken: string | null = null;
@@ -605,6 +610,7 @@ function sanitizePublicSettingsForClient(settings: AppSettings): Partial<AppSett
     priceWeekly: settings.priceWeekly,
     priceMonthly: settings.priceMonthly,
     priceVip: settings.priceVip,
+    priceVvip: settings.priceVvip,
     showPosterLabel: settings.showPosterLabel,
     showPosterRating: settings.showPosterRating,
     showPosterSocialBar: settings.showPosterSocialBar,
@@ -629,6 +635,7 @@ interface CatalogApiResponse {
   ok?: boolean;
   version?: number;
   updatedAt?: number;
+  buildId?: string;
   error?: string;
   movies?: Movie[];
   pagination?: {
@@ -645,12 +652,18 @@ interface CatalogApiResponse {
   liveTvChannels?: LiveTvChannel[];
   likes?: Record<string, LikeRecord>;
   comments?: Record<string, CommentItem[]>;
+  requests?: MovieRequestItem[];
+  notifications?: AppNotification[];
+  trendingTodayIds?: { id: string; count: number }[];
+  downloadCounts?: Record<string, number>;
+  topFans?: TopFanEntry[];
 }
 
 export async function fetchAppVersion(): Promise<{
   ok: boolean;
   version: number;
   updatedAt: number;
+  buildId?: string;
 }> {
   try {
     const res = await fetch(`/api/version?t=${Date.now()}`, {
@@ -663,11 +676,13 @@ export async function fetchAppVersion(): Promise<{
       ok?: boolean;
       version?: number;
       updatedAt?: number;
+      buildId?: string;
     };
     return {
       ok: Boolean(data.ok),
       version: Number(data.version || 0),
       updatedAt: Number(data.updatedAt || 0),
+      buildId: data.buildId,
     };
   } catch {
     return { ok: false, version: 0, updatedAt: 0 };
@@ -676,11 +691,13 @@ export async function fetchAppVersion(): Promise<{
 
 export async function requestPresignedDownloadUrl(
   videoUrlOrKey: string,
-  fileName: string
+  fileName: string,
+  itemId?: string
 ): Promise<{
   ok: boolean;
   status: number;
   downloadUrl?: string;
+  requiresVvip?: boolean;
   error?: string;
 }> {
   try {
@@ -689,6 +706,7 @@ export async function requestPresignedDownloadUrl(
       filename: fileName,
       t: String(Date.now()),
     });
+    if (itemId) params.set('itemId', itemId);
     if (!/^https?:\/\//i.test(videoUrlOrKey)) {
       params.set('key', videoUrlOrKey);
     }
@@ -698,12 +716,14 @@ export async function requestPresignedDownloadUrl(
     const data = (await res.json().catch(() => ({}))) as {
       ok?: boolean;
       downloadUrl?: string;
+      requiresVvip?: boolean;
       error?: string;
     };
     if (!res.ok || !data.ok || !data.downloadUrl) {
       return {
         ok: false,
         status: res.status,
+        requiresVvip: Boolean(data.requiresVvip),
         error: data.error || `Could not get download link (HTTP ${res.status}).`,
       };
     }
@@ -728,6 +748,11 @@ function hydrateCatalogPatch(
     liveTvChannels?: LiveTvChannel[];
     likes?: Record<string, LikeRecord>;
     comments?: Record<string, CommentItem[]>;
+    requests?: MovieRequestItem[];
+    notifications?: AppNotification[];
+    trendingTodayIds?: { id: string; count: number }[];
+    downloadCounts?: Record<string, number>;
+    topFans?: TopFanEntry[];
   }
 ): Partial<AppState> {
   const resolvedMovies = data.movies.map(sanitizeMovieForClient);
@@ -739,6 +764,11 @@ function hydrateCatalogPatch(
     Array.isArray(cloudSet.r2Links) && cloudSet.r2Links.some(Boolean)
       ? cloudSet.r2Links
       : currentState.settings.r2Links;
+
+  const mergedCategoryLine = mergeTagLines(
+    typeof cloudSet.categoryLine === 'string' ? cloudSet.categoryLine : currentState.settings.categoryLine,
+    DEFAULT_CATEGORIES_LIST
+  );
 
   const resolvedSettings: AppSettings = {
     ...currentState.settings,
@@ -758,14 +788,15 @@ function hydrateCatalogPatch(
       : typeof cloudSet.genreLine === 'string' && cloudSet.genreLine.trim()
         ? cloudSet.genreLine
         : currentState.settings.genreLine || DEFAULT_GENRE_LINE,
-    categoryLine:
-      typeof cloudSet.categoryLine === 'string' && cloudSet.categoryLine.trim()
-        ? cloudSet.categoryLine
-        : mergeTagLines(undefined, DEFAULT_CATEGORIES_LIST),
+    categoryLine: mergedCategoryLine,
     paymentPlans:
       Array.isArray(cloudSet.paymentPlans) && cloudSet.paymentPlans.length > 0
         ? cloudSet.paymentPlans
         : currentState.settings.paymentPlans,
+    priceVvip:
+      cloudSet.priceVvip !== undefined
+        ? Number(cloudSet.priceVvip)
+        : currentState.settings.priceVvip ?? 50000,
   };
 
   const resolvedBanners = Array.isArray(data.banners)
@@ -795,6 +826,11 @@ function hydrateCatalogPatch(
     liveTvChannels: resolvedChannels,
     likes: resolvedLikes,
     comments: resolvedComments,
+    ...(Array.isArray(data.requests) ? { requests: data.requests } : {}),
+    ...(Array.isArray(data.notifications) ? { notifications: data.notifications } : {}),
+    ...(Array.isArray(data.trendingTodayIds) ? { trendingTodayIds: data.trendingTodayIds } : {}),
+    ...(data.downloadCounts ? { downloadCounts: data.downloadCounts } : {}),
+    ...(Array.isArray(data.topFans) ? { topFans: data.topFans } : {}),
   };
 }
 
@@ -936,6 +972,11 @@ export async function fetchPublicCatalog(
     liveTvChannels: data.liveTvChannels,
     likes: data.likes,
     comments: data.comments,
+    requests: data.requests,
+    notifications: data.notifications,
+    trendingTodayIds: data.trendingTodayIds,
+    downloadCounts: data.downloadCounts,
+    topFans: data.topFans,
   });
 
   return {
@@ -1309,19 +1350,12 @@ export async function fetchPaymentRequests(lookup?: {
   error?: string;
 }> {
   const isAdmin = Boolean(lookup?.forceAdmin || hasAdminBearerToken());
-  const cleanPhone = (lookup?.phone || '').trim();
-  const cleanEmail = (lookup?.email || '').trim();
-  if (!isAdmin && !cleanPhone && !cleanEmail) {
+  const tok = getActiveBearerToken();
+  if (!isAdmin && !tok) {
     return { ok: true, users: [], transactions: [], wallet: 0 };
   }
 
   const params = new URLSearchParams({ t: String(Date.now()) });
-  if (!isAdmin) {
-    if (cleanPhone) params.set('phone', cleanPhone);
-    if (cleanEmail) params.set('email', cleanEmail);
-  }
-
-  const tok = getActiveBearerToken();
   const res = await fetchPaymentApi<{ rows?: PaymentRequestRecord[] }>(
     `/api/payment-requests?${params.toString()}`,
     {
@@ -1594,8 +1628,27 @@ export interface AdminIntegrationsView {
     environment: 'sandbox' | 'live';
     configured: boolean;
   };
+  gosentepay: {
+    apiKey: string;
+    hasSecretKey: boolean;
+    secretKeyMasked: string;
+    callbackUrl: string;
+    baseUrl: string;
+    mode: 'test' | 'live';
+    configured: boolean;
+  };
   updatedAt: string;
 }
+
+const DEFAULT_GOSENTEPAY_VIEW = {
+  apiKey: '',
+  hasSecretKey: false,
+  secretKeyMasked: '',
+  callbackUrl: 'https://vjemma.site/api/gosentepay/callback',
+  baseUrl: 'api.gosentepay.com',
+  mode: 'test' as const,
+  configured: false,
+};
 
 export async function fetchAdminIntegrations(): Promise<{
   ok: boolean;
@@ -1619,6 +1672,7 @@ export async function fetchAdminIntegrations(): Promise<{
       data: {
         r2: parsed.r2,
         pesapal: parsed.pesapal,
+        gosentepay: parsed.gosentepay || DEFAULT_GOSENTEPAY_VIEW,
         updatedAt: parsed.updatedAt || '',
       },
     };
@@ -1658,7 +1712,12 @@ export async function saveR2S3Settings(input: {
       message: parsed.message,
       data:
         parsed.r2 && parsed.pesapal
-          ? { r2: parsed.r2, pesapal: parsed.pesapal, updatedAt: parsed.updatedAt || '' }
+          ? {
+              r2: parsed.r2,
+              pesapal: parsed.pesapal,
+              gosentepay: parsed.gosentepay || DEFAULT_GOSENTEPAY_VIEW,
+              updatedAt: parsed.updatedAt || '',
+            }
           : undefined,
     };
   } catch (err) {
@@ -1705,7 +1764,12 @@ export async function testR2S3Settings(input: {
       corsConfigured: parsed.corsConfigured,
       data:
         parsed.r2 && parsed.pesapal
-          ? { r2: parsed.r2, pesapal: parsed.pesapal, updatedAt: parsed.updatedAt || '' }
+          ? {
+              r2: parsed.r2,
+              pesapal: parsed.pesapal,
+              gosentepay: parsed.gosentepay || DEFAULT_GOSENTEPAY_VIEW,
+              updatedAt: parsed.updatedAt || '',
+            }
           : undefined,
     };
   } catch (err) {
@@ -1746,7 +1810,12 @@ export async function savePesapalSettings(input: {
       message: parsed.message,
       data:
         parsed.r2 && parsed.pesapal
-          ? { r2: parsed.r2, pesapal: parsed.pesapal, updatedAt: parsed.updatedAt || '' }
+          ? {
+              r2: parsed.r2,
+              pesapal: parsed.pesapal,
+              gosentepay: parsed.gosentepay || DEFAULT_GOSENTEPAY_VIEW,
+              updatedAt: parsed.updatedAt || '',
+            }
           : undefined,
     };
   } catch (err) {
@@ -1795,13 +1864,178 @@ export async function testPesapalSettings(input: {
       ipnId: parsed.ipnId,
       data:
         parsed.r2 && parsed.pesapal
-          ? { r2: parsed.r2, pesapal: parsed.pesapal, updatedAt: parsed.updatedAt || '' }
+          ? {
+              r2: parsed.r2,
+              pesapal: parsed.pesapal,
+              gosentepay: parsed.gosentepay || DEFAULT_GOSENTEPAY_VIEW,
+              updatedAt: parsed.updatedAt || '',
+            }
           : undefined,
     };
   } catch (err) {
     return {
       ok: false,
       error: err instanceof Error ? err.message : 'Pesapal connection test failed.',
+    };
+  }
+}
+
+export async function saveGosentePaySettings(input: {
+  apiKey: string;
+  secretKey: string;
+  callbackUrl: string;
+  baseUrl: string;
+  mode: 'test' | 'live';
+}): Promise<{ ok: boolean; message?: string; data?: AdminIntegrationsView; error?: string }> {
+  try {
+    const res = await fetch('/api/admin/gosentepay-settings', {
+      method: 'POST',
+      credentials: 'include',
+      headers: authHeaders(),
+      cache: 'no-store',
+      body: JSON.stringify(input),
+    });
+    const parsed = (await res.json().catch(() => ({}))) as Partial<AdminIntegrationsView> & {
+      ok?: boolean;
+      message?: string;
+      error?: string;
+    };
+    if (!res.ok || !parsed.ok) {
+      return {
+        ok: false,
+        error: parsed.error || `Failed to save GosentePay settings (HTTP ${res.status}).`,
+      };
+    }
+    return {
+      ok: true,
+      message: parsed.message,
+      data:
+        parsed.r2 && parsed.pesapal
+          ? {
+              r2: parsed.r2,
+              pesapal: parsed.pesapal,
+              gosentepay: parsed.gosentepay || DEFAULT_GOSENTEPAY_VIEW,
+              updatedAt: parsed.updatedAt || '',
+            }
+          : undefined,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Could not save GosentePay settings.',
+    };
+  }
+}
+
+export async function testGosentePaySettings(input: {
+  apiKey: string;
+  secretKey: string;
+  callbackUrl: string;
+  baseUrl: string;
+  mode: 'test' | 'live';
+}): Promise<{
+  ok: boolean;
+  message?: string;
+  data?: AdminIntegrationsView;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/admin/gosentepay-test', {
+      method: 'POST',
+      credentials: 'include',
+      headers: authHeaders(),
+      cache: 'no-store',
+      body: JSON.stringify(input),
+    });
+    const parsed = (await res.json().catch(() => ({}))) as Partial<AdminIntegrationsView> & {
+      ok?: boolean;
+      message?: string;
+      error?: string;
+      details?: string;
+    };
+    if (!res.ok || !parsed.ok) {
+      return {
+        ok: false,
+        error: parsed.error || 'GosentePay Not Working - Check Keys',
+      };
+    }
+    return {
+      ok: true,
+      message: parsed.message || 'GosentePay Connected - Working',
+      data:
+        parsed.r2 && parsed.pesapal
+          ? {
+              r2: parsed.r2,
+              pesapal: parsed.pesapal,
+              gosentepay: parsed.gosentepay || DEFAULT_GOSENTEPAY_VIEW,
+              updatedAt: parsed.updatedAt || '',
+            }
+          : undefined,
+    };
+  } catch {
+    return {
+      ok: false,
+      error: 'GosentePay Not Working - Check Keys',
+    };
+  }
+}
+
+export async function initiateGosentePayDeposit(input: {
+  planName: string;
+  phone: string;
+  amount: number;
+  email?: string;
+  name?: string;
+}): Promise<{
+  ok: boolean;
+  ref?: string;
+  transactionRef?: string;
+  amount?: number;
+  days?: number;
+  message?: string;
+  user?: UserAccount;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/gosentepay/deposit', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      },
+      cache: 'no-store',
+      body: JSON.stringify(input),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      ref?: string;
+      transactionRef?: string;
+      amount?: number;
+      days?: number;
+      message?: string;
+      row?: PaymentRequestRecord;
+      error?: string;
+    };
+    if (!res.ok || !data.ok || !data.ref) {
+      return {
+        ok: false,
+        error: data.error || `Could not start GosentePay payment (HTTP ${res.status}).`,
+      };
+    }
+    return {
+      ok: true,
+      ref: data.ref,
+      transactionRef: data.transactionRef,
+      amount: data.amount,
+      days: data.days,
+      message: data.message,
+      user: data.row ? mapPaymentRequestRowToUser(data.row) : undefined,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Could not connect to GosentePay payment service.',
     };
   }
 }
@@ -1867,6 +2101,7 @@ export async function verifyPesapalPayment(
   approved: boolean;
   failed: boolean;
   statusDescription?: string;
+  token?: string;
   user?: UserAccount;
   message?: string;
 }> {
@@ -1886,16 +2121,33 @@ export async function verifyPesapalPayment(
       approved?: boolean;
       failed?: boolean;
       statusDescription?: string;
+      token?: string;
       row?: PaymentRequestRecord;
       message?: string;
       error?: string;
     };
+    const mappedUser = data.row ? mapPaymentRequestRowToUser(data.row) : undefined;
+    if (data.approved && data.token && mappedUser) {
+      setCustomerBearerToken(data.token);
+      saveStoredAuth(
+        data.token,
+        {
+          ...mappedUser,
+          role: 'customer',
+          subscribed: true,
+          status: 'approved',
+        },
+        false,
+        true
+      );
+    }
     return {
       ok: Boolean(data.ok),
       approved: Boolean(data.approved),
       failed: Boolean(data.failed),
       statusDescription: data.statusDescription,
-      user: data.row ? mapPaymentRequestRowToUser(data.row) : undefined,
+      token: data.token,
+      user: mappedUser,
       message: data.message || data.error,
     };
   } catch (err) {
@@ -1924,10 +2176,34 @@ export async function fetchWatchProgress(mediaKey: string): Promise<number> {
   }
 }
 
+export async function fetchWatchProgressList(): Promise<WatchProgressEntry[]> {
+  try {
+    const res = await fetch('/api/watch-progress/list', {
+      method: 'GET',
+      credentials: 'include',
+      cache: 'no-store',
+    });
+    if (!res.ok) return [];
+    const data = (await res.json().catch(() => ({}))) as { entries?: WatchProgressEntry[] };
+    return Array.isArray(data.entries) ? data.entries : [];
+  } catch {
+    return [];
+  }
+}
+
 export async function saveWatchProgress(
   mediaKey: string,
   timeSec: number,
-  durationSec = 0
+  durationSec = 0,
+  meta?: {
+    itemId?: string;
+    kind?: 'movie' | 'episode';
+    seasonId?: string;
+    episodeId?: string;
+    episodeNumber?: number;
+    title?: string;
+    poster?: string;
+  }
 ): Promise<void> {
   if (!mediaKey || !Number.isFinite(timeSec) || timeSec < 0) return;
   try {
@@ -1936,10 +2212,337 @@ export async function saveWatchProgress(
       credentials: 'include',
       cache: 'no-store',
       headers: authHeaders(),
-      body: JSON.stringify({ mediaKey, timeSec, durationSec }),
+      body: JSON.stringify({ mediaKey, timeSec, durationSec, ...meta }),
     });
   } catch {
     // Non-fatal
+  }
+}
+
+export async function fetchMyListApi(): Promise<string[]> {
+  try {
+    const res = await fetch('/api/my-list', {
+      method: 'GET',
+      credentials: 'include',
+      cache: 'no-store',
+    });
+    if (!res.ok) return [];
+    const data = (await res.json().catch(() => ({}))) as { items?: unknown[] };
+    return Array.isArray(data.items) ? data.items.map((x) => String(x)).filter(Boolean) : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function toggleMyListApi(itemId: string): Promise<{
+  ok: boolean;
+  saved?: boolean;
+  items?: string[];
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/my-list/toggle', {
+      method: 'POST',
+      credentials: 'include',
+      cache: 'no-store',
+      headers: authHeaders(),
+      body: JSON.stringify({ itemId }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      saved?: boolean;
+      items?: string[];
+      error?: string;
+    };
+    if (!res.ok || !data.ok) {
+      return { ok: false, error: data.error || 'Failed to update My List.' };
+    }
+    return {
+      ok: true,
+      saved: Boolean(data.saved),
+      items: Array.isArray(data.items) ? data.items : [],
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Network error.' };
+  }
+}
+
+export async function postCommentApi(
+  itemId: string,
+  author: string,
+  text: string
+): Promise<{
+  ok: boolean;
+  comments?: CommentItem[];
+  topFans?: TopFanEntry[];
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/comments', {
+      method: 'POST',
+      credentials: 'include',
+      cache: 'no-store',
+      headers: authHeaders(),
+      body: JSON.stringify({ itemId, author, text }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      comments?: CommentItem[];
+      topFans?: TopFanEntry[];
+      error?: string;
+    };
+    if (!res.ok || !data.ok) {
+      return { ok: false, error: data.error || 'Failed to post comment.' };
+    }
+    return { ok: true, comments: data.comments || [], topFans: data.topFans };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Network error posting comment.' };
+  }
+}
+
+export async function toggleCommentLikeApi(
+  itemId: string,
+  commentId?: string,
+  index?: number
+): Promise<{ ok: boolean; comments?: CommentItem[]; error?: string }> {
+  try {
+    const res = await fetch('/api/comments/like', {
+      method: 'POST',
+      credentials: 'include',
+      cache: 'no-store',
+      headers: authHeaders(),
+      body: JSON.stringify({ itemId, commentId, index }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      comments?: CommentItem[];
+      error?: string;
+    };
+    if (!res.ok || !data.ok) {
+      return { ok: false, error: data.error || 'Failed to like comment.' };
+    }
+    return { ok: true, comments: data.comments || [] };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Network error liking comment.' };
+  }
+}
+
+export async function adminDeleteCommentApi(
+  itemId: string,
+  commentId?: string,
+  index?: number
+): Promise<{ ok: boolean; comments?: CommentItem[]; error?: string }> {
+  try {
+    const res = await apiFetch('/api/comments', {
+      method: 'DELETE',
+      headers: authHeaders(),
+      body: JSON.stringify({ itemId, commentId, index }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      comments?: CommentItem[];
+      error?: string;
+    };
+    if (!res.ok || !data.ok) {
+      return { ok: false, error: data.error || 'Failed to delete comment.' };
+    }
+    return { ok: true, comments: data.comments || [] };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Network error deleting comment.' };
+  }
+}
+
+export async function fetchMovieRequestsApi(): Promise<MovieRequestItem[]> {
+  try {
+    const res = await fetch('/api/requests', {
+      method: 'GET',
+      credentials: 'include',
+      cache: 'no-store',
+    });
+    if (!res.ok) return [];
+    const data = (await res.json().catch(() => ({}))) as { requests?: MovieRequestItem[] };
+    return Array.isArray(data.requests) ? data.requests : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function createMovieRequestApi(
+  title: string,
+  message: string,
+  requesterName: string
+): Promise<{ ok: boolean; requests?: MovieRequestItem[]; error?: string }> {
+  try {
+    const res = await fetch('/api/requests', {
+      method: 'POST',
+      credentials: 'include',
+      cache: 'no-store',
+      headers: authHeaders(),
+      body: JSON.stringify({ title, message, requesterName }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      requests?: MovieRequestItem[];
+      error?: string;
+    };
+    if (!res.ok || !data.ok) {
+      return { ok: false, error: data.error || 'Failed to submit movie request.' };
+    }
+    return { ok: true, requests: data.requests || [] };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Failed to submit request.' };
+  }
+}
+
+export async function toggleMovieRequestLikeApi(
+  id: string
+): Promise<{ ok: boolean; requests?: MovieRequestItem[]; error?: string }> {
+  try {
+    const res = await fetch(`/api/requests/${encodeURIComponent(id)}/like`, {
+      method: 'POST',
+      credentials: 'include',
+      cache: 'no-store',
+      headers: authHeaders(),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      requests?: MovieRequestItem[];
+      error?: string;
+    };
+    if (!res.ok || !data.ok) {
+      return { ok: false, error: data.error || 'Failed to like request.' };
+    }
+    return { ok: true, requests: data.requests || [] };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Network error.' };
+  }
+}
+
+export async function adminUpdateMovieRequestApi(
+  id: string,
+  status: MovieRequestStatus
+): Promise<{ ok: boolean; requests?: MovieRequestItem[]; error?: string }> {
+  try {
+    const res = await apiFetch(`/api/requests/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: authHeaders(),
+      body: JSON.stringify({ status }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      requests?: MovieRequestItem[];
+      error?: string;
+    };
+    if (!res.ok || !data.ok) {
+      return { ok: false, error: data.error || 'Failed to update request status.' };
+    }
+    return { ok: true, requests: data.requests || [] };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Network error.' };
+  }
+}
+
+export async function adminDeleteMovieRequestApi(
+  id: string
+): Promise<{ ok: boolean; requests?: MovieRequestItem[]; error?: string }> {
+  try {
+    const res = await apiFetch(`/api/requests/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: authHeaders(),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      requests?: MovieRequestItem[];
+      error?: string;
+    };
+    if (!res.ok || !data.ok) {
+      return { ok: false, error: data.error || 'Failed to delete request.' };
+    }
+    return { ok: true, requests: data.requests || [] };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Network error.' };
+  }
+}
+
+export async function fetchNotificationsApi(): Promise<{
+  notifications: AppNotification[];
+  comingSoonAlertIds: string[];
+}> {
+  try {
+    const res = await fetch('/api/notifications', {
+      method: 'GET',
+      credentials: 'include',
+      cache: 'no-store',
+    });
+    if (!res.ok) return { notifications: [], comingSoonAlertIds: [] };
+    const data = (await res.json().catch(() => ({}))) as {
+      notifications?: AppNotification[];
+      comingSoonAlertIds?: string[];
+    };
+    return {
+      notifications: Array.isArray(data.notifications) ? data.notifications : [],
+      comingSoonAlertIds: Array.isArray(data.comingSoonAlertIds) ? data.comingSoonAlertIds : [],
+    };
+  } catch {
+    return { notifications: [], comingSoonAlertIds: [] };
+  }
+}
+
+export async function toggleComingSoonNotifyApi(
+  movieId: string,
+  title: string
+): Promise<{ ok: boolean; subscribed?: boolean; comingSoonAlertIds?: string[]; error?: string }> {
+  try {
+    const res = await fetch('/api/coming-soon/notify', {
+      method: 'POST',
+      credentials: 'include',
+      cache: 'no-store',
+      headers: authHeaders(),
+      body: JSON.stringify({ movieId, title }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      subscribed?: boolean;
+      comingSoonAlertIds?: string[];
+      error?: string;
+    };
+    if (!res.ok || !data.ok) {
+      return { ok: false, error: data.error || 'Could not update Notify Me.' };
+    }
+    return {
+      ok: true,
+      subscribed: Boolean(data.subscribed),
+      comingSoonAlertIds: Array.isArray(data.comingSoonAlertIds) ? data.comingSoonAlertIds : [],
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Network error.' };
+  }
+}
+
+export async function recordDownloadStatApi(
+  itemId: string,
+  displayName?: string
+): Promise<{
+  trendingTodayIds?: { id: string; count: number }[];
+  downloadCounts?: Record<string, number>;
+  topFans?: TopFanEntry[];
+}> {
+  try {
+    const res = await fetch('/api/stats/download', {
+      method: 'POST',
+      credentials: 'include',
+      cache: 'no-store',
+      headers: authHeaders(),
+      body: JSON.stringify({ itemId, displayName }),
+    });
+    if (!res.ok) return {};
+    return (await res.json().catch(() => ({}))) as {
+      trendingTodayIds?: { id: string; count: number }[];
+      downloadCounts?: Record<string, number>;
+      topFans?: TopFanEntry[];
+    };
+  } catch {
+    return {};
   }
 }
 

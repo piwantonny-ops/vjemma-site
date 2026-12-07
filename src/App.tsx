@@ -1,13 +1,23 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Film, Home, Radio, Search, Tv, User } from 'lucide-react';
+import { Bell, Bookmark, Film, Home, MessageSquarePlus, Radio, Search, Tv, User } from 'lucide-react';
 import { AdminPanel } from './components/AdminPanel';
-import { HomeView, LiveTvView, MoviesView, ProfileView, SearchView, SeriesView } from './components/CustomerViews';
+import {
+  HomeView,
+  LiveTvView,
+  MovieRequestWallView,
+  MoviesView,
+  MyListView,
+  ProfileView,
+  SearchView,
+  SeriesView,
+} from './components/CustomerViews';
 import {
   AdminLoginPage,
   AuthModal,
   CommentsModal,
   InfoModal,
   MovieDetailsModal,
+  NotificationsModal,
   PaymentCheckoutModal,
   PlansModal,
   PlayerModal,
@@ -16,7 +26,10 @@ import {
 import { OfflineIndicator } from './components/PWAInstallButton';
 import {
   BRAND_LOGO_URL,
+  hasUserVvipAccess,
+  isFreeItem,
   isVipLabel,
+  isVvipItem,
   loadState,
   LOCKED_ADMIN_EMAIL,
   resolveMediaUrl,
@@ -24,25 +37,37 @@ import {
   triggerDirectFileDownload,
   triggerUrlDownloadOnly,
 } from './storage';
-import { clearOldCachesAndCheckUpdates } from './cacheSync';
+import { checkForAppBuildUpdate, clearOldCachesAndCheckUpdates } from './cacheSync';
 import {
   clearPesapalPendingServer,
+  createMovieRequestApi,
   deletePaymentRequest,
   fetchAppVersion,
   fetchCurrentMe,
   fetchMoreMovies,
+  fetchMovieRequestsApi,
+  fetchMyListApi,
+  fetchNotificationsApi,
   fetchPaymentRequests,
   fetchPesapalPendingServer,
   fetchPublicCatalog,
+  fetchWatchProgressList,
+  initiateGosentePayDeposit,
   initiatePesapalPayment,
   insertPaymentRequest,
   loginAdmin,
   loginCustomer,
   logoutAuthSession,
+  postCommentApi,
+  recordDownloadStatApi,
   requestPresignedDownloadUrl,
   savePesapalPendingServer,
   setUnauthorizedHandler,
   syncStateChangesToServer,
+  toggleComingSoonNotifyApi,
+  toggleCommentLikeApi,
+  toggleMovieRequestLikeApi,
+  toggleMyListApi,
   updatePaymentRequest,
   verifyPesapalPayment,
 } from './apiClient';
@@ -55,6 +80,7 @@ import type {
   PlayerMedia,
   Season,
   UserAccount,
+  WatchProgressEntry,
 } from './types';
 
 function normalizePhoneMatchKey(phone?: string): string {
@@ -77,8 +103,9 @@ export default function App() {
   const [plansModalOpen, setPlansModalOpen] = useState(false);
   const [vipPopupOpen, setVipPopupOpen] = useState(false);
   const [vipPopupTitle, setVipPopupTitle] = useState<string | undefined>(undefined);
+  const [vipPopupRequiresVvip, setVipPopupRequiresVvip] = useState(false);
   const [pendingPlan, setPendingPlan] = useState<PendingPlan | null>(null);
-  const [pendingCheckoutMode, setPendingCheckoutMode] = useState<'momo' | 'pesapal' | 'lookup'>('momo');
+  const [pendingCheckoutMode, setPendingCheckoutMode] = useState<'momo' | 'pesapal' | 'gosentepay' | 'lookup'>('gosentepay');
   const [pendingTargetMedia, setPendingTargetMedia] = useState<{
     kind: 'movie' | 'episode' | 'livetv';
     id: string;
@@ -88,6 +115,12 @@ export default function App() {
   const [detailsSeasonId, setDetailsSeasonId] = useState<string | null>(null);
   const [activePlayerMedia, setActivePlayerMedia] = useState<PlayerMedia | null>(null);
   const [commentsMovieId, setCommentsMovieId] = useState<string | null>(null);
+  const [notificationsModalOpen, setNotificationsModalOpen] = useState(false);
+  const [hasUnreadNotifications, setHasUnreadNotifications] = useState(false);
+  const [watchProgressEntries, setWatchProgressEntries] = useState<WatchProgressEntry[]>([]);
+  const [comingSoonAlertIds, setComingSoonAlertIds] = useState<string[]>([]);
+  const [prefillRequestTitle, setPrefillRequestTitle] = useState('');
+  const [appUpdateCountdown, setAppUpdateCountdown] = useState<number | null>(null);
   const [infoModalType, setInfoModalType] = useState<InfoModalType | null>(null);
   const [adminEditMovieId, setAdminEditMovieId] = useState<string | null>(null);
   const [adminEditChannelId, setAdminEditChannelId] = useState<string | null>(null);
@@ -112,6 +145,7 @@ export default function App() {
   const isLoadingMoreRef = useRef(false);
   const knownVersionRef = useRef<number>(0);
   const suppressNextLiveToastRef = useRef<boolean>(false);
+  const updateTriggeredRef = useRef<boolean>(false);
 
   useEffect(() => {
     if (retryCooldownSeconds <= 0) return;
@@ -411,6 +445,39 @@ export default function App() {
     };
   }, []);
 
+  const refreshEngagementData = useCallback(async () => {
+    const [progressList, myListIds, notifRes, reqList] = await Promise.all([
+      fetchWatchProgressList(),
+      fetchMyListApi(),
+      fetchNotificationsApi(),
+      fetchMovieRequestsApi(),
+    ]);
+    setWatchProgressEntries(progressList);
+    if (notifRes.comingSoonAlertIds.length > 0) {
+      setComingSoonAlertIds(notifRes.comingSoonAlertIds);
+    }
+    if (notifRes.notifications.length > 0) {
+      try {
+        const lastSeen = window.sessionStorage.getItem('vjemma_last_seen_notif') || '';
+        if (notifRes.notifications[0].id !== lastSeen) {
+          setHasUnreadNotifications(true);
+        }
+      } catch {
+        setHasUnreadNotifications(true);
+      }
+    }
+    setState((prev) => {
+      const next: AppState = {
+        ...prev,
+        myListIds,
+        notifications: notifRes.notifications,
+        requests: reqList,
+      };
+      latestStateRef.current = next;
+      return next;
+    });
+  }, []);
+
   // FETCH MOVIES ONCE WHEN HOMEPAGE OPENS OR ADMIN AUTH IS VERIFIED (NEVER BEFORE AUTH CHECK FINISHES ON /admin)
   useEffect(() => {
     if (isAdminRoute && authLoading) return;
@@ -425,6 +492,7 @@ export default function App() {
     let paymentTimer: number | undefined;
     refreshCatalog({ limit: 20, isHomepage: true }).finally(() => {
       setIsCatalogLoading(false);
+      void refreshEngagementData();
       const curUser = latestStateRef.current.currentUser;
       if (curUser && curUser.role !== 'admin') {
         paymentTimer = window.setTimeout(() => {
@@ -435,7 +503,61 @@ export default function App() {
     return () => {
       if (paymentTimer) window.clearTimeout(paymentTimer);
     };
-  }, [isAdminRoute, authLoading, state.isAdminLoggedIn, refreshCatalog, refreshPaymentRequests]);
+  }, [
+    isAdminRoute,
+    authLoading,
+    state.isAdminLoggedIn,
+    refreshCatalog,
+    refreshPaymentRequests,
+    refreshEngagementData,
+  ]);
+
+  // GLOBAL FAST AUTO-UPDATE CHECK (ON OPEN, FOCUS, ONLINE, AND EVERY 60s)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let countdownTimer: number | undefined;
+
+    const runBuildCheck = async () => {
+      if (updateTriggeredRef.current) return;
+      const check = await checkForAppBuildUpdate();
+      if (check.updateAvailable && !updateTriggeredRef.current) {
+        updateTriggeredRef.current = true;
+        setAppUpdateCountdown(3);
+        let remaining = 3;
+        countdownTimer = window.setInterval(async () => {
+          remaining -= 1;
+          if (remaining > 0) {
+            setAppUpdateCountdown(remaining);
+            return;
+          }
+          if (countdownTimer) window.clearInterval(countdownTimer);
+          setAppUpdateCountdown(0);
+          await clearOldCachesAndCheckUpdates(true);
+          window.location.reload();
+        }, 1000);
+      }
+    };
+
+    const initialTimer = window.setTimeout(() => {
+      void runBuildCheck();
+    }, 1500);
+    const interval = window.setInterval(() => {
+      void runBuildCheck();
+    }, 60000);
+    const onFocusOrOnline = () => {
+      void runBuildCheck();
+    };
+    window.addEventListener('focus', onFocusOrOnline);
+    window.addEventListener('online', onFocusOrOnline);
+
+    return () => {
+      window.clearTimeout(initialTimer);
+      window.clearInterval(interval);
+      if (countdownTimer) window.clearInterval(countdownTimer);
+      window.removeEventListener('focus', onFocusOrOnline);
+      window.removeEventListener('online', onFocusOrOnline);
+    };
+  }, []);
 
   // FIX 5: Instant real-time SSE (/api/live) + 10s /api/version fallback polling for zero-delay catalog sync
   useEffect(() => {
@@ -465,6 +587,7 @@ export default function App() {
           version: incomingVersion,
           limit: Math.max(20, latestStateRef.current.movies.length || 20),
         });
+        void refreshEngagementData();
         if (latestStateRef.current.isAdminLoggedIn) {
           refreshPaymentRequests({ forceAdmin: true });
         }
@@ -725,8 +848,12 @@ export default function App() {
       }
       return syncStateChangesToServer(prev, next).then((res) => {
         if (!res.ok) {
+          // Never pretend saved in local when Cloudflare R2 write fails: roll back!
+          latestStateRef.current = prev;
+          saveState(prev);
+          setState(prev);
           if (next.isAdminLoggedIn) {
-            showToast(`Save error: ${res.error || 'Could not sync to server'}`);
+            showToast(`ERROR saving to Cloudflare R2: ${res.error || 'Write failed'}`);
           }
           return { ok: false, error: res.error };
         }
@@ -738,7 +865,7 @@ export default function App() {
             setLastUpdatedAt(Date.now());
           }
           if (next.isAdminLoggedIn) {
-            showToast('Saved! Live for all viewers.');
+            showToast('Saved Live!');
           }
         }
         return { ok: true };
@@ -800,6 +927,12 @@ export default function App() {
             price: Number(state.settings.priceVip || 30000),
             days: 30,
           },
+          {
+            id: 'plan_vvip',
+            name: 'VVIP',
+            price: Number(state.settings.priceVvip || 50000),
+            days: 30,
+          },
         ];
 
   const nowTs = Date.now();
@@ -847,12 +980,18 @@ export default function App() {
         !isBlocked &&
         (activeApprovedRow ||
           (!liveCustomerAccount &&
+            state.currentUser.status === 'approved' &&
             state.currentUser.subscribed &&
             state.currentUser.expiry > nowTs)))
   );
 
+  const hasVvipAccess = hasUserVvipAccess(
+    liveCustomerAccount || state.currentUser,
+    state.isAdminLoggedIn
+  );
+
   const handleHeaderAction = () => {
-    if (state.isAdminLoggedIn) {
+    if (isAdminRoute && state.isAdminLoggedIn) {
       switchView('admin');
       return;
     }
@@ -997,128 +1136,6 @@ export default function App() {
     setCurrentView('home');
   };
 
-  const recordMomoOrder = async (
-    planObj: PendingPlan,
-    phone: string,
-    email = '',
-    method = 'momo_pay',
-    name?: string
-  ): Promise<{ ok: boolean; paymentId?: string; ref?: string; error?: string }> => {
-    const cleanPhone = phone.trim();
-    const cleanEmail = email.trim();
-    const cleanPhoneKey = normalizePhoneMatchKey(cleanPhone);
-    if (!cleanPhone) {
-      const msg = 'Enter your phone number first.';
-      showToast(msg);
-      return { ok: false, error: msg };
-    }
-
-    const existingBlocked = state.users.find(
-      (u) =>
-        (u.phone === cleanPhone ||
-          (cleanPhoneKey && normalizePhoneMatchKey(u.phone) === cleanPhoneKey) ||
-          (cleanEmail && u.email.toLowerCase() === cleanEmail.toLowerCase())) &&
-        u.status === 'blocked'
-    );
-    if (existingBlocked) {
-      const msg = 'This account has been blocked by Admin.';
-      showToast(msg);
-      return { ok: false, error: msg };
-    }
-
-    const insertRes = await insertPaymentRequest({
-      client_name: name?.trim() || undefined,
-      client_phone: cleanPhone,
-      email: cleanEmail,
-      plan: planObj.planName,
-      amount: Number(planObj.amount),
-      days: Math.max(1, Number(planObj.days || 1)),
-      method: method || 'momo_pay',
-      status: 'pending',
-      expiry: 0,
-    });
-
-    if (!insertRes.ok || !insertRes.user) {
-      const errMsg = insertRes.error || 'Could not save payment request.';
-      setPaymentRequestsError(errMsg);
-      showToast(`Payment submit failed: ${errMsg}`);
-      return { ok: false, error: errMsg };
-    }
-
-    const savedRow = insertRes.user;
-    setPaymentRequestsError(null);
-
-    setState((prev) => {
-      const nextTx = {
-        id: `tx_${savedRow.id}`,
-        name: savedRow.name,
-        phone: savedRow.phone,
-        email: savedRow.email,
-        plan: savedRow.pendingPlan || planObj.planName,
-        amount: Number(savedRow.pendingAmount || planObj.amount),
-        method: savedRow.paymentMethod || 'momo_pay',
-        status: 'pending' as const,
-        createdAt: savedRow.createdAt || Date.now(),
-      };
-      const hasActive = Boolean(
-        prev.currentUser &&
-          prev.currentUser.role !== 'admin' &&
-          prev.currentUser.subscribed &&
-          (prev.currentUser.expiry || 0) > Date.now()
-      );
-      const nextCurrent =
-        prev.currentUser && prev.currentUser.role !== 'admin'
-          ? {
-              ...prev.currentUser,
-              id: savedRow.id,
-              phone: savedRow.phone,
-              subscribed: hasActive,
-              status: hasActive ? ('approved' as const) : ('pending' as const),
-            }
-          : {
-              id: savedRow.id,
-              name: savedRow.name,
-              phone: savedRow.phone,
-              email: savedRow.email,
-              role: 'customer' as const,
-              subscribed: false,
-              plan: null,
-              status: 'pending' as const,
-              expiry: 0,
-            };
-
-      const next: AppState = {
-        ...prev,
-        users: [savedRow, ...prev.users],
-        walletTransactions: [nextTx, ...(prev.walletTransactions || [])],
-        currentUser: nextCurrent,
-      };
-      latestStateRef.current = next;
-      saveState(next);
-      return next;
-    });
-
-    refreshPaymentRequests({ phone: cleanPhone, email: cleanEmail });
-    showToast('Payment saved! Waiting for Admin approval...');
-    return {
-      ok: true,
-      paymentId: savedRow.id,
-      ref: savedRow.ref,
-    };
-  };
-
-  const handleSubmitMomoPayment = async (
-    phone: string,
-    email = '',
-    method = 'momo_pay',
-    name?: string
-  ): Promise<{ ok: boolean; paymentId?: string; ref?: string; error?: string }> => {
-    if (!pendingPlan) {
-      return { ok: false, error: 'No subscription plan selected.' };
-    }
-    return recordMomoOrder(pendingPlan, phone, email, method, name);
-  };
-
   const handlePaymentApproved = useCallback(
     (approvedUser: UserAccount) => {
       const effectiveExpiry =
@@ -1230,6 +1247,78 @@ export default function App() {
     return { ok: true };
   };
 
+  const handleGosentePayPayment = async (
+    phone: string,
+    amount: number,
+    email = '',
+    name?: string
+  ): Promise<{ ok: boolean; ref?: string; message?: string; error?: string }> => {
+    if (!pendingPlan) {
+      return { ok: false, error: 'No subscription plan selected.' };
+    }
+    const cleanPhone = phone.trim();
+    const cleanEmail = email.trim();
+    const res = await initiateGosentePayDeposit({
+      planName: pendingPlan.planName,
+      phone: cleanPhone,
+      amount,
+      email: cleanEmail || undefined,
+      name: name?.trim() || undefined,
+    });
+    if (!res.ok || !res.ref) {
+      const errMsg = res.error || 'Could not start GosentePay payment.';
+      showToast(errMsg);
+      return { ok: false, error: errMsg };
+    }
+
+    if (res.user) {
+      const savedRow = res.user;
+      setState((prev) => {
+        const hasActive = Boolean(
+          prev.currentUser &&
+            prev.currentUser.role !== 'admin' &&
+            prev.currentUser.subscribed &&
+            (prev.currentUser.expiry || 0) > Date.now()
+        );
+        const nextCurrentUser =
+          prev.currentUser && prev.currentUser.role !== 'admin'
+            ? {
+                ...prev.currentUser,
+                id: savedRow.id,
+                phone: savedRow.phone,
+                email: savedRow.email || prev.currentUser.email,
+                subscribed: hasActive,
+                status: hasActive ? ('approved' as const) : ('pending' as const),
+              }
+            : {
+                id: savedRow.id,
+                name: savedRow.name,
+                phone: savedRow.phone,
+                email: savedRow.email,
+                role: 'customer' as const,
+                subscribed: false,
+                plan: null,
+                status: 'pending' as const,
+                expiry: 0,
+              };
+        const next: AppState = {
+          ...prev,
+          users: [savedRow, ...prev.users],
+          currentUser: nextCurrentUser,
+        };
+        latestStateRef.current = next;
+        saveState(next);
+        return next;
+      });
+    }
+
+    return {
+      ok: true,
+      ref: res.ref,
+      message: res.message,
+    };
+  };
+
   const handleApprovePaymentRequest = useCallback(
     async (userId: string, overridePlan?: string): Promise<{ ok: boolean; error?: string }> => {
       const target = latestStateRef.current.users.find((u) => u.id === userId);
@@ -1293,7 +1382,7 @@ export default function App() {
       plan: string;
       amount: number;
       days: number;
-    }): Promise<{ ok: boolean; error?: string }> => {
+    }): Promise<{ ok: boolean; ref?: string; error?: string }> => {
       const days = Math.max(1, Number(input.days || 1));
       const res = await insertPaymentRequest({
         client_name: input.name,
@@ -1308,7 +1397,7 @@ export default function App() {
       });
       if (!res.ok) return { ok: false, error: res.error };
       await refreshPaymentRequests();
-      return { ok: true };
+      return { ok: true, ref: res.ref };
     },
     [refreshPaymentRequests]
   );
@@ -1323,39 +1412,63 @@ export default function App() {
   const triggerDirectDownload = async (
     rawVideoUrl: string,
     fileName: string,
-    itemTitle?: string
+    itemTitle?: string,
+    itemId?: string
   ) => {
     if (!rawVideoUrl) {
       showToast('No downloadable video source attached.');
       return;
     }
+    const trackDownload = () => {
+      if (!itemId) return;
+      const actorName = state.currentUser?.name || state.currentUser?.email?.split('@')[0];
+      void recordDownloadStatApi(itemId, actorName).then((statRes) => {
+        if (statRes.downloadCounts || statRes.trendingTodayIds || statRes.topFans) {
+          setState((prev) => ({
+            ...prev,
+            downloadCounts: statRes.downloadCounts || prev.downloadCounts,
+            trendingTodayIds: statRes.trendingTodayIds || prev.trendingTodayIds,
+            topFans: statRes.topFans || prev.topFans,
+          }));
+        }
+      });
+    };
+
     // Never open PlayerModal when downloading! Resolve presigned R2 attachment link first.
     if (rawVideoUrl.startsWith('blob:')) {
       const localResolved = await resolveMediaUrl(rawVideoUrl);
       if (localResolved) {
         triggerDirectFileDownload(localResolved, fileName);
+        trackDownload();
         showToast('Starting download...');
       }
       return;
     }
 
     showToast('Preparing direct download...');
-    const presigned = await requestPresignedDownloadUrl(rawVideoUrl, fileName);
+    const presigned = await requestPresignedDownloadUrl(rawVideoUrl, fileName, itemId);
     if (presigned.ok && presigned.downloadUrl) {
       triggerUrlDownloadOnly(presigned.downloadUrl, fileName);
+      trackDownload();
       showToast('Download started!');
       return;
     }
 
     if (presigned.status === 401 || presigned.status === 403) {
+      setVipPopupRequiresVvip(Boolean(presigned.requiresVvip));
       setVipPopupTitle(itemTitle || fileName);
       setVipPopupOpen(true);
-      showToast(presigned.error || 'Pay to Download — Choose a subscription plan.');
+      showToast(
+        presigned.requiresVvip
+          ? 'VVIP Only: Upgrade to VVIP plan to download.'
+          : presigned.error || 'Pay to Download — Choose a subscription plan.'
+      );
       return;
     }
 
     // Fallback for external/direct HTTP links if R2 key presign was not applicable
     triggerDirectFileDownload(rawVideoUrl, fileName);
+    trackDownload();
     showToast('Starting direct download...');
   };
 
@@ -1363,17 +1476,33 @@ export default function App() {
     label: string,
     isVipPoster = false,
     itemTitle?: string,
-    targetMedia?: { kind: 'movie' | 'episode' | 'livetv'; id: string; title: string }
+    targetMedia?: { kind: 'movie' | 'episode' | 'livetv'; id: string; title: string },
+    isVvipPoster = false,
+    isFreePoster = false
   ): boolean => {
+    if (isFreePoster) {
+      return true;
+    }
     if (isBlocked) {
       showToast('Your account is blocked by Admin.');
       switchView('profile');
+      return false;
+    }
+    if (isVvipPoster && !hasVvipAccess) {
+      if (targetMedia) {
+        setPendingTargetMedia(targetMedia);
+      }
+      setVipPopupRequiresVvip(true);
+      setVipPopupTitle(itemTitle);
+      setVipPopupOpen(true);
+      showToast('VVIP Only! Upgrade to VVIP plan to unlock.');
       return false;
     }
     if (!isSubscribed) {
       if (targetMedia) {
         setPendingTargetMedia(targetMedia);
       }
+      setVipPopupRequiresVvip(false);
       if (isPendingApproval) {
         setPendingVipTitle(itemTitle);
         setPendingCheckoutMode('lookup');
@@ -1408,12 +1537,19 @@ export default function App() {
       if (ep) {
         const url = await resolveMediaUrl(ep.video);
         if (url) {
+          const parentSeason = state.seasons.find((s) => s.id === ep.seasonId);
           setDetailsSeasonId(null);
           setActivePlayerMedia({
             title: `Ep ${ep.episodeNumber}: ${ep.title}`,
             videoUrl: url,
-            description: '',
+            description: parentSeason?.description || '',
             fileName: buildDownloadFileName(ep.title, url),
+            itemId: ep.id,
+            kind: 'episode',
+            seasonId: ep.seasonId,
+            episodeId: ep.id,
+            episodeNumber: Number(ep.episodeNumber || 1),
+            poster: parentSeason?.poster,
           });
           return;
         }
@@ -1428,6 +1564,8 @@ export default function App() {
           description: ch.category ? `Live Broadcast · ${ch.category}` : 'Live Broadcast',
           fileName: buildDownloadFileName(ch.name, ch.streamUrl),
           isLive: true,
+          itemId: ch.id,
+          poster: ch.poster,
         });
         return;
       }
@@ -1451,6 +1589,9 @@ export default function App() {
       videoUrl: url,
       description: chosenMovie.description || '',
       fileName: buildDownloadFileName(chosenMovie.title, url),
+      itemId: chosenMovie.id,
+      kind: 'movie',
+      poster: chosenMovie.poster,
     });
   };
 
@@ -1460,7 +1601,12 @@ export default function App() {
       const ep = state.episodes.find((x) => x.id === target.id);
       const rawEpUrl = (ep?.video || '').trim();
       if (ep && rawEpUrl) {
-        await triggerDirectDownload(rawEpUrl, buildDownloadFileName(ep.title, rawEpUrl), ep.title);
+        await triggerDirectDownload(
+          rawEpUrl,
+          buildDownloadFileName(ep.title, rawEpUrl),
+          ep.title,
+          ep.seasonId || ep.id
+        );
         return;
       }
     }
@@ -1473,14 +1619,30 @@ export default function App() {
       showToast('Open any movie to start downloading.');
       return;
     }
-    await triggerDirectDownload(rawUrl, buildDownloadFileName(chosenMovie.title, rawUrl), chosenMovie.title);
+    await triggerDirectDownload(
+      rawUrl,
+      buildDownloadFileName(chosenMovie.title, rawUrl),
+      chosenMovie.title,
+      chosenMovie.id
+    );
   };
 
   const handleRequestWatchMovie = async (movieId: string) => {
     const m = state.movies.find((x) => x.id === movieId);
     if (!m) return;
-    const isVipPoster = isVipLabel(m.label);
-    if (!guardPlaybackAccess('movies', isVipPoster, m.title, { kind: 'movie', id: m.id, title: m.title })) {
+    const isVvipPoster = isVvipItem(m);
+    const isFreePoster = !isVvipPoster && isFreeItem(m);
+    const isVipPoster = !isVvipPoster && !isFreePoster && isVipLabel(m.label);
+    if (
+      !guardPlaybackAccess(
+        'movies',
+        isVipPoster,
+        m.title,
+        { kind: 'movie', id: m.id, title: m.title },
+        isVvipPoster,
+        isFreePoster
+      )
+    ) {
       return;
     }
     const url = await resolveMediaUrl(m.video);
@@ -1494,14 +1656,28 @@ export default function App() {
       videoUrl: url,
       description: m.description || '',
       fileName: buildDownloadFileName(m.title, url),
+      itemId: m.id,
+      kind: 'movie',
+      poster: m.poster,
     });
   };
 
   const handleRequestDownloadMovie = async (movieId: string, quality?: string) => {
     const m = state.movies.find((x) => x.id === movieId);
     if (!m) return;
-    const isVipPoster = isVipLabel(m.label);
-    if (!guardPlaybackAccess('downloads', isVipPoster, m.title, { kind: 'movie', id: m.id, title: m.title })) {
+    const isVvipPoster = isVvipItem(m);
+    const isFreePoster = !isVvipPoster && isFreeItem(m);
+    const isVipPoster = !isVvipPoster && !isFreePoster && isVipLabel(m.label);
+    if (
+      !guardPlaybackAccess(
+        'downloads',
+        isVipPoster,
+        m.title,
+        { kind: 'movie', id: m.id, title: m.title },
+        isVvipPoster,
+        isFreePoster
+      )
+    ) {
       return;
     }
     const rawUrl = (m.video || '').trim();
@@ -1510,16 +1686,32 @@ export default function App() {
       return;
     }
     const labelSuffix = quality ? `_${quality.replace(/\s+/g, '')}` : '';
-    await triggerDirectDownload(rawUrl, buildDownloadFileName(`${m.title}${labelSuffix}`, rawUrl), m.title);
+    await triggerDirectDownload(
+      rawUrl,
+      buildDownloadFileName(`${m.title}${labelSuffix}`, rawUrl),
+      m.title,
+      m.id
+    );
   };
 
   const handleRequestWatchEpisode = async (episodeId: string) => {
     const ep = state.episodes.find((x) => x.id === episodeId);
     if (!ep) return;
     const season = state.seasons.find((s) => s.id === ep.seasonId);
-    const isVipSeason = isVipLabel(season?.label);
+    const isVvipSeason = season ? isVvipItem(season) : false;
+    const isFreeSeason = season ? !isVvipSeason && isFreeItem(season) : false;
+    const isVipSeason = !isVvipSeason && !isFreeSeason && isVipLabel(season?.label);
     const titleLabel = season ? `${season.seriesTitle} · Ep ${ep.episodeNumber}` : ep.title;
-    if (!guardPlaybackAccess('episodes', isVipSeason, titleLabel, { kind: 'episode', id: ep.id, title: titleLabel })) {
+    if (
+      !guardPlaybackAccess(
+        'episodes',
+        isVipSeason,
+        titleLabel,
+        { kind: 'episode', id: ep.id, title: titleLabel },
+        isVvipSeason,
+        isFreeSeason
+      )
+    ) {
       return;
     }
     const url = await resolveMediaUrl(ep.video);
@@ -1533,6 +1725,12 @@ export default function App() {
       videoUrl: url,
       description: season?.description || '',
       fileName: buildDownloadFileName(ep.title, url),
+      itemId: ep.id,
+      kind: 'episode',
+      seasonId: ep.seasonId,
+      episodeId: ep.id,
+      episodeNumber: Number(ep.episodeNumber || 1),
+      poster: season?.poster,
     });
   };
 
@@ -1540,9 +1738,20 @@ export default function App() {
     const ep = state.episodes.find((x) => x.id === episodeId);
     if (!ep) return;
     const season = state.seasons.find((s) => s.id === ep.seasonId);
-    const isVipSeason = isVipLabel(season?.label);
+    const isVvipSeason = season ? isVvipItem(season) : false;
+    const isFreeSeason = season ? !isVvipSeason && isFreeItem(season) : false;
+    const isVipSeason = !isVvipSeason && !isFreeSeason && isVipLabel(season?.label);
     const titleLabel = season ? `${season.seriesTitle} · Ep ${ep.episodeNumber}` : ep.title;
-    if (!guardPlaybackAccess('downloads', isVipSeason, titleLabel, { kind: 'episode', id: ep.id, title: titleLabel })) {
+    if (
+      !guardPlaybackAccess(
+        'downloads',
+        isVipSeason,
+        titleLabel,
+        { kind: 'episode', id: ep.id, title: titleLabel },
+        isVvipSeason,
+        isFreeSeason
+      )
+    ) {
       return;
     }
     const rawUrl = (ep.video || '').trim();
@@ -1551,7 +1760,12 @@ export default function App() {
       return;
     }
     const labelSuffix = quality ? `_${quality.replace(/\s+/g, '')}` : '';
-    await triggerDirectDownload(rawUrl, buildDownloadFileName(`${ep.title}${labelSuffix}`, rawUrl), titleLabel);
+    await triggerDirectDownload(
+      rawUrl,
+      buildDownloadFileName(`${ep.title}${labelSuffix}`, rawUrl),
+      titleLabel,
+      season?.id || ep.id
+    );
   };
 
   const handleRequestDownloadSelectedEpisodes = async (episodeIds: string[], quality: string) => {
@@ -1564,17 +1778,26 @@ export default function App() {
     }
     const firstEp = targets[0];
     const season = state.seasons.find((s) => s.id === firstEp.seasonId);
-    const isVipSeason = isVipLabel(season?.label);
+    const isVvipSeason = season ? isVvipItem(season) : false;
+    const isFreeSeason = season ? !isVvipSeason && isFreeItem(season) : false;
+    const isVipSeason = !isVvipSeason && !isFreeSeason && isVipLabel(season?.label);
     const titleLabel = season
       ? `${season.seriesTitle} · Season ${season.seasonNumber}`
       : firstEp.title;
 
     if (
-      !guardPlaybackAccess('downloads', isVipSeason, titleLabel, {
-        kind: 'episode',
-        id: firstEp.id,
-        title: titleLabel,
-      })
+      !guardPlaybackAccess(
+        'downloads',
+        isVipSeason,
+        titleLabel,
+        {
+          kind: 'episode',
+          id: firstEp.id,
+          title: titleLabel,
+        },
+        isVvipSeason,
+        isFreeSeason
+      )
     ) {
       return;
     }
@@ -1593,7 +1816,8 @@ export default function App() {
       await triggerDirectDownload(
         rawUrl,
         buildDownloadFileName(`${ep.title}_Ep${ep.episodeNumber}${labelSuffix}`, rawUrl),
-        `${titleLabel} · Ep ${ep.episodeNumber}`
+        `${titleLabel} · Ep ${ep.episodeNumber}`,
+        season?.id || ep.id
       );
       if (i < downloadable.length - 1) {
         await new Promise((r) => window.setTimeout(r, 450));
@@ -1604,12 +1828,40 @@ export default function App() {
   const handleTapLockedVipSeason = (season: Season) => {
     const firstEp = state.episodes.find((ep) => ep.seasonId === season.id);
     const title = `${season.seriesTitle} · Season ${season.seasonNumber}`;
+    const isVvipSeason = isVvipItem(season);
+    const isFreeSeason = !isVvipSeason && isFreeItem(season);
     guardPlaybackAccess(
       'episodes',
-      isVipLabel(season.label),
+      !isVvipSeason && !isFreeSeason && isVipLabel(season.label),
       title,
-      firstEp ? { kind: 'episode', id: firstEp.id, title } : undefined
+      firstEp ? { kind: 'episode', id: firstEp.id, title } : undefined,
+      isVvipSeason,
+      isFreeSeason
     );
+  };
+
+  const handleResumeWatchEntry = async (entry: WatchProgressEntry) => {
+    if (entry.kind === 'episode') {
+      const seasonEps = entry.seasonId
+        ? state.episodes
+            .filter((ep) => ep.seasonId === entry.seasonId)
+            .sort((a, b) => Number(a.episodeNumber || 0) - Number(b.episodeNumber || 0))
+        : [];
+      const pct = entry.durationSec > 0 ? entry.timeSec / entry.durationSec : 0;
+      const targetEpNum = pct >= 0.85 ? (entry.episodeNumber || 1) + 1 : entry.episodeNumber || 1;
+      const matchedEp =
+        seasonEps.find((ep) => Number(ep.episodeNumber || 0) === targetEpNum) ||
+        state.episodes.find((ep) => ep.id === (entry.episodeId || entry.itemId));
+      if (matchedEp) {
+        await handleRequestWatchEpisode(matchedEp.id);
+        return;
+      }
+      if (entry.seasonId) {
+        setDetailsSeasonId(entry.seasonId);
+        return;
+      }
+    }
+    await handleRequestWatchMovie(entry.itemId);
   };
 
   const handleRequestWatchLiveTv = (channel: LiveTvChannel) => {
@@ -1626,6 +1878,8 @@ export default function App() {
       description: channel.category ? `Live Broadcast · ${channel.category}` : 'Live Broadcast',
       fileName: buildDownloadFileName(channel.name, channel.streamUrl),
       isLive: true,
+      itemId: channel.id,
+      poster: channel.poster,
     });
   };
 
@@ -1671,19 +1925,91 @@ export default function App() {
     }
   };
 
-  const handlePostComment = (text: string) => {
+  const handlePostComment = async (author: string, text: string): Promise<void> => {
     if (!commentsMovieId) return;
-    const author = state.currentUser ? state.currentUser.email.split('@')[0] : 'Viewer';
-    updateState((prev) => {
-      const existing = prev.comments[commentsMovieId] || [];
-      return {
+    const cleanAuthor =
+      author.trim() || state.currentUser?.name || state.currentUser?.email?.split('@')[0] || 'Viewer';
+    const res = await postCommentApi(commentsMovieId, cleanAuthor, text.trim());
+    if (!res.ok) {
+      showToast(res.error || 'Could not post comment.');
+      return;
+    }
+    setState((prev) => ({
+      ...prev,
+      comments: {
+        ...prev.comments,
+        [commentsMovieId]: res.comments || [],
+      },
+      topFans: res.topFans && res.topFans.length > 0 ? res.topFans : prev.topFans,
+    }));
+    showToast('Comment posted!');
+  };
+
+  const handleLikeComment = async (commentId?: string, index?: number) => {
+    if (!commentsMovieId) return;
+    const res = await toggleCommentLikeApi(commentsMovieId, commentId, index);
+    if (res.ok && res.comments) {
+      setState((prev) => ({
         ...prev,
         comments: {
           ...prev.comments,
-          [commentsMovieId]: [{ author, text, time: Date.now() }, ...existing],
+          [commentsMovieId]: res.comments!,
         },
-      };
-    });
+      }));
+    }
+  };
+
+  const handleCreateMovieRequest = async (
+    movieName: string,
+    message: string,
+    requesterName: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const res = await createMovieRequestApi(movieName, message, requesterName);
+    if (!res.ok) {
+      return { ok: false, error: res.error || 'Could not save request.' };
+    }
+    setState((prev) => ({
+      ...prev,
+      requests: res.requests || prev.requests,
+    }));
+    return { ok: true };
+  };
+
+  const handleToggleRequestLike = async (requestId: string) => {
+    const res = await toggleMovieRequestLikeApi(requestId);
+    if (res.ok && res.requests) {
+      setState((prev) => ({
+        ...prev,
+        requests: res.requests!,
+      }));
+    }
+  };
+
+  const handleToggleMyList = async (itemId: string) => {
+    const res = await toggleMyListApi(itemId);
+    if (!res.ok) {
+      showToast(res.error || 'Could not update My List.');
+      return;
+    }
+    setState((prev) => ({
+      ...prev,
+      myListIds: res.items || prev.myListIds,
+    }));
+    showToast(res.saved ? 'Added to My List ❤️' : 'Removed from My List');
+  };
+
+  const handleToggleComingSoonNotify = async (itemId: string, title: string) => {
+    const res = await toggleComingSoonNotifyApi(itemId, title);
+    if (res.ok) {
+      setComingSoonAlertIds((prev) =>
+        res.comingSoonAlertIds || (prev.includes(itemId) ? prev : [...prev, itemId])
+      );
+      showToast(
+        res.subscribed
+          ? `We will notify you when "${title}" drops!`
+          : `Removed reminder for "${title}".`
+      );
+    }
   };
 
   const handleAdminEditMovie = useCallback(
@@ -1733,11 +2059,12 @@ export default function App() {
   const fullAppName = state.settings.appName || 'VJ EMMA - TRUE LIGHT PRODUCTION';
   const brandTitle = (fullAppName.split('-')[0] || 'VJ EMMA').trim();
 
-  const headerBtnLabel = state.isAdminLoggedIn
-    ? 'Admin'
-    : state.currentUser
-    ? 'Account'
-    : 'Sign In';
+  const headerBtnLabel =
+    isAdminRoute && state.isAdminLoggedIn
+      ? 'Admin'
+      : state.currentUser
+      ? 'Account'
+      : 'Sign In';
 
   const activeCommentsMovie = commentsMovieId
     ? state.movies.find((m) => m.id === commentsMovieId)
@@ -1758,10 +2085,30 @@ export default function App() {
     ? activeCommentsChannel.name
     : '';
 
+  const activeDetailsMovie = detailsMovieId
+    ? state.movies.find((m) => m.id === detailsMovieId) || null
+    : null;
+  const activeDetailsSeason = detailsSeasonId
+    ? state.seasons.find((s) => s.id === detailsSeasonId) || null
+    : null;
+
+  const openNotificationsDrawer = () => {
+    setNotificationsModalOpen(true);
+    setHasUnreadNotifications(false);
+    const newestId = state.notifications?.[0]?.id;
+    if (newestId) {
+      try {
+        window.sessionStorage.setItem('vjemma_last_seen_notif', newestId);
+      } catch {
+        // Ignore sessionStorage errors
+      }
+    }
+  };
+
   return (
     <div className="min-h-screen bg-black text-white">
-      {/* TOP HEADER: LOGO + VJ EMMA LEFT, SEARCH + SIGN IN RIGHT */}
-      <header className="fixed inset-x-0 top-0 z-[900] flex h-16 items-center justify-between gap-2 border-b-2 border-[#6a0dad]/80 bg-gradient-to-r from-[#050507] via-[#130820] to-[#050507] px-2.5 sm:px-3.5 backdrop-blur-md">
+      {/* TOP HEADER: LOGO + VJ EMMA LEFT, BELL + SEARCH + SIGN IN RIGHT */}
+      <header className="fixed inset-x-0 top-0 z-[900] flex h-16 items-center justify-between gap-1.5 border-b-2 border-[#6a0dad]/80 bg-gradient-to-r from-[#050507] via-[#130820] to-[#050507] px-2.5 sm:px-3.5 backdrop-blur-md">
         <button
           type="button"
           onClick={() => switchView('home')}
@@ -1782,6 +2129,23 @@ export default function App() {
         </button>
 
         <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+          {!isAdminRoute && (
+            <button
+              type="button"
+              onClick={openNotificationsDrawer}
+              aria-label="Notifications"
+              className="relative flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full border border-[#6a0dad] bg-[#140d22] text-white hover:border-[#d4af37] transition-colors"
+            >
+              <Bell className="h-4 w-4 text-[#f0cf65]" />
+              {hasUnreadNotifications && (
+                <span
+                  aria-label="Unread notifications"
+                  className="absolute right-1.5 top-1.5 h-2.5 w-2.5 rounded-full bg-red-500 ring-2 ring-[#140d22]"
+                />
+              )}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => switchView('search')}
@@ -1793,7 +2157,7 @@ export default function App() {
             }`}
           >
             <Search className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
-            <span>Search</span>
+            <span className="hidden xs:inline sm:inline">Search</span>
           </button>
 
           <button
@@ -1806,6 +2170,28 @@ export default function App() {
         </div>
       </header>
 
+      {/* GLOBAL AUTO-UPDATE COUNTDOWN BANNER */}
+      {appUpdateCountdown !== null && (
+        <div
+          role="status"
+          className="fixed inset-x-0 top-16 z-[1550] flex items-center justify-center gap-3 border-b border-[#facc15] bg-[#241804] px-3 py-2 text-xs font-extrabold text-[#fde047] shadow-lg"
+        >
+          <span>
+            New version ready! Updating &amp; reloading in {appUpdateCountdown}s...
+          </span>
+          <button
+            type="button"
+            onClick={async () => {
+              await clearOldCachesAndCheckUpdates(true);
+              window.location.reload();
+            }}
+            className="rounded bg-[#facc15] px-2.5 py-0.5 text-[11px] font-black text-black"
+          >
+            Update Now
+          </button>
+        </div>
+      )}
+
       {/* TOAST NOTIFICATION */}
       {toastMessage && (
         <div className="fixed left-1/2 top-[74px] z-[1600] max-w-[90%] -translate-x-1/2 rounded-full border border-[#d4af37] bg-[#6a0dad] px-4 py-2 text-center text-xs font-bold text-white shadow-xl">
@@ -1815,6 +2201,41 @@ export default function App() {
 
       {/* MAIN CONTAINER */}
       <main className="mx-auto min-h-screen w-full max-w-[1200px] pb-[84px] pt-16">
+        {!(isAdminRoute || currentView === 'admin') && (
+          <div className="flex items-center justify-between gap-2 border-b border-white/10 bg-[#08060d] px-3 py-2">
+            <div className="flex items-center gap-2 overflow-x-auto">
+              <button
+                type="button"
+                onClick={() => {
+                  setPrefillRequestTitle('');
+                  switchView('requests');
+                }}
+                className={`inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-lg border px-3 py-1 text-xs font-bold transition-colors ${
+                  currentView === 'requests'
+                    ? 'border-[#10b981] bg-[#10b981] text-[#021717]'
+                    : 'border-[#d4af37]/70 bg-[#140e22] text-[#f0cf65] hover:border-[#d4af37]'
+                }`}
+              >
+                <MessageSquarePlus className="h-3.5 w-3.5" />
+                <span>Request a Movie</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => switchView('mylist')}
+                className={`inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-lg border px-3 py-1 text-xs font-bold transition-colors ${
+                  currentView === 'mylist'
+                    ? 'border-rose-400 bg-rose-500 text-white'
+                    : 'border-rose-400/50 bg-[#140e22] text-rose-200 hover:border-rose-400'
+                }`}
+              >
+                <Bookmark className="h-3.5 w-3.5" />
+                <span>My List ({(state.myListIds || []).length})</span>
+              </button>
+            </div>
+          </div>
+        )}
+
         {(isAdminRoute || currentView === 'admin') && authLoading ? (
           <div className="flex min-h-[60vh] flex-col items-center justify-center gap-3 px-4 text-center">
             <div className="h-10 w-10 animate-spin rounded-full border-4 border-[#6a0dad] border-t-[#d4af37]" />
@@ -1866,6 +2287,10 @@ export default function App() {
                 catalogError={catalogError}
                 isOfflineMode={isOfflineMode}
                 retryCooldownSeconds={retryCooldownSeconds}
+                myListIds={state.myListIds || []}
+                trendingTodayIds={state.trendingTodayIds || []}
+                watchProgressEntries={watchProgressEntries}
+                comingSoonAlertIds={comingSoonAlertIds}
                 onRetry={handleRetryCatalog}
                 onLoadMoreMovies={handleLoadMoreMovies}
                 onWatchMovie={handleRequestWatchMovie}
@@ -1881,6 +2306,9 @@ export default function App() {
                 onLikeMovie={handleToggleLike}
                 onShareMovie={handleShareMovie}
                 onOpenComments={(id) => setCommentsMovieId(id)}
+                onToggleMyList={handleToggleMyList}
+                onToggleComingSoonNotify={handleToggleComingSoonNotify}
+                onResumeWatchEntry={handleResumeWatchEntry}
                 onOpenInfo={(type) => setInfoModalType(type)}
                 onBannerAction={() => switchView('movies')}
                 onNotify={showToast}
@@ -1898,6 +2326,7 @@ export default function App() {
                 isCatalogLoading={isCatalogLoading}
                 hasMoreMovies={hasMoreMovies}
                 isLoadingMoreMovies={isLoadingMoreMovies}
+                myListIds={state.myListIds || []}
                 onLoadMoreMovies={handleLoadMoreMovies}
                 onWatchMovie={handleRequestWatchMovie}
                 onOpenMovieDetails={(id) => {
@@ -1907,6 +2336,7 @@ export default function App() {
                 onLikeMovie={handleToggleLike}
                 onShareMovie={handleShareMovie}
                 onOpenComments={(id) => setCommentsMovieId(id)}
+                onToggleMyList={handleToggleMyList}
                 onOpenInfo={(type) => setInfoModalType(type)}
                 onNotify={showToast}
                 onAdminEditMovie={handleAdminEditMovie}
@@ -1922,6 +2352,7 @@ export default function App() {
                 episodes={state.episodes}
                 socialLinksRaw={state.settings.socialLinks}
                 isSubscribed={isSubscribed}
+                myListIds={state.myListIds || []}
                 onWatchEpisode={handleRequestWatchEpisode}
                 onDownloadEpisode={handleRequestDownloadEpisode}
                 onOpenSeasonDetails={(id) => {
@@ -1929,6 +2360,7 @@ export default function App() {
                   setDetailsSeasonId(id);
                 }}
                 onTapLockedVipSeason={handleTapLockedVipSeason}
+                onToggleMyList={handleToggleMyList}
                 onLike={handleToggleLike}
                 onShare={handleShareMovie}
                 onOpenComments={(id) => setCommentsMovieId(id)}
@@ -1952,19 +2384,61 @@ export default function App() {
               />
             )}
 
-            {currentView === 'search' && (
-              <SearchView
+            {currentView === 'requests' && (
+              <MovieRequestWallView
+                state={state}
+                initialMovieName={prefillRequestTitle}
+                onSubmitRequest={handleCreateMovieRequest}
+                onToggleLikeRequest={handleToggleRequestLike}
+                onNotify={showToast}
+              />
+            )}
+
+            {currentView === 'mylist' && (
+              <MyListView
                 state={state}
                 isSubscribed={isSubscribed}
+                myListIds={state.myListIds || []}
                 onWatchMovie={handleRequestWatchMovie}
                 onOpenMovieDetails={(id) => {
                   setDetailsSeasonId(null);
                   setDetailsMovieId(id);
                 }}
+                onOpenSeasonDetails={(id) => {
+                  setDetailsMovieId(null);
+                  setDetailsSeasonId(id);
+                }}
+                onLikeMovie={handleToggleLike}
+                onShareMovie={handleShareMovie}
+                onOpenComments={(id) => setCommentsMovieId(id)}
+                onToggleMyList={handleToggleMyList}
+                onBrowseMovies={() => switchView('movies')}
+              />
+            )}
+
+            {currentView === 'search' && (
+              <SearchView
+                state={state}
+                isSubscribed={isSubscribed}
+                myListIds={state.myListIds || []}
+                onWatchMovie={handleRequestWatchMovie}
+                onOpenMovieDetails={(id) => {
+                  setDetailsSeasonId(null);
+                  setDetailsMovieId(id);
+                }}
+                onOpenSeasonDetails={(id) => {
+                  setDetailsMovieId(null);
+                  setDetailsSeasonId(id);
+                }}
                 onWatchEpisode={handleRequestWatchEpisode}
                 onLikeMovie={handleToggleLike}
                 onShareMovie={handleShareMovie}
                 onOpenComments={(id) => setCommentsMovieId(id)}
+                onToggleMyList={handleToggleMyList}
+                onOpenRequests={(title) => {
+                  setPrefillRequestTitle(title || '');
+                  switchView('requests');
+                }}
                 onAdminEditMovie={handleAdminEditMovie}
                 onAdminDeleteMovie={handleAdminDeleteMovie}
               />
@@ -1979,7 +2453,6 @@ export default function App() {
                   setAuthModalOpen(true);
                 }}
                 onLogout={handleLogout}
-                onOpenAdmin={() => switchView('admin')}
                 onPaymentApproved={handlePaymentApproved}
                 onOpenFeaturedVideoPlayer={openUnlockedTargetVideoPlayer}
                 onTriggerFeaturedDownload={triggerUnlockedTargetDownload}
@@ -1990,7 +2463,7 @@ export default function App() {
         )}
       </main>
 
-      {/* FIXED BOTTOM NAVIGATION (5 BUTTONS ALWAYS VISIBLE - LIVE TV REPLACED BOTTOM SEARCH) */}
+      {/* FIXED BOTTOM NAVIGATION */}
       <nav
         aria-label="Primary Navigation"
         className="fixed inset-x-0 bottom-0 z-[1200] grid h-16 grid-cols-5 border-t-2 border-[#6a0dad] bg-[#0a0712]/95 backdrop-blur-md"
@@ -2025,11 +2498,12 @@ export default function App() {
 
       {/* MODALS */}
       <MovieDetailsModal
-        movie={detailsMovieId ? state.movies.find((m) => m.id === detailsMovieId) || null : null}
-        season={detailsSeasonId ? state.seasons.find((s) => s.id === detailsSeasonId) || null : null}
+        movie={activeDetailsMovie}
+        season={activeDetailsSeason}
         allSeasons={state.seasons}
         episodes={state.episodes}
         isSubscribed={isSubscribed}
+        hasVvipAccess={hasVvipAccess}
         isAdmin={state.isAdminLoggedIn}
         likeCount={
           (detailsMovieId && state.likes[detailsMovieId]?.count) ||
@@ -2039,6 +2513,14 @@ export default function App() {
         isLiked={Boolean(
           (detailsMovieId && state.likes[detailsMovieId]?.liked) ||
             (detailsSeasonId && state.likes[detailsSeasonId]?.liked)
+        )}
+        isInMyList={Boolean(
+          (detailsMovieId && (state.myListIds || []).includes(detailsMovieId)) ||
+            (detailsSeasonId && (state.myListIds || []).includes(detailsSeasonId))
+        )}
+        isComingSoonAlerted={Boolean(
+          (detailsMovieId && comingSoonAlertIds.includes(detailsMovieId)) ||
+            (detailsSeasonId && comingSoonAlertIds.includes(detailsSeasonId))
         )}
         commentsCount={
           (detailsMovieId && (state.comments[detailsMovieId] || []).length) ||
@@ -2055,8 +2537,17 @@ export default function App() {
         onDownloadEpisode={handleRequestDownloadEpisode}
         onDownloadEpisodes={handleRequestDownloadSelectedEpisodes}
         onLike={handleToggleLike}
+        onToggleMyList={handleToggleMyList}
+        onToggleComingSoonNotify={handleToggleComingSoonNotify}
         onShare={handleShareMovie}
         onOpenComments={(id) => setCommentsMovieId(id)}
+        onRequireVvipUpgrade={(title) => {
+          setDetailsMovieId(null);
+          setDetailsSeasonId(null);
+          setVipPopupRequiresVvip(true);
+          setVipPopupTitle(title);
+          setVipPopupOpen(true);
+        }}
         onNotify={showToast}
       />
 
@@ -2073,10 +2564,15 @@ export default function App() {
       <PlansModal
         open={plansModalOpen}
         plans={paymentPlans}
-        onClose={() => setPlansModalOpen(false)}
+        requiresVvip={vipPopupRequiresVvip}
+        onClose={() => {
+          setPlansModalOpen(false);
+          setVipPopupRequiresVvip(false);
+        }}
         onSelectPlan={(plan) => {
           setPlansModalOpen(false);
-          setPendingCheckoutMode('momo');
+          setVipPopupRequiresVvip(false);
+          setPendingCheckoutMode('gosentepay');
           setPendingPlan(plan);
         }}
         onOpenCheckStatus={() => {
@@ -2098,15 +2594,27 @@ export default function App() {
         open={vipPopupOpen}
         itemTitle={vipPopupTitle}
         plans={paymentPlans}
-        onClose={() => setVipPopupOpen(false)}
+        requiresVvip={vipPopupRequiresVvip}
+        onClose={() => {
+          setVipPopupOpen(false);
+          setVipPopupRequiresVvip(false);
+        }}
         onSelectPlanForMomo={(plan) => {
           setVipPopupOpen(false);
+          setVipPopupRequiresVvip(false);
           setPendingCheckoutMode('momo');
           setPendingPlan(plan);
         }}
         onSelectPlanForPesapal={(plan) => {
           setVipPopupOpen(false);
+          setVipPopupRequiresVvip(false);
           setPendingCheckoutMode('pesapal');
+          setPendingPlan(plan);
+        }}
+        onSelectPlanForGosentePay={(plan) => {
+          setVipPopupOpen(false);
+          setVipPopupRequiresVvip(false);
+          setPendingCheckoutMode('gosentepay');
           setPendingPlan(plan);
         }}
         onOpenCheckStatus={() => {
@@ -2131,8 +2639,8 @@ export default function App() {
         currentUser={state.currentUser}
         initialMethod={pendingCheckoutMode}
         targetMediaTitle={pendingTargetMedia?.title || state.movies[0]?.title}
-        onSubmitMomoPayment={handleSubmitMomoPayment}
         onPesapalPayment={handlePesapalPayment}
+        onGosentePayPayment={handleGosentePayPayment}
         onPaymentApproved={handlePaymentApproved}
         onOpenVideoPlayer={openUnlockedTargetVideoPlayer}
         onTriggerDownload={triggerUnlockedTargetDownload}
@@ -2141,14 +2649,45 @@ export default function App() {
 
       <PlayerModal
         media={activePlayerMedia}
-        canDownload={isSubscribed}
-        onClose={() => setActivePlayerMedia(null)}
+        canDownload={
+          activePlayerMedia?.kind === 'movie'
+            ? (() => {
+                const m = state.movies.find((x) => x.id === activePlayerMedia.itemId);
+                if (m && isVvipItem(m)) return hasVvipAccess;
+                if (m && isFreeItem(m)) return true;
+                return isSubscribed;
+              })()
+            : activePlayerMedia?.kind === 'episode' && activePlayerMedia.seasonId
+              ? (() => {
+                  const s = state.seasons.find((x) => x.id === activePlayerMedia.seasonId);
+                  if (s && isVvipItem(s)) return hasVvipAccess;
+                  if (s && isFreeItem(s)) return true;
+                  return isSubscribed;
+                })()
+              : isSubscribed
+        }
+        onClose={() => {
+          setActivePlayerMedia(null);
+          void fetchWatchProgressList().then(setWatchProgressEntries);
+        }}
         onNotify={showToast}
         onDownloadMedia={async (media) => {
-          await triggerDirectDownload(media.videoUrl, media.fileName, media.title);
+          await triggerDirectDownload(
+            media.videoUrl,
+            media.fileName,
+            media.title,
+            media.seasonId || media.itemId
+          );
         }}
         onRequireVipPay={() => {
           const title = activePlayerMedia?.title;
+          const m = activePlayerMedia?.itemId
+            ? state.movies.find((x) => x.id === activePlayerMedia.itemId)
+            : undefined;
+          const s = activePlayerMedia?.seasonId
+            ? state.seasons.find((x) => x.id === activePlayerMedia.seasonId)
+            : undefined;
+          setVipPopupRequiresVvip(Boolean((m && isVvipItem(m)) || (s && isVvipItem(s))));
           setActivePlayerMedia(null);
           setVipPopupTitle(title);
           setVipPopupOpen(true);
@@ -2159,8 +2698,31 @@ export default function App() {
         open={Boolean(commentsMovieId)}
         onClose={() => setCommentsMovieId(null)}
         movieTitle={activeCommentsTitle}
+        defaultAuthor={state.currentUser?.name || state.currentUser?.email?.split('@')[0] || ''}
         comments={commentsMovieId ? state.comments[commentsMovieId] || [] : []}
+        topFanKeys={(state.topFans || []).map((f) => f.userKey)}
         onPostComment={handlePostComment}
+        onLikeComment={handleLikeComment}
+      />
+
+      <NotificationsModal
+        open={notificationsModalOpen}
+        notifications={state.notifications || []}
+        onClose={() => setNotificationsModalOpen(false)}
+        onSelectMovie={(movieId) => {
+          const isMovie = state.movies.some((m) => m.id === movieId);
+          if (isMovie) {
+            setDetailsSeasonId(null);
+            setDetailsMovieId(movieId);
+          } else {
+            setDetailsMovieId(null);
+            setDetailsSeasonId(movieId);
+          }
+        }}
+        onOpenRequests={() => {
+          setPrefillRequestTitle('');
+          switchView('requests');
+        }}
       />
 
       <InfoModal

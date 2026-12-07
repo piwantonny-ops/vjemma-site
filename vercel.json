@@ -8,8 +8,28 @@
       "destination": "/api/index?__path=/$1"
     },
     {
-      "source": "/((?!api(?:/|$)|assets/|posters/|manifest\\.webmanifest|sw\\.js|workbox-.*|apple-touch-icon\\.png|pwa-.*\\.png).*)",
+      "source": "/((?!api(?:/|$)|assets/|posters/|version\\.json|manifest\\.webmanifest|sw\\.js|workbox-.*|apple-touch-icon\\.png|pwa-.*\\.png).*)",
       "destination": "/index.html"
+    }
+  ],
+  "headers": [
+    {
+      "source": "/version.json",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-store, no-cache, must-revalidate" }
+      ]
+    },
+    {
+      "source": "/sw.js",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-store, no-cache, must-revalidate" }
+      ]
+    },
+    {
+      "source": "/index.html",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-store, no-cache, must-revalidate" }
+      ]
     }
   ]
 }

@@ -33,6 +33,10 @@ import {
   Captions,
   ExternalLink,
   RefreshCw,
+  Bell,
+  Bookmark,
+  ThumbsUp,
+  Trophy,
 } from 'lucide-react';
 import {
   checkAdminServerStatus,
@@ -44,7 +48,9 @@ import {
 import {
   clearPendingPaymentMemo,
   getSocialPlatformItems,
+  isFreeItem,
   isVipLabel,
+  isVvipItem,
   loadPendingPaymentMemo,
   normalizeSocialUrl,
   parseMovieGenres,
@@ -55,6 +61,7 @@ import {
   useResolvedMedia,
 } from '../storage';
 import type {
+  AppNotification,
   AppSettings,
   CommentItem,
   Episode,
@@ -316,6 +323,7 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({ onSubmit, onRetu
 interface PlansModalProps {
   open: boolean;
   plans: PaymentPlan[];
+  requiresVvip?: boolean;
   onClose: () => void;
   onSelectPlan: (plan: PendingPlan) => void;
   onOpenCheckStatus?: () => void;
@@ -324,6 +332,7 @@ interface PlansModalProps {
 export const PlansModal: React.FC<PlansModalProps> = ({
   open,
   plans,
+  requiresVvip = false,
   onClose,
   onSelectPlan,
   onOpenCheckStatus,
@@ -332,38 +341,62 @@ export const PlansModal: React.FC<PlansModalProps> = ({
     <ModalShell
       open={open}
       onClose={onClose}
-      title="Choose Subscription Plan"
-      maxWidthClass="max-w-[760px]"
+      title={requiresVvip ? 'Upgrade to VVIP' : 'Choose Subscription Plan'}
+      maxWidthClass="max-w-[780px]"
     >
+      {requiresVvip && (
+        <div className="mb-4 flex items-start gap-3 rounded-xl border-2 border-[#f59e0b] bg-gradient-to-r from-[#451a03] via-[#271104] to-[#110e1a] p-3.5">
+          <Crown className="mt-0.5 h-5 w-5 shrink-0 text-[#fbbf24]" />
+          <div>
+            <div className="font-display text-sm font-black text-[#fde68a]">
+              Upgrade to VVIP Required
+            </div>
+            <p className="mt-0.5 text-xs text-amber-100/85">
+              VVIP Only &amp; VVIP Exclusive movies require the VVIP Plan. Regular VIP plans cannot open VVIP movies.
+            </p>
+          </div>
+        </div>
+      )}
       <p className="mb-4 text-sm text-white/85">
-        One subscription unlocks the <span className="font-bold text-[#f0cf65]">WHOLE site</span> (all movies, series &amp; Live TV). Pay with{' '}
+        One subscription unlocks the <span className="font-bold text-[#f0cf65]">WHOLE site</span> (all movies, series &amp; Live TV; VVIP Plan unlocks VVIP Exclusive titles too). Pay with{' '}
         <span className="font-bold text-[#ffcc00]">MTN MoMo Pay</span> (Merchant Code{' '}
         <span className="font-bold text-white">68724749</span> · VJ EMMA) or{' '}
         <span className="font-bold text-emerald-300">Pesapal</span> (Card / Visa / Mastercard / Airtel Money · instant auto-unlock).
       </p>
-      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
+      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
         {plans.map((planItem, idx) => {
-          const isFeatured = idx === plans.length - 1 && plans.length > 1;
+          const isVvipPlan = planItem.name.toLowerCase().includes('vvip');
+          const isFeatured = isVvipPlan || (idx === plans.length - 1 && plans.length > 1);
+          const lockedOutByVvip = requiresVvip && !isVvipPlan;
           return (
             <div
               key={planItem.id}
               className={`flex flex-col gap-2.5 rounded-xl border-2 p-4 ${
-                isFeatured
-                  ? 'border-[#d4af37] bg-gradient-to-b from-[#6a0dad]/40 to-[#110e1a]'
-                  : 'border-[#6a0dad] bg-[#0b0912]'
-              }`}
+                isVvipPlan
+                  ? 'border-[#f59e0b] bg-gradient-to-b from-[#78350f]/55 via-[#241304] to-[#110e1a] shadow-lg'
+                  : isFeatured
+                    ? 'border-[#d4af37] bg-gradient-to-b from-[#6a0dad]/40 to-[#110e1a]'
+                    : 'border-[#6a0dad] bg-[#0b0912]'
+              } ${lockedOutByVvip ? 'opacity-65' : ''}`}
             >
               <div className="flex items-center justify-between gap-2">
-                <div className="font-display text-base font-bold text-[#f0cf65]">
+                <div
+                  className={`font-display text-base font-bold ${
+                    isVvipPlan ? 'text-[#fbbf24]' : 'text-[#f0cf65]'
+                  }`}
+                >
                   {planItem.name}
                 </div>
-                {isFeatured && <Crown className="h-4 w-4 text-[#d4af37]" />}
+                {isFeatured && (
+                  <Crown className={`h-4 w-4 ${isVvipPlan ? 'text-[#fbbf24]' : 'text-[#d4af37]'}`} />
+                )}
               </div>
-              <div className="text-2xl font-black text-white tabular-nums">
+              <div className="text-xl font-black text-white tabular-nums">
                 UGX {Number(planItem.price).toLocaleString()}
               </div>
               <p className="text-xs leading-relaxed text-white/80">
-                {planItem.days} {planItem.days === 1 ? 'Day' : 'Days'} full access to whole site.
+                {planItem.days} {planItem.days === 1 ? 'Day' : 'Days'}{' '}
+                {isVvipPlan ? 'VVIP + Full Site Access.' : 'access to whole site.'}
               </p>
               <button
                 type="button"
@@ -374,9 +407,13 @@ export const PlansModal: React.FC<PlansModalProps> = ({
                     days: Number(planItem.days),
                   })
                 }
-                className="mt-auto min-h-[44px] w-full rounded-lg bg-gradient-to-r from-[#d4af37] to-[#f0cf65] px-3 py-2 text-xs font-black uppercase tracking-wide text-black transition-transform active:scale-[0.98]"
+                className={`mt-auto min-h-[44px] w-full rounded-lg px-3 py-2 text-xs font-black uppercase tracking-wide text-black transition-transform active:scale-[0.98] ${
+                  isVvipPlan
+                    ? 'bg-gradient-to-r from-[#f59e0b] via-[#fbbf24] to-[#f59e0b]'
+                    : 'bg-gradient-to-r from-[#d4af37] to-[#f0cf65]'
+                }`}
               >
-                Choose Plan
+                {isVvipPlan && requiresVvip ? 'Upgrade to VVIP' : 'Choose Plan'}
               </button>
             </div>
           );
@@ -409,19 +446,19 @@ interface PaymentCheckoutModalProps {
   onClose: () => void;
   plan: PendingPlan | null;
   currentUser: SessionUser | null;
-  initialMethod?: 'momo' | 'pesapal' | 'lookup';
+  initialMethod?: 'momo' | 'pesapal' | 'gosentepay' | 'lookup';
   targetMediaTitle?: string;
-  onSubmitMomoPayment: (
-    phone: string,
-    email?: string,
-    method?: string,
-    name?: string
-  ) => Promise<{ ok: boolean; paymentId?: string; ref?: string; error?: string }>;
   onPesapalPayment?: (
     phone: string,
     email?: string,
     name?: string
   ) => Promise<{ ok: boolean; error?: string }>;
+  onGosentePayPayment?: (
+    phone: string,
+    amount: number,
+    email?: string,
+    name?: string
+  ) => Promise<{ ok: boolean; ref?: string; message?: string; error?: string }>;
   onPaymentApproved: (user: UserAccount) => void;
   onOpenVideoPlayer?: () => void;
   onTriggerDownload?: () => void;
@@ -433,10 +470,10 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
   onClose,
   plan,
   currentUser,
-  initialMethod = 'momo',
+  initialMethod = 'gosentepay',
   targetMediaTitle,
-  onSubmitMomoPayment,
   onPesapalPayment,
+  onGosentePayPayment,
   onPaymentApproved,
   onOpenVideoPlayer,
   onTriggerDownload,
@@ -445,10 +482,11 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
   const [viewMode, setViewMode] = useState<'pay' | 'waiting' | 'approved' | 'blocked' | 'lookup'>(
     initialMethod === 'lookup' ? 'lookup' : 'pay'
   );
-  const [selectedMethod, setSelectedMethod] = useState<'momo' | 'pesapal'>(
-    initialMethod === 'pesapal' ? 'pesapal' : 'momo'
+  const [selectedMethod, setSelectedMethod] = useState<'gosentepay' | 'pesapal' | 'momo'>(
+    initialMethod === 'momo' ? 'momo' : initialMethod === 'pesapal' ? 'pesapal' : 'gosentepay'
   );
   const [phone, setPhone] = useState('');
+  const [amountInput, setAmountInput] = useState('');
   const [email, setEmail] = useState('');
   const [customerName, setCustomerName] = useState('');
   const [lookupPhone, setLookupPhone] = useState('');
@@ -458,9 +496,9 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
   const [approvedUser, setApprovedUser] = useState<UserAccount | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedRef, setCopiedRef] = useState(false);
-  const [manualSubmitting, setManualSubmitting] = useState(false);
   const [checkingNow, setCheckingNow] = useState(false);
   const [pesapalSubmitting, setPesapalSubmitting] = useState(false);
+  const [gosentePaySubmitting, setGosentePaySubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [lastCheckText, setLastCheckText] = useState<string>('');
   const wasOpenRef = useRef(false);
@@ -478,9 +516,12 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
     if (!justOpened && !methodPropChanged) return;
 
     const savedMemo = loadPendingPaymentMemo();
-    setSelectedMethod(initialMethod === 'pesapal' ? 'pesapal' : 'momo');
+    setSelectedMethod(
+      initialMethod === 'momo' ? 'momo' : initialMethod === 'pesapal' ? 'pesapal' : 'gosentepay'
+    );
     setViewMode(initialMethod === 'lookup' ? 'lookup' : 'pay');
     setPhone(currentUser?.phone || savedMemo?.phone || '');
+    setAmountInput(plan ? String(Math.max(500, Number(plan.amount || 500))) : '50000');
     setEmail(currentUser?.email || '');
     setCustomerName(currentUser?.name || '');
     setLookupPhone(currentUser?.phone || savedMemo?.phone || '');
@@ -490,12 +531,12 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
     setApprovedUser(null);
     setCopiedCode(false);
     setCopiedRef(false);
-    setManualSubmitting(false);
     setCheckingNow(false);
     setPesapalSubmitting(false);
+    setGosentePaySubmitting(false);
     setErrorMsg(null);
     setLastCheckText('');
-  }, [open, currentUser, initialMethod]);
+  }, [open, currentUser, initialMethod, plan]);
 
   useEffect(() => {
     if (!open || viewMode !== 'waiting' || !waitingPhone || !waitingRef) return;
@@ -556,51 +597,6 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
         window.setTimeout(() => setCopiedRef(false), 2000);
       })
       .catch(() => undefined);
-  };
-
-  const handlePaidSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!plan) return;
-    const cleanPhone = phone.trim();
-    const digitsCount = cleanPhone.replace(/\D+/g, '').length;
-    if (!cleanPhone || digitsCount < 9) {
-      const msg = 'Enter your valid phone number (e.g. 0776XXXXXX).';
-      setErrorMsg(msg);
-      onNotify(msg);
-      return;
-    }
-
-    setManualSubmitting(true);
-    setErrorMsg(null);
-    try {
-      const res = await onSubmitMomoPayment(
-        cleanPhone,
-        email.trim() || currentUser?.email || '',
-        'momo_pay',
-        customerName.trim() || undefined
-      );
-      if (res.ok) {
-        const refCode = (res.ref || res.paymentId || '').trim();
-        setWaitingPhone(cleanPhone);
-        setWaitingRef(refCode);
-        setLookupPhone(cleanPhone);
-        setLookupRef(refCode);
-        savePendingPaymentMemo({
-          phone: cleanPhone,
-          ref: refCode,
-          planName: plan.planName,
-          amount: Number(plan.amount),
-          days: Number(plan.days || 1),
-          createdAt: Date.now(),
-        });
-        setViewMode('waiting');
-        onNotify('Payment saved as pending. Waiting for Admin approval...');
-      } else {
-        setErrorMsg(res.error || 'Could not save payment request.');
-      }
-    } finally {
-      setManualSubmitting(false);
-    }
   };
 
   const handleManualStatusCheck = async (targetPhone: string, targetRef: string) => {
@@ -693,6 +689,71 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
     }
   };
 
+  const handleGosentePaySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!plan) return;
+    const cleanPhone = phone.trim();
+    const digitsCount = cleanPhone.replace(/\D+/g, '').length;
+    if (!cleanPhone || digitsCount < 9) {
+      const msg = 'Enter your valid MTN or Airtel phone number (e.g. 0770XXXXXX).';
+      setErrorMsg(msg);
+      onNotify(msg);
+      return;
+    }
+
+    const parsedAmount = Math.round(Number(amountInput || plan.amount || 0));
+    const minRequired = Math.max(500, Number(plan.amount || 500));
+    if (!Number.isFinite(parsedAmount) || parsedAmount < 500) {
+      const msg = 'Minimum amount is UGX 500.';
+      setErrorMsg(msg);
+      onNotify(msg);
+      return;
+    }
+    if (parsedAmount < minRequired) {
+      const msg = `${plan.planName} requires at least UGX ${minRequired.toLocaleString()}.`;
+      setErrorMsg(msg);
+      onNotify(msg);
+      return;
+    }
+    if (!onGosentePayPayment) {
+      setErrorMsg('GosentePay checkout is unavailable right now.');
+      return;
+    }
+
+    setGosentePaySubmitting(true);
+    setErrorMsg(null);
+    try {
+      const res = await onGosentePayPayment(
+        cleanPhone,
+        parsedAmount,
+        email.trim() || currentUser?.email || '',
+        customerName.trim() || undefined
+      );
+      if (!res.ok || !res.ref) {
+        setErrorMsg(res.error || 'Could not start GosentePay payment.');
+        return;
+      }
+
+      savePendingPaymentMemo({
+        phone: cleanPhone,
+        ref: res.ref,
+        planName: plan.planName,
+        amount: parsedAmount,
+        days: Number(plan.days || 30),
+        createdAt: Date.now(),
+      });
+      setWaitingPhone(cleanPhone);
+      setWaitingRef(res.ref);
+      setLastCheckText(
+        res.message || 'Check your phone and enter your MoMo PIN. Auto-checking every 5 seconds...'
+      );
+      setViewMode('waiting');
+      onNotify('STK Push sent to your phone! Enter MoMo PIN to confirm.');
+    } finally {
+      setGosentePaySubmitting(false);
+    }
+  };
+
   const modalTitle =
     viewMode === 'approved'
       ? 'APPROVED — Full Access Unlocked'
@@ -702,9 +763,11 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
           ? 'Payment Not Approved'
           : viewMode === 'lookup'
             ? 'Check Payment Status'
-            : selectedMethod === 'pesapal'
-              ? 'Pay with Pesapal (Auto Unlock)'
-              : 'Pay with MTN MoMo Pay';
+            : selectedMethod === 'gosentepay'
+              ? 'Pay with GosentePay (MoMo STK Push)'
+              : selectedMethod === 'pesapal'
+                ? 'Pay with Pesapal (Auto Unlock)'
+                : 'Pay with MTN MoMo Pay';
 
   return (
     <ModalShell open={open} onClose={onClose} title={modalTitle} maxWidthClass="max-w-[540px]">
@@ -942,21 +1005,21 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
 
       {viewMode === 'pay' && (
         <>
-          <div className="mb-4 grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <div className="mb-4 grid grid-cols-1 gap-2 sm:grid-cols-3">
             <button
               type="button"
               onClick={() => {
-                setSelectedMethod('momo');
+                setSelectedMethod('gosentepay');
                 setErrorMsg(null);
               }}
-              className={`flex min-h-[48px] items-center justify-center gap-2 rounded-xl border-2 px-3 py-2 text-xs font-black uppercase tracking-wide transition-all ${
-                selectedMethod === 'momo'
-                  ? 'border-[#ffcc00] bg-[#ffcc00] text-black shadow-lg'
-                  : 'border-[#ffcc00]/45 bg-[#191408] text-[#ffcc00] hover:border-[#ffcc00]'
+              className={`flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl border-2 px-2.5 py-2 text-center text-[11px] font-black uppercase leading-tight tracking-wide transition-all ${
+                selectedMethod === 'gosentepay'
+                  ? 'border-teal-300 bg-gradient-to-r from-emerald-500 to-teal-400 text-black shadow-lg'
+                  : 'border-emerald-500/45 bg-[#081a17] text-emerald-300 hover:border-teal-400'
               }`}
             >
               <Phone className="h-4 w-4 shrink-0" />
-              <span>PAY WITH MTN MoMo</span>
+              <span>GosentePay (MoMo STK Push)</span>
             </button>
 
             <button
@@ -965,16 +1028,54 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
                 setSelectedMethod('pesapal');
                 setErrorMsg(null);
               }}
-              className={`flex min-h-[48px] items-center justify-center gap-2 rounded-xl border-2 px-3 py-2 text-center text-[11px] font-black uppercase leading-tight tracking-wide transition-all ${
+              className={`flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl border-2 px-2.5 py-2 text-center text-[11px] font-black uppercase leading-tight tracking-wide transition-all ${
                 selectedMethod === 'pesapal'
                   ? 'border-emerald-400 bg-emerald-500 text-black shadow-lg'
                   : 'border-emerald-500/45 bg-[#091c15] text-emerald-300 hover:border-emerald-400'
               }`}
             >
               <CreditCard className="h-4 w-4 shrink-0" />
-              <span>PAY WITH PESAPAL (Card / Visa / Mastercard / Airtel Money)</span>
+              <span>Pesapal (Card / Airtel / MTN)</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedMethod('momo');
+                setErrorMsg(null);
+              }}
+              className={`flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl border-2 px-2.5 py-2 text-center text-[11px] font-black uppercase leading-tight tracking-wide transition-all ${
+                selectedMethod === 'momo'
+                  ? 'border-[#ffcc00] bg-[#ffcc00] text-black shadow-lg'
+                  : 'border-[#ffcc00]/45 bg-[#191408] text-[#ffcc00] hover:border-[#ffcc00]'
+              }`}
+            >
+              <Phone className="h-4 w-4 shrink-0" />
+              <span>MTN MoMo Code</span>
             </button>
           </div>
+
+          {plan && selectedMethod === 'gosentepay' && (
+            <div className="mb-3.5 rounded-xl border-2 border-teal-400/75 bg-gradient-to-br from-[#06221e] via-[#0e1521] to-[#0b0912] p-4">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-extrabold uppercase tracking-wider text-teal-300">
+                  GosentePay · MoMo STK Push (UGX)
+                </span>
+                <span className="rounded bg-teal-500/25 px-2 py-0.5 text-[11px] font-bold text-teal-200">
+                  {plan.planName} ({plan.days} {plan.days === 1 ? 'Day' : 'Days'})
+                </span>
+              </div>
+              <div className="mt-2.5 flex items-center justify-between gap-2 text-sm">
+                <span className="text-white/75">Selected Plan Amount:</span>
+                <span className="font-black text-xl text-teal-300 tabular-nums">
+                  UGX {Number(plan.amount).toLocaleString()}
+                </span>
+              </div>
+              <p className="mt-2 text-xs leading-relaxed text-teal-100/85">
+                Enter your MTN or Airtel phone number and tap PAY WITH GOSENTEPAY. You will receive an instant PIN prompt on your phone and unlock automatically for {plan.days} {plan.days === 1 ? 'day' : 'days'} as soon as you confirm.
+              </p>
+            </div>
+          )}
 
           {plan && selectedMethod === 'momo' && (
             <div className="mb-3.5 rounded-xl border-2 border-[#ffcc00]/70 bg-gradient-to-br from-[#1d1404] via-[#140e21] to-[#0b0912] p-4">
@@ -1053,40 +1154,110 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
             </div>
           )}
 
-          {selectedMethod === 'momo' ? (
-            <form onSubmit={handlePaidSubmit} className="space-y-3">
-              <div>
-                <label className="mb-1.5 block text-xs font-bold text-[#f0cf65]">
-                  Your Phone Number
-                </label>
-                <input
-                  type="tel"
-                  value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                  placeholder="0776XXXXXX"
-                  required
-                  className="w-full min-h-[46px] rounded-lg border border-[#6a0dad]/60 bg-[#08070c] px-3 py-2.5 text-base font-semibold text-white placeholder-white/40 focus:border-[#ffcc00] focus:outline-none"
-                />
+          {selectedMethod === 'gosentepay' ? (
+            <form onSubmit={handleGosentePaySubmit} className="space-y-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1.5 block text-xs font-bold text-teal-300">
+                    MoMo Phone Number (Required)
+                  </label>
+                  <input
+                    type="tel"
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="0770XXXXXX or 0750XXXXXX"
+                    required
+                    className="w-full min-h-[46px] rounded-lg border border-teal-500/60 bg-[#08070c] px-3 py-2.5 text-base font-semibold text-white placeholder-white/40 focus:border-teal-400 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1.5 block text-xs font-bold text-teal-300">
+                    Amount in UGX (Min 500)
+                  </label>
+                  <input
+                    type="number"
+                    min={Math.max(500, Number(plan?.amount || 500))}
+                    step={500}
+                    value={amountInput}
+                    onChange={(e) => setAmountInput(e.target.value)}
+                    placeholder="50000"
+                    required
+                    className="w-full min-h-[46px] rounded-lg border border-teal-500/60 bg-[#08070c] px-3 py-2.5 text-base font-black text-teal-300 placeholder-white/40 focus:border-teal-400 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1.5 block text-xs font-bold text-white/80">
+                    Email Address (Optional)
+                  </label>
+                  <input
+                    type="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="you@example.com"
+                    className="w-full min-h-[44px] rounded-lg border border-[#6a0dad]/60 bg-[#08070c] px-3 py-2 text-sm text-white placeholder-white/40 focus:border-teal-400 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1.5 block text-xs font-bold text-white/80">
+                    Your Name (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={customerName}
+                    onChange={(e) => setCustomerName(e.target.value)}
+                    placeholder="John Doe"
+                    className="w-full min-h-[44px] rounded-lg border border-[#6a0dad]/60 bg-[#08070c] px-3 py-2 text-sm text-white placeholder-white/40 focus:border-teal-400 focus:outline-none"
+                  />
+                </div>
               </div>
 
               <button
                 type="submit"
-                disabled={manualSubmitting}
-                className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-lg border border-emerald-400/70 bg-emerald-600 px-4 py-2.5 text-sm font-black uppercase tracking-wide text-white shadow transition-transform active:scale-[0.98] disabled:opacity-65"
+                disabled={gosentePaySubmitting}
+                className="flex min-h-[50px] w-full items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-emerald-500 to-teal-400 px-4 py-2.5 text-xs font-black uppercase tracking-wide text-black shadow-lg transition-transform active:scale-[0.98] disabled:opacity-65"
               >
-                {manualSubmitting ? (
+                {gosentePaySubmitting ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
-                    <span>Saving Payment...</span>
+                    <span>Sending MoMo STK Push...</span>
                   </>
                 ) : (
                   <>
-                    <CheckCircle2 className="h-4 w-4" />
-                    <span>I Have Paid</span>
+                    <Phone className="h-4 w-4 shrink-0" />
+                    <span>PAY WITH GOSENTEPAY</span>
                   </>
                 )}
               </button>
             </form>
+          ) : selectedMethod === 'momo' ? (
+            <div className="space-y-3">
+              <div className="rounded-xl border border-amber-400/50 bg-amber-950/35 p-3.5 text-xs leading-relaxed text-amber-100">
+                <div className="font-extrabold text-[#ffcc00]">
+                  Admin Verification Required for Merchant Code
+                </div>
+                <p className="mt-1 text-white/85">
+                  After sending MTN MoMo to <span className="font-bold text-white">68724749 (VJ EMMA)</span>, call or wait for Admin ({SUPPORT_PHONE}) to confirm your receipt and activate your account with your Ref code.
+                </p>
+                <p className="mt-1.5 font-semibold text-teal-300">
+                  Want instant STK push auto-unlock right now without waiting? Tap GosentePay or Pesapal above.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedMethod('gosentepay');
+                  setErrorMsg(null);
+                }}
+                className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-emerald-500 to-teal-400 px-4 py-2.5 text-xs font-black uppercase tracking-wide text-black shadow-lg transition-transform active:scale-[0.98]"
+              >
+                <Phone className="h-4 w-4 shrink-0" />
+                <span>PAY WITH GOSENTEPAY INSTEAD (Instant STK Push)</span>
+              </button>
+            </div>
           ) : (
             <form onSubmit={handlePesapalSubmit} className="space-y-3">
               <div>
@@ -1171,32 +1342,38 @@ interface VipPaymentPopupModalProps {
   open: boolean;
   itemTitle?: string;
   plans: PaymentPlan[];
+  requiresVvip?: boolean;
   onClose: () => void;
   onSelectPlanForMomo: (plan: PendingPlan) => void;
   onSelectPlanForPesapal?: (plan: PendingPlan) => void;
+  onSelectPlanForGosentePay?: (plan: PendingPlan) => void;
   onOpenCheckStatus?: () => void;
 }
 
 export const VipPaymentPopupModal: React.FC<VipPaymentPopupModalProps> = ({
   open,
+  itemTitle,
   plans,
+  requiresVvip = false,
   onClose,
   onSelectPlanForMomo,
   onSelectPlanForPesapal,
+  onSelectPlanForGosentePay,
   onOpenCheckStatus,
 }) => {
   const [selectedPlanId, setSelectedPlanId] = useState<string>('');
 
   useEffect(() => {
     if (!open || plans.length === 0) return;
-    const vipPlan =
-      plans.find((p) => p.name.toLowerCase().includes('vip')) || plans[plans.length - 1] || plans[0];
-    setSelectedPlanId(vipPlan.id);
-  }, [open, plans]);
+    const preferredPlan = requiresVvip
+      ? plans.find((p) => p.name.toLowerCase().includes('vvip')) || plans[plans.length - 1]
+      : plans.find((p) => p.name.toLowerCase().includes('vip')) || plans[plans.length - 1] || plans[0];
+    setSelectedPlanId(preferredPlan.id);
+  }, [open, plans, requiresVvip]);
 
   const activePlan =
     plans.find((p) => p.id === selectedPlanId) ||
-    plans.find((p) => p.name.toLowerCase().includes('vip')) ||
+    plans.find((p) => p.name.toLowerCase().includes(requiresVvip ? 'vvip' : 'vip')) ||
     plans[0];
 
   const pendingSelected: PendingPlan | null = activePlan
@@ -1208,18 +1385,39 @@ export const VipPaymentPopupModal: React.FC<VipPaymentPopupModalProps> = ({
     : null;
 
   return (
-    <ModalShell open={open} onClose={onClose} title="Subscription Required" maxWidthClass="max-w-[540px]">
+    <ModalShell
+      open={open}
+      onClose={onClose}
+      title={requiresVvip ? 'Upgrade to VVIP' : 'Subscription Required'}
+      maxWidthClass="max-w-[580px]"
+    >
       <div className="space-y-4">
-        <div className="flex items-start gap-3 rounded-xl border-2 border-[#d4af37] bg-gradient-to-br from-[#2a0c4a] via-[#170b28] to-[#0b0812] p-4">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#d4af37] to-[#f0cf65] text-black shadow">
+        <div
+          className={`flex items-start gap-3 rounded-xl border-2 p-4 ${
+            requiresVvip
+              ? 'border-[#f59e0b] bg-gradient-to-br from-[#451a03] via-[#1f1006] to-[#0b0812]'
+              : 'border-[#d4af37] bg-gradient-to-br from-[#2a0c4a] via-[#170b28] to-[#0b0812]'
+          }`}
+        >
+          <div
+            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-black shadow ${
+              requiresVvip
+                ? 'bg-gradient-to-br from-[#f59e0b] to-[#fde68a]'
+                : 'bg-gradient-to-br from-[#d4af37] to-[#f0cf65]'
+            }`}
+          >
             <Crown className="h-5 w-5" />
           </div>
           <div>
             <div className="font-display text-sm font-black text-[#f0cf65] sm:text-base">
-              Subscribe to unlock the WHOLE site
+              {requiresVvip
+                ? `Upgrade to VVIP${itemTitle ? ` for "${itemTitle}"` : ''}`
+                : 'Subscribe to unlock the WHOLE site'}
             </div>
             <p className="mt-1 text-xs font-medium text-white/85">
-              One plan gives you unlimited access to all movies, series &amp; Live TV. Pay fast with MTN MoMo Pay (68724749) or Pesapal (auto-unlock 24/7).
+              {requiresVvip
+                ? 'VVIP Only & VVIP Exclusive movies are reserved for VVIP members. Choose the VVIP plan below to unlock immediately.'
+                : 'One plan gives you unlimited access to all movies, series & Live TV. Pay fast with MTN MoMo Pay (68724749) or Pesapal (auto-unlock 24/7).'}
             </p>
           </div>
         </div>
@@ -1228,33 +1426,45 @@ export const VipPaymentPopupModal: React.FC<VipPaymentPopupModalProps> = ({
           <div className="mb-2 text-xs font-extrabold uppercase tracking-wider text-[#f0cf65]">
             Choose Plan
           </div>
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             {plans.map((planItem) => {
               const isSelected = activePlan?.id === planItem.id;
+              const isVvipPlan = planItem.name.toLowerCase().includes('vvip');
+              const disabledNonVvip = requiresVvip && !isVvipPlan;
               return (
                 <button
                   key={planItem.id}
                   type="button"
-                  onClick={() => setSelectedPlanId(planItem.id)}
+                  onClick={() => {
+                    if (!disabledNonVvip) setSelectedPlanId(planItem.id);
+                  }}
+                  disabled={disabledNonVvip}
                   className={`flex flex-col items-start rounded-xl border-2 p-3 text-left transition-all ${
                     isSelected
-                      ? 'border-[#d4af37] bg-[#6a0dad]/40 shadow-lg'
+                      ? isVvipPlan
+                        ? 'border-[#f59e0b] bg-[#78350f]/50 shadow-lg'
+                        : 'border-[#d4af37] bg-[#6a0dad]/40 shadow-lg'
                       : 'border-[#6a0dad]/50 bg-[#0b0912] hover:border-[#d4af37]/60'
-                  }`}
+                  } ${disabledNonVvip ? 'cursor-not-allowed opacity-40' : ''}`}
                 >
                   <div className="flex w-full items-center justify-between gap-1">
-                    <span className="font-display text-sm font-extrabold text-[#f0cf65]">
+                    <span
+                      className={`font-display text-sm font-extrabold ${
+                        isVvipPlan ? 'text-[#fbbf24]' : 'text-[#f0cf65]'
+                      }`}
+                    >
                       {planItem.name}
                     </span>
                     {planItem.name.toLowerCase().includes('vip') && (
-                      <Crown className="h-3.5 w-3.5 text-[#d4af37]" />
+                      <Crown className={`h-3.5 w-3.5 ${isVvipPlan ? 'text-[#fbbf24]' : 'text-[#d4af37]'}`} />
                     )}
                   </div>
                   <div className="mt-1 text-base font-black text-white tabular-nums">
                     UGX {Number(planItem.price).toLocaleString()}
                   </div>
                   <div className="mt-0.5 text-[11px] font-medium text-white/75">
-                    {planItem.days} {planItem.days === 1 ? 'Day' : 'Days'} Full Site Access
+                    {planItem.days} {planItem.days === 1 ? 'Day' : 'Days'}{' '}
+                    {isVvipPlan ? 'VVIP Exclusive + Full Site' : 'Full Site Access'}
                   </div>
                 </button>
               );
@@ -1263,6 +1473,24 @@ export const VipPaymentPopupModal: React.FC<VipPaymentPopupModalProps> = ({
         </div>
 
         <div className="space-y-2.5">
+          <button
+            type="button"
+            disabled={!pendingSelected}
+            onClick={() => {
+              if (!pendingSelected) return;
+              onClose();
+              if (onSelectPlanForGosentePay) {
+                onSelectPlanForGosentePay(pendingSelected);
+              } else {
+                onSelectPlanForMomo(pendingSelected);
+              }
+            }}
+            className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-emerald-500 to-teal-400 px-4 py-2.5 text-xs font-black uppercase tracking-wide text-black shadow transition-transform active:scale-[0.98] disabled:opacity-65"
+          >
+            <Phone className="h-4 w-4 shrink-0" />
+            <span>PAY WITH GOSENTEPAY (MoMo STK Push)</span>
+          </button>
+
           <button
             type="button"
             disabled={!pendingSelected}
@@ -1319,9 +1547,12 @@ interface MovieDetailsModalProps {
   allSeasons?: Season[];
   episodes: Episode[];
   isSubscribed: boolean;
+  hasVvipAccess?: boolean;
   isAdmin: boolean;
   likeCount: number;
   isLiked: boolean;
+  isInMyList?: boolean;
+  isComingSoonAlerted?: boolean;
   commentsCount: number;
   onClose: () => void;
   onWatchMovie: (movieId: string) => void;
@@ -1330,8 +1561,11 @@ interface MovieDetailsModalProps {
   onDownloadEpisode: (episodeId: string, quality?: string) => void;
   onDownloadEpisodes?: (episodeIds: string[], quality: string) => Promise<void> | void;
   onLike: (id: string) => void;
+  onToggleMyList?: (id: string) => void;
+  onToggleComingSoonNotify?: (id: string, title: string) => void;
   onShare: (id: string) => void;
   onOpenComments: (id: string) => void;
+  onRequireVvipUpgrade?: (title: string) => void;
   onNotify?: (msg: string) => void;
 }
 
@@ -1343,9 +1577,12 @@ export const MovieDetailsModal: React.FC<MovieDetailsModalProps> = ({
   allSeasons,
   episodes,
   isSubscribed,
+  hasVvipAccess = false,
   isAdmin,
   likeCount,
   isLiked,
+  isInMyList = false,
+  isComingSoonAlerted = false,
   commentsCount,
   onClose,
   onWatchMovie,
@@ -1354,8 +1591,10 @@ export const MovieDetailsModal: React.FC<MovieDetailsModalProps> = ({
   onDownloadEpisode,
   onDownloadEpisodes,
   onLike,
-  onShare,
+  onToggleMyList,
+  onToggleComingSoonNotify,
   onOpenComments,
+  onRequireVvipUpgrade,
   onNotify,
 }) => {
   const [activeSeasonId, setActiveSeasonId] = useState('');
@@ -1389,8 +1628,12 @@ export const MovieDetailsModal: React.FC<MovieDetailsModalProps> = ({
 
   if (!activeItem) return null;
 
-  const isVip = isVipLabel(activeItem.label);
-  const isVipLocked = isVip && !isSubscribed && !isAdmin;
+  const itemIsVvip = isVvipItem(activeItem);
+  const itemIsFree = isFreeItem(activeItem);
+  const isVip = !itemIsVvip && isVipLabel(activeItem.label);
+  const isVvipLocked = itemIsVvip && !hasVvipAccess && !isAdmin;
+  const isVipLocked = isVvipLocked || (!itemIsFree && isVip && !isSubscribed && !isAdmin);
+
   const displayTitle = movie
     ? movie.title
     : `${currentSeason!.seriesTitle} — Season ${currentSeason!.seasonNumber}`;
@@ -1402,10 +1645,15 @@ export const MovieDetailsModal: React.FC<MovieDetailsModalProps> = ({
         currentSeason?.categories,
         currentSeason?.category
       );
+  const isComingSoon = genres.some((g) => g.toLowerCase().includes('coming soon'));
   const year = movie ? movie.year : currentSeason?.year;
   const duration = movie ? movie.duration : currentSeason?.duration;
   const actors = movie ? movie.actors : currentSeason?.actors;
   const description = movie ? movie.description : currentSeason?.description;
+
+  const whatsappShareUrl = `https://wa.me/?text=${encodeURIComponent(
+    `Watch "${displayTitle}" on VJ Emma (${typeof window !== 'undefined' ? window.location.origin : 'https://vjemma.site'})`
+  )}`;
 
   const seasonEpisodes = currentSeason
     ? episodes
@@ -1431,6 +1679,10 @@ export const MovieDetailsModal: React.FC<MovieDetailsModalProps> = ({
   };
 
   const handleDownloadSelectedEpisodes = async () => {
+    if (isVvipLocked) {
+      onRequireVvipUpgrade?.(displayTitle);
+      return;
+    }
     if (seasonEpisodes.length === 0) {
       onNotify?.('No episodes in this season yet.');
       return;
@@ -1464,7 +1716,11 @@ export const MovieDetailsModal: React.FC<MovieDetailsModalProps> = ({
       maxWidthClass="max-w-[700px]"
     >
       <div className="flex flex-col gap-4 sm:flex-row">
-        <div className="relative aspect-[2/3] w-36 shrink-0 self-center overflow-hidden rounded-xl border border-white/20 bg-[#0d0d12] sm:w-44 sm:self-start">
+        <div
+          className={`relative aspect-[2/3] w-36 shrink-0 self-center overflow-hidden rounded-xl border bg-[#0d0d12] sm:w-44 sm:self-start ${
+            itemIsVvip ? 'border-[#f59e0b]' : 'border-white/20'
+          }`}
+        >
           {posterSrc ? (
             <img
               src={posterSrc}
@@ -1483,12 +1739,21 @@ export const MovieDetailsModal: React.FC<MovieDetailsModalProps> = ({
               ★ {movie.rating}
             </span>
           )}
-          {isVip && (
+          {itemIsVvip ? (
+            <span className="absolute left-2 top-2 inline-flex items-center gap-1 rounded bg-gradient-to-r from-[#f59e0b] to-[#fde68a] px-2 py-0.5 text-[10px] font-black uppercase tracking-wider text-black shadow">
+              {isVvipLocked ? <Lock className="h-3 w-3" /> : <Crown className="h-3 w-3" />}
+              <span>VVIP</span>
+            </span>
+          ) : itemIsFree ? (
+            <span className="absolute left-2 top-2 inline-flex items-center gap-1 rounded bg-emerald-500 px-2 py-0.5 text-[10px] font-black uppercase tracking-wider text-black shadow">
+              FREE
+            </span>
+          ) : isVip ? (
             <span className="absolute left-2 top-2 inline-flex items-center gap-1 rounded bg-gradient-to-r from-[#d4af37] to-[#f0cf65] px-2 py-0.5 text-[10px] font-black uppercase tracking-wider text-black shadow">
               {isVipLocked && <Lock className="h-3 w-3" />}
               <span>VIP</span>
             </span>
-          )}
+          ) : null}
         </div>
 
         <div className="min-w-0 flex-1 space-y-3">
@@ -1516,7 +1781,7 @@ export const MovieDetailsModal: React.FC<MovieDetailsModalProps> = ({
             <p className="text-xs leading-relaxed text-white/75">{description}</p>
           )}
 
-          <div className="grid grid-cols-3 divide-x divide-white/15 overflow-hidden rounded-lg border border-white/15 bg-[#09090d]">
+          <div className="grid grid-cols-4 divide-x divide-white/15 overflow-hidden rounded-lg border border-white/15 bg-[#09090d]">
             <button
               type="button"
               onClick={() => onLike(activeItem.id)}
@@ -1529,12 +1794,23 @@ export const MovieDetailsModal: React.FC<MovieDetailsModalProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => onShare(activeItem.id)}
-              className="flex min-h-[38px] items-center justify-center gap-1 text-xs font-bold text-white"
+              onClick={() => onToggleMyList?.(activeItem.id)}
+              className={`flex min-h-[38px] items-center justify-center gap-1 text-xs font-bold ${
+                isInMyList ? 'text-rose-400' : 'text-white'
+              }`}
+            >
+              <Bookmark className={`h-3.5 w-3.5 ${isInMyList ? 'fill-rose-400' : ''}`} />
+              <span>{isInMyList ? 'Saved' : 'My List'}</span>
+            </button>
+            <a
+              href={whatsappShareUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex min-h-[38px] items-center justify-center gap-1 text-xs font-bold text-emerald-300 hover:text-emerald-200"
             >
               <Share2 className="h-3.5 w-3.5" />
-              <span>Share</span>
-            </button>
+              <span>WhatsApp</span>
+            </a>
             <button
               type="button"
               onClick={() => onOpenComments(activeItem.id)}
@@ -1544,6 +1820,21 @@ export const MovieDetailsModal: React.FC<MovieDetailsModalProps> = ({
               <span>{commentsCount}</span>
             </button>
           </div>
+
+          {isComingSoon && onToggleComingSoonNotify && (
+            <button
+              type="button"
+              onClick={() => onToggleComingSoonNotify(activeItem.id, displayTitle)}
+              className={`flex min-h-[40px] w-full items-center justify-center gap-2 rounded-lg border px-3 py-2 text-xs font-extrabold transition-colors ${
+                isComingSoonAlerted
+                  ? 'border-emerald-400 bg-emerald-950/60 text-emerald-300'
+                  : 'border-[#d4af37] bg-[#1e1233] text-[#f0cf65]'
+              }`}
+            >
+              <Bell className="h-4 w-4" />
+              <span>{isComingSoonAlerted ? 'Notify Me Active ✓' : 'Notify Me When Added'}</span>
+            </button>
+          )}
 
           {movie && (
             <div className="space-y-3 pt-1">
@@ -1573,21 +1864,55 @@ export const MovieDetailsModal: React.FC<MovieDetailsModalProps> = ({
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <button
                   type="button"
-                  onClick={() => onDownloadMovie(movie.id, selectedQuality)}
-                  className="flex min-h-[46px] items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-[#10b981] to-[#06b6d4] px-4 py-2 text-xs font-black text-[#021717] shadow"
+                  onClick={() => {
+                    if (isVvipLocked && onRequireVvipUpgrade) {
+                      onRequireVvipUpgrade(displayTitle);
+                      return;
+                    }
+                    onDownloadMovie(movie.id, selectedQuality);
+                  }}
+                  className={`flex min-h-[46px] items-center justify-center gap-2 rounded-lg px-4 py-2 text-xs font-black shadow ${
+                    isVvipLocked
+                      ? 'bg-gradient-to-r from-[#f59e0b] to-[#fbbf24] text-black'
+                      : 'bg-gradient-to-r from-[#10b981] to-[#06b6d4] text-[#021717]'
+                  }`}
                 >
-                  {isVipLocked ? <Lock className="h-4 w-4" /> : <Download className="h-4 w-4" />}
+                  {isVvipLocked ? (
+                    <Crown className="h-4 w-4" />
+                  ) : isVipLocked ? (
+                    <Lock className="h-4 w-4" />
+                  ) : (
+                    <Download className="h-4 w-4" />
+                  )}
                   <span>
-                    {isVipLocked ? 'VIP · Pay to Download' : `Download (${selectedQuality})`}
+                    {isVvipLocked
+                      ? 'Upgrade to VVIP'
+                      : isVipLocked
+                        ? 'VIP · Pay to Download'
+                        : `Download (${selectedQuality})`}
                   </span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => onWatchMovie(movie.id)}
+                  onClick={() => {
+                    if (isVvipLocked && onRequireVvipUpgrade) {
+                      onRequireVvipUpgrade(displayTitle);
+                      return;
+                    }
+                    onWatchMovie(movie.id);
+                  }}
                   className="flex min-h-[46px] items-center justify-center gap-2 rounded-lg border border-white/25 bg-[#181820] px-4 py-2 text-xs font-extrabold text-white hover:border-[#facc15]"
                 >
-                  {isVipLocked ? <Lock className="h-4 w-4" /> : <Play className="h-4 w-4 fill-current" />}
-                  <span>{isVipLocked ? 'VIP · Pay to Watch' : 'Watch Now'}</span>
+                  {isVvipLocked ? (
+                    <Crown className="h-4 w-4 text-[#fbbf24]" />
+                  ) : isVipLocked ? (
+                    <Lock className="h-4 w-4" />
+                  ) : (
+                    <Play className="h-4 w-4 fill-current" />
+                  )}
+                  <span>
+                    {isVvipLocked ? 'Upgrade to VVIP' : isVipLocked ? 'VIP · Pay to Watch' : 'Watch Now'}
+                  </span>
                 </button>
               </div>
             </div>
@@ -1996,12 +2321,22 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
       videoEl.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
     };
 
+    const progressMeta = {
+      itemId: media.itemId || media.title,
+      kind: media.kind || 'movie',
+      seasonId: media.seasonId,
+      episodeId: media.episodeId,
+      episodeNumber: media.episodeNumber,
+      title: media.title,
+      poster: media.poster,
+    };
+
     const onTimeUpdate = () => {
       if (media.isLive) return;
       const now = Date.now();
       if (now - lastSaveAt >= 5000 && videoEl.currentTime > 3) {
         lastSaveAt = now;
-        void saveWatchProgress(media.videoUrl, videoEl.currentTime, videoEl.duration || 0);
+        void saveWatchProgress(media.videoUrl, videoEl.currentTime, videoEl.duration || 0, progressMeta);
       }
     };
 
@@ -2013,7 +2348,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
     const onPause = () => {
       setIsPlaying(false);
       if (!media.isLive && videoEl.currentTime > 3) {
-        void saveWatchProgress(media.videoUrl, videoEl.currentTime, videoEl.duration || 0);
+        void saveWatchProgress(media.videoUrl, videoEl.currentTime, videoEl.duration || 0, progressMeta);
       }
     };
 
@@ -2031,7 +2366,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
     return () => {
       cancelled = true;
       if (!media.isLive && videoEl.currentTime > 3) {
-        void saveWatchProgress(media.videoUrl, videoEl.currentTime, videoEl.duration || 0);
+        void saveWatchProgress(media.videoUrl, videoEl.currentTime, videoEl.duration || 0, progressMeta);
       }
       videoEl.removeEventListener('loadedmetadata', onLoadedMetadata);
       videoEl.removeEventListener('timeupdate', onTimeUpdate);
@@ -2057,7 +2392,15 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
     const videoEl = videoRef.current;
     if (videoEl) {
       if (media && !media.isLive && videoEl.currentTime > 3) {
-        void saveWatchProgress(media.videoUrl, videoEl.currentTime, videoEl.duration || 0);
+        void saveWatchProgress(media.videoUrl, videoEl.currentTime, videoEl.duration || 0, {
+          itemId: media.itemId || media.title,
+          kind: media.kind || 'movie',
+          seasonId: media.seasonId,
+          episodeId: media.episodeId,
+          episodeNumber: media.episodeNumber,
+          title: media.title,
+          poster: media.poster,
+        });
       }
       videoEl.pause();
       videoEl.removeAttribute('src');
@@ -2516,63 +2859,197 @@ interface CommentsModalProps {
   open: boolean;
   onClose: () => void;
   movieTitle: string;
+  defaultAuthor?: string;
   comments: CommentItem[];
-  onPostComment: (text: string) => void;
+  topFanKeys?: string[];
+  onPostComment: (author: string, text: string) => Promise<void> | void;
+  onLikeComment?: (commentId?: string, index?: number) => void;
 }
 
 export const CommentsModal: React.FC<CommentsModalProps> = ({
   open,
   onClose,
   movieTitle,
+  defaultAuthor = '',
   comments,
+  topFanKeys = [],
   onPostComment,
+  onLikeComment,
 }) => {
+  const [authorName, setAuthorName] = useState(defaultAuthor);
   const [text, setText] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  useEffect(() => {
+    if (open && defaultAuthor && !authorName) {
+      setAuthorName(defaultAuthor);
+    }
+  }, [open, defaultAuthor, authorName]);
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = text.trim();
-    if (!trimmed) return;
-    onPostComment(trimmed);
-    setText('');
+    const cleanAuthor = authorName.trim() || defaultAuthor || 'Guest';
+    if (!trimmed || submitting) return;
+    setSubmitting(true);
+    try {
+      await onPostComment(cleanAuthor, trimmed);
+      setText('');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
     <ModalShell open={open} onClose={onClose} title={movieTitle ? `Comments: ${movieTitle}` : 'Comments'}>
-      <div className="mb-3 max-h-[240px] space-y-2 overflow-y-auto pr-1">
+      <div className="mb-3 max-h-[260px] space-y-2 overflow-y-auto pr-1">
         {comments.length === 0 ? (
           <div className="flex items-center gap-2 py-3 text-sm text-[#b0aab8]">
             <MessageSquare className="h-4 w-4 text-[#d4af37]" />
             <span>No comments yet. Be the first to comment!</span>
           </div>
         ) : (
-          comments.map((c, idx) => (
-            <div
-              key={`${c.time}-${idx}`}
-              className="rounded-lg border border-[#6a0dad]/35 bg-[#08070d] p-2.5"
-            >
-              <div className="text-[11px] font-bold text-[#d4af37]">
-                {c.author} · {new Date(c.time).toLocaleDateString()}
+          comments.map((c, idx) => {
+            const isTopFan = Boolean(c.userKey && topFanKeys.includes(c.userKey));
+            const formattedTime = c.time
+              ? new Date(c.time).toLocaleString([], {
+                  month: 'short',
+                  day: 'numeric',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })
+              : '';
+            return (
+              <div
+                key={c.id || `${c.time}-${idx}`}
+                className="rounded-lg border border-[#6a0dad]/35 bg-[#08070d] p-2.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold text-[#d4af37]">
+                    <span>{c.author}</span>
+                    {isTopFan && (
+                      <span className="inline-flex items-center gap-0.5 rounded bg-gradient-to-r from-[#f59e0b] to-[#fde68a] px-1.5 py-0.5 text-[9px] font-black uppercase text-black">
+                        <Trophy className="h-2.5 w-2.5" />
+                        TOP FAN
+                      </span>
+                    )}
+                    {formattedTime && (
+                      <span className="font-normal text-white/55">· {formattedTime}</span>
+                    )}
+                  </div>
+                  {onLikeComment && (
+                    <button
+                      type="button"
+                      onClick={() => onLikeComment(c.id, idx)}
+                      aria-label="Like comment"
+                      className="inline-flex min-h-[28px] items-center gap-1 rounded border border-white/15 bg-white/5 px-2 py-0.5 text-[11px] font-bold text-white/85 hover:border-[#d4af37] hover:text-[#f0cf65]"
+                    >
+                      <ThumbsUp className="h-3 w-3" />
+                      <span className="tabular-nums">{c.likesCount || 0}</span>
+                    </button>
+                  )}
+                </div>
+                <div className="mt-1 text-sm text-white">{c.text}</div>
               </div>
-              <div className="mt-1 text-sm text-white">{c.text}</div>
-            </div>
-          ))
+            );
+          })
         )}
       </div>
-      <form onSubmit={handleSubmit} className="space-y-3">
-        <textarea
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          placeholder="Write your comment..."
-          className="min-h-[76px] w-full resize-y rounded-lg border border-[#6a0dad]/60 bg-[#08070c] px-3 py-2.5 text-sm text-white placeholder-white/40 focus:border-[#d4af37] focus:outline-none"
-        />
+      <form onSubmit={handleSubmit} className="space-y-2.5">
+        <div>
+          <label className="mb-1 block text-xs font-bold text-[#f0cf65]">Your Name</label>
+          <input
+            type="text"
+            value={authorName}
+            onChange={(e) => setAuthorName(e.target.value)}
+            placeholder="Enter your name"
+            maxLength={60}
+            className="min-h-[42px] w-full rounded-lg border border-[#6a0dad]/60 bg-[#08070c] px-3 py-2 text-sm text-white placeholder-white/40 focus:border-[#d4af37] focus:outline-none"
+          />
+        </div>
+        <div>
+          <label className="mb-1 block text-xs font-bold text-[#f0cf65]">Comment</label>
+          <textarea
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            placeholder="Write your comment..."
+            required
+            className="min-h-[76px] w-full resize-y rounded-lg border border-[#6a0dad]/60 bg-[#08070c] px-3 py-2.5 text-sm text-white placeholder-white/40 focus:border-[#d4af37] focus:outline-none"
+          />
+        </div>
         <button
           type="submit"
-          className="flex min-h-[44px] w-full items-center justify-center rounded-lg bg-gradient-to-br from-[#d4af37] to-[#b58d1e] px-4 py-2 text-sm font-extrabold text-black"
+          disabled={submitting}
+          className="flex min-h-[44px] w-full items-center justify-center rounded-lg bg-gradient-to-br from-[#d4af37] to-[#b58d1e] px-4 py-2 text-sm font-extrabold text-black disabled:opacity-60"
         >
-          Post Comment
+          {submitting ? 'Saving...' : 'Post Comment'}
         </button>
       </form>
+    </ModalShell>
+  );
+};
+
+interface NotificationsModalProps {
+  open: boolean;
+  notifications: AppNotification[];
+  onClose: () => void;
+  onSelectMovie?: (movieId: string) => void;
+  onOpenRequests?: () => void;
+}
+
+export const NotificationsModal: React.FC<NotificationsModalProps> = ({
+  open,
+  notifications,
+  onClose,
+  onSelectMovie,
+  onOpenRequests,
+}) => {
+  return (
+    <ModalShell open={open} onClose={onClose} title="Notifications" maxWidthClass="max-w-[520px]">
+      {notifications.length === 0 ? (
+        <div className="flex flex-col items-center justify-center gap-2 py-8 text-center text-white/75">
+          <Bell className="h-8 w-8 text-[#d4af37]" />
+          <p className="text-sm font-semibold">No new alerts right now.</p>
+          <p className="text-xs text-white/60">
+            New movies, added requests, and updates will appear here.
+          </p>
+        </div>
+      ) : (
+        <div className="max-h-[60vh] space-y-2.5 overflow-y-auto pr-1">
+          {notifications.map((n) => (
+            <button
+              key={n.id}
+              type="button"
+              onClick={() => {
+                if (n.movieId && onSelectMovie) {
+                  onClose();
+                  onSelectMovie(n.movieId);
+                } else if (n.requestId && onOpenRequests) {
+                  onClose();
+                  onOpenRequests();
+                }
+              }}
+              className="flex w-full items-start gap-3 rounded-xl border border-[#6a0dad]/50 bg-[#0b0912] p-3 text-left transition-colors hover:border-[#d4af37]"
+            >
+              <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#6a0dad]/50 text-[#f0cf65]">
+                <Bell className="h-4 w-4" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-extrabold text-[#f0cf65]">{n.title}</div>
+                <div className="mt-0.5 text-xs font-semibold text-white">{n.message}</div>
+                <div className="mt-1 text-[10px] text-white/55">
+                  {new Date(n.createdAt).toLocaleString([], {
+                    month: 'short',
+                    day: 'numeric',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}
+                </div>
+              </div>
+            </button>
+          ))}
+        </div>
+      )}
     </ModalShell>
   );
 };

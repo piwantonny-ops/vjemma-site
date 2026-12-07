@@ -4,21 +4,29 @@ import {
   Check,
   CheckCircle2,
   Copy,
-  Eye,
-  EyeOff,
   Film,
+  Heart,
   Link2,
   Loader2,
+  MessageSquare,
   Pause,
   Play,
+  RefreshCw,
   Save,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
 import {
+  adminDeleteCommentApi,
+  adminDeleteMovieRequestApi,
+  adminUpdateMovieRequestApi,
   fetchAdminIntegrations,
+  fetchMovieRequestsApi,
+  saveGosentePaySettings,
   savePesapalSettings,
   saveR2S3Settings,
+  testGosentePaySettings,
   testPesapalSettings,
   testR2S3Settings,
   updateAdminPassword,
@@ -31,6 +39,7 @@ import {
 } from '../r2Upload';
 import {
   BRAND_LOGO_URL,
+  DEFAULT_CATEGORIES_LIST,
   DEFAULT_CATEGORY_LINE,
   DEFAULT_GENRE_LINE,
   LOCKED_ADMIN_EMAIL,
@@ -42,7 +51,7 @@ import {
   sanitizeAssetUrl,
   useResolvedMedia,
 } from '../storage';
-import type { AdminTab, AppState } from '../types';
+import type { AdminTab, AppState, MovieRequestStatus } from '../types';
 
 interface AdminPanelProps {
   state: AppState;
@@ -67,7 +76,7 @@ interface AdminPanelProps {
     plan: string;
     amount: number;
     days: number;
-  }) => Promise<{ ok: boolean; error?: string }>;
+  }) => Promise<{ ok: boolean; ref?: string; error?: string }>;
   initialEditMovieId?: string | null;
   onClearInitialEditMovie?: () => void;
   initialEditChannelId?: string | null;
@@ -93,7 +102,7 @@ const AdminThumb: React.FC<{ srcRef?: string; className?: string }> = ({ srcRef,
   );
 };
 
-const SECRET_MASK = '****************';
+const SECRET_MASK = '****';
 
 export const AdminPanel: React.FC<AdminPanelProps> = ({
   state,
@@ -237,7 +246,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [r2SecretMasked, setR2SecretMasked] = useState('');
   const [r2BucketName, setR2BucketName] = useState('vjemma-movies');
   const [r2PublicUrl, setR2PublicUrl] = useState(state.settings.r2Endpoint || '');
-  const [showR2Secret, setShowR2Secret] = useState(false);
   const [r2Saving, setR2Saving] = useState(false);
   const [r2Testing, setR2Testing] = useState(false);
   const [r2StatusMsg, setR2StatusMsg] = useState('');
@@ -250,11 +258,24 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [ppSecretMasked, setPpSecretMasked] = useState('');
   const [ppIpnId, setPpIpnId] = useState('');
   const [ppEnv, setPpEnv] = useState<'sandbox' | 'live'>('sandbox');
-  const [showPpSecret, setShowPpSecret] = useState(false);
   const [ppSaving, setPpSaving] = useState(false);
   const [ppTesting, setPpTesting] = useState(false);
   const [ppStatusMsg, setPpStatusMsg] = useState('');
   const [ppStatusOk, setPpStatusOk] = useState<boolean | null>(null);
+
+  /* --- GOSENTEPAY GATEWAY SETTINGS --- */
+  const [gsApiKey, setGsApiKey] = useState('');
+  const [gsSecretKey, setGsSecretKey] = useState('');
+  const [gsHasSecret, setGsHasSecret] = useState(false);
+  const [gsSecretMasked, setGsSecretMasked] = useState('');
+  const [gsCallbackUrl, setGsCallbackUrl] = useState('https://vjemma.site/api/gosentepay/callback');
+  const [gsBaseUrl, setGsBaseUrl] = useState('api.gosentepay.com');
+  const [gsMode, setGsMode] = useState<'test' | 'live'>('test');
+  const [gsSaving, setGsSaving] = useState(false);
+  const [gsTesting, setGsTesting] = useState(false);
+  const [gsStatusMsg, setGsStatusMsg] = useState('');
+  const [gsStatusOk, setGsStatusOk] = useState<boolean | null>(null);
+
   const [copiedKeyId, setCopiedKeyId] = useState('');
   const [setSocialLinks, setSetSocialLinks] = useState(state.settings.socialLinks);
   const [setYoutubeUrl, setSetYoutubeUrl] = useState(state.settings.youtubeUrl || '');
@@ -263,6 +284,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [setPriceWeekly, setSetPriceWeekly] = useState(String(state.settings.priceWeekly || 5000));
   const [setPriceMonthly, setSetPriceMonthly] = useState(String(state.settings.priceMonthly || 15000));
   const [setPriceVip, setSetPriceVip] = useState(String(state.settings.priceVip || 30000));
+  const [setPriceVvip, setSetPriceVvip] = useState(String(state.settings.priceVvip || 50000));
+
+  /* --- REQUEST WALL & COMMENTS MODERATION STATE --- */
+  const [busyRequestId, setBusyRequestId] = useState<string | null>(null);
+  const [loadingRequests, setLoadingRequests] = useState(false);
+  const [busyCommentKey, setBusyCommentKey] = useState<string | null>(null);
 
   const [setShowPosterLabel, setSetShowPosterLabel] = useState(state.settings.showPosterLabel !== false);
   const [setShowPosterRating, setSetShowPosterRating] = useState(state.settings.showPosterRating !== false);
@@ -293,6 +320,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setSetPriceWeekly(String(state.settings.priceWeekly || 5000));
     setSetPriceMonthly(String(state.settings.priceMonthly || 15000));
     setSetPriceVip(String(state.settings.priceVip || 30000));
+    setSetPriceVvip(String(state.settings.priceVvip || 50000));
     setSetShowPosterLabel(state.settings.showPosterLabel !== false);
     setSetShowPosterRating(state.settings.showPosterRating !== false);
     setSetShowPosterSocialBar(state.settings.showPosterSocialBar !== false);
@@ -327,7 +355,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const loadIntegrationsIntoForm = async () => {
     const res = await fetchAdminIntegrations();
     if (!res.ok || !res.data) return;
-    const { r2, pesapal } = res.data;
+    const { r2, pesapal, gosentepay } = res.data;
     setR2AccountId(r2.accountId || '');
     setR2AccessKeyId(r2.accessKeyId || '');
     setR2HasSecretKey(Boolean(r2.hasSecretKey));
@@ -350,6 +378,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setPpStatusMsg(
         `Pesapal (${pesapal.environment === 'live' ? 'Live' : 'Sandbox'}) saved & ready.`
       );
+    }
+    if (gosentepay) {
+      setGsApiKey(gosentepay.apiKey || '');
+      setGsHasSecret(Boolean(gosentepay.hasSecretKey));
+      setGsSecretMasked(gosentepay.secretKeyMasked || '');
+      setGsSecretKey(gosentepay.hasSecretKey ? SECRET_MASK : '');
+      setGsCallbackUrl(gosentepay.callbackUrl || 'https://vjemma.site/api/gosentepay/callback');
+      setGsBaseUrl(gosentepay.baseUrl || 'api.gosentepay.com');
+      setGsMode(gosentepay.mode === 'live' ? 'live' : 'test');
+      if (gosentepay.configured && gosentepay.hasSecretKey) {
+        setGsStatusOk(true);
+        setGsStatusMsg(
+          `GosentePay (${gosentepay.mode === 'live' ? 'Live' : 'Test'}) saved on server.`
+        );
+      }
     }
   };
 
@@ -385,12 +428,29 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const selectedMovieCategories = parseMovieGenres(movieCategory);
   const availableMovieCategoryChoices = Array.from(
     new Map(
-      [...oneLineCategories, ...selectedMovieCategories].map((c) => [c.toLowerCase(), c])
+      [...DEFAULT_CATEGORIES_LIST, ...oneLineCategories, ...selectedMovieCategories].map((c) => [
+        c.toLowerCase(),
+        c,
+      ])
     ).values()
   );
 
   const selectedSeasonGenres = parseMovieGenres(seasonGenre);
   const selectedSeasonCategories = parseMovieGenres(seasonCategory);
+  const availableSeasonCategoryChoices = Array.from(
+    new Map(
+      [...DEFAULT_CATEGORIES_LIST, ...oneLineCategories, ...selectedSeasonCategories].map((c) => [
+        c.toLowerCase(),
+        c,
+      ])
+    ).values()
+  );
+
+  const pendingRequestsCount = (state.requests || []).filter((r) => r.status === 'pending').length;
+  const totalCommentsCount = Object.values(state.comments || {}).reduce(
+    (acc, list) => acc + (Array.isArray(list) ? list.length : 0),
+    0
+  );
 
   const toggleTagValue = (
     currentSelected: string[],
@@ -421,6 +481,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           { id: 'plan_weekly', name: 'Weekly', price: Number(state.settings.priceWeekly || 5000), days: 7 },
           { id: 'plan_monthly', name: 'Monthly', price: Number(state.settings.priceMonthly || 15000), days: 30 },
           { id: 'plan_vip', name: 'VIP', price: Number(state.settings.priceVip || 30000), days: 30 },
+          { id: 'plan_vvip', name: 'VVIP', price: Number(state.settings.priceVvip || 50000), days: 30 },
         ];
 
   /* --- MOVIES HANDLERS --- */
@@ -931,27 +992,29 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialEditChannelId]);
 
-  const deleteMoviePosterOnly = (id: string) => {
-    updateState((prev) => ({
+  const deleteMoviePosterOnly = async (id: string) => {
+    const syncRes = await updateState((prev) => ({
       ...prev,
       movies: prev.movies.map((m) => (m.id === id ? { ...m, poster: '' } : m)),
     }));
+    if (syncRes && !syncRes.ok) return;
     if (editMovieId === id) {
       setPosterRemoved(true);
       setMoviePosterPreview('');
       setMoviePosterLink('');
       setUploadedPosterRef('');
     }
-    onNotify('Poster deleted.');
+    onNotify('Saved Live! Poster deleted from R2.');
   };
 
-  const deleteMovie = (id: string) => {
-    updateState((prev) => ({
+  const deleteMovie = async (id: string) => {
+    const syncRes = await updateState((prev) => ({
       ...prev,
       movies: prev.movies.filter((m) => m.id !== id),
     }));
+    if (syncRes && !syncRes.ok) return;
     if (editMovieId === id) resetMovieForm();
-    onNotify('Movie deleted.');
+    onNotify('Saved Live! Movie deleted from R2.');
   };
 
   /* --- BANNERS HANDLERS --- */
@@ -1009,7 +1072,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const subText = bannerSubText.trim();
     const buttonText = bannerButtonText.trim();
 
-    updateState((prev) => {
+    const syncRes = await updateState((prev) => {
       if (editBannerId) {
         return {
           ...prev,
@@ -1041,8 +1104,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       };
     });
 
+    if (syncRes && !syncRes.ok) return;
     resetBannerForm();
-    onNotify('Banner saved & live!');
+    onNotify('Saved Live! Banner published to R2.');
   };
 
   /* --- SERIES HANDLERS --- */
@@ -1532,7 +1596,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       }
     }
 
-    updateState((prev) => {
+    const syncRes = await updateState((prev) => {
       const existing = prev.liveTvChannels || [];
       if (editTvId) {
         return {
@@ -1565,21 +1629,23 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       };
     });
 
+    if (syncRes && !syncRes.ok) return;
     resetTvForm();
-    onNotify('Live TV link saved!');
+    onNotify('Saved Live! Live TV channel saved to R2.');
   };
 
-  const deleteTvChannel = (id: string) => {
-    updateState((prev) => ({
+  const deleteTvChannel = async (id: string) => {
+    const syncRes = await updateState((prev) => ({
       ...prev,
       liveTvChannels: (prev.liveTvChannels || []).filter((ch) => ch.id !== id),
     }));
+    if (syncRes && !syncRes.ok) return;
     if (editTvId === id) resetTvForm();
-    onNotify('Live TV channel deleted.');
+    onNotify('Saved Live! Live TV channel deleted.');
   };
 
   /* --- GENRES & CATEGORIES HANDLER --- */
-  const saveGenreLine = () => {
+  const saveGenreLine = async () => {
     const parsedGenres = parseGenreLine(setGenreLine);
     const parsedCategories = parseCategoryLine(setCategoryLine);
     if (parsedGenres.length === 0) {
@@ -1594,7 +1660,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const cleanCategoryLine = parsedCategories.join(', ');
     setSetGenreLine(cleanGenreLine);
     setSetCategoryLine(cleanCategoryLine);
-    updateState((prev) => ({
+    const syncRes = await updateState((prev) => ({
       ...prev,
       categories: parsedCategories.map((name, idx) => ({ id: `cat_${idx}`, name })),
       genres: parsedGenres.map((name, idx) => ({ id: `gen_${idx}`, name })),
@@ -1604,7 +1670,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         categoryLine: cleanCategoryLine,
       },
     }));
-    onNotify('Genres & Categories updated & live instantly!');
+    if (syncRes && !syncRes.ok) return;
+    onNotify('Saved Live! Genres & Categories updated on R2.');
   };
 
   /* --- PAYMENT PLANS CRUD (NAME, PRICE, DAYS) --- */
@@ -1615,7 +1682,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setPlanDaysInput('');
   };
 
-  const savePaymentPlanRecord = () => {
+  const savePaymentPlanRecord = async () => {
     const name = planNameInput.trim();
     const price = Number(planPriceInput);
     const days = Number(planDaysInput);
@@ -1632,7 +1699,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       return;
     }
 
-    updateState((prev) => {
+    const syncRes = await updateState((prev) => {
       const current =
         Array.isArray(prev.settings.paymentPlans) && prev.settings.paymentPlans.length > 0
           ? prev.settings.paymentPlans
@@ -1659,20 +1726,26 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       };
     });
 
+    if (syncRes && !syncRes.ok) return;
     resetPaymentPlanForm();
-    onNotify(editPlanId ? `Updated "${name}" plan!` : `Added "${name}" payment plan!`);
+    onNotify(editPlanId ? `Saved Live! Updated "${name}" plan.` : `Saved Live! Added "${name}" plan.`);
   };
 
-  const deletePaymentPlanRecord = (planId: string) => {
-    updateState((prev) => {
+  const deletePaymentPlanRecord = async (planId: string) => {
+    const currentCount = (
+      Array.isArray(state.settings.paymentPlans) && state.settings.paymentPlans.length > 0
+        ? state.settings.paymentPlans
+        : configuredPaymentPlans
+    ).length;
+    if (currentCount <= 1) {
+      onNotify('Keep at least one payment plan.');
+      return;
+    }
+    const syncRes = await updateState((prev) => {
       const current =
         Array.isArray(prev.settings.paymentPlans) && prev.settings.paymentPlans.length > 0
           ? prev.settings.paymentPlans
           : configuredPaymentPlans;
-      if (current.length <= 1) {
-        onNotify('Keep at least one payment plan.');
-        return prev;
-      }
       return {
         ...prev,
         settings: {
@@ -1681,8 +1754,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         },
       };
     });
+    if (syncRes && !syncRes.ok) return;
     if (editPlanId === planId) resetPaymentPlanForm();
-    onNotify('Payment plan deleted.');
+    onNotify('Saved Live! Payment plan deleted.');
   };
 
   /* --- SETTINGS HANDLERS --- */
@@ -1729,17 +1803,22 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         setR2SecretMasked(res.data.r2.secretKeyMasked);
         setR2PublicUrl(res.data.r2.publicUrl);
         setR2SecretKey(res.data.r2.hasSecretKey ? SECRET_MASK : '');
-        updateState((prev) => ({
+        const syncRes = await updateState((prev) => ({
           ...prev,
           settings: {
             ...prev.settings,
             r2Endpoint: res.data!.r2.publicUrl || prev.settings.r2Endpoint,
           },
         }));
+        if (syncRes && !syncRes.ok) {
+          setR2StatusOk(false);
+          setR2StatusMsg(syncRes.error || 'Could not sync R2 endpoint.');
+          return;
+        }
       }
       setR2StatusOk(true);
-      setR2StatusMsg(res.message || `Saved R2 settings for bucket ${r2BucketName}`);
-      onNotify(res.message || 'R2 settings saved!');
+      setR2StatusMsg(res.message || `Saved Live! R2 settings for bucket ${r2BucketName}`);
+      onNotify(res.message || 'Saved Live! R2 settings updated.');
     } finally {
       setR2Saving(false);
     }
@@ -1844,6 +1923,77 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
+  const handleSaveGosentePayCredentials = async () => {
+    if (gsSaving || gsTesting) return;
+    setGsSaving(true);
+    setGsStatusMsg('');
+    try {
+      const res = await saveGosentePaySettings({
+        apiKey: gsApiKey,
+        secretKey: gsSecretKey,
+        callbackUrl: gsCallbackUrl,
+        baseUrl: gsBaseUrl,
+        mode: gsMode,
+      });
+      if (!res.ok) {
+        setGsStatusOk(false);
+        setGsStatusMsg(res.error || 'Could not save GosentePay settings.');
+        onNotify(res.error || 'Could not save GosentePay settings.');
+        return;
+      }
+      if (res.data?.gosentepay) {
+        setGsHasSecret(res.data.gosentepay.hasSecretKey);
+        setGsSecretMasked(res.data.gosentepay.secretKeyMasked);
+        setGsCallbackUrl(res.data.gosentepay.callbackUrl);
+        setGsBaseUrl(res.data.gosentepay.baseUrl);
+        setGsMode(res.data.gosentepay.mode);
+        setGsSecretKey(res.data.gosentepay.hasSecretKey ? SECRET_MASK : '');
+      }
+      setGsStatusOk(true);
+      setGsStatusMsg(res.message || 'GosentePay settings saved securely.');
+      onNotify(res.message || 'GosentePay settings saved!');
+    } finally {
+      setGsSaving(false);
+    }
+  };
+
+  const handleTestGosentePayCredentials = async () => {
+    if (gsTesting || gsSaving) return;
+    setGsTesting(true);
+    setGsStatusOk(null);
+    setGsStatusMsg('Testing connection to api.gosentepay.com...');
+    try {
+      const res = await testGosentePaySettings({
+        apiKey: gsApiKey,
+        secretKey: gsSecretKey,
+        callbackUrl: gsCallbackUrl,
+        baseUrl: gsBaseUrl,
+        mode: gsMode,
+      });
+      if (!res.ok) {
+        setGsStatusOk(false);
+        const failMsg = res.error || 'GosentePay Not Working - Check Keys';
+        setGsStatusMsg(failMsg);
+        onNotify(failMsg);
+        return;
+      }
+      if (res.data?.gosentepay) {
+        setGsHasSecret(res.data.gosentepay.hasSecretKey);
+        setGsSecretMasked(res.data.gosentepay.secretKeyMasked);
+        setGsCallbackUrl(res.data.gosentepay.callbackUrl);
+        setGsBaseUrl(res.data.gosentepay.baseUrl);
+        setGsMode(res.data.gosentepay.mode);
+        setGsSecretKey(res.data.gosentepay.hasSecretKey ? SECRET_MASK : '');
+      }
+      const okMsg = res.message || 'GosentePay Connected - Working';
+      setGsStatusOk(true);
+      setGsStatusMsg(okMsg);
+      onNotify(okMsg);
+    } finally {
+      setGsTesting(false);
+    }
+  };
+
   const handleUploadSiteLogo = async (file: File | null) => {
     if (!file || logoUploading) return;
     setLogoUploading(true);
@@ -1853,15 +2003,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         setLogoUploadStatus(meta?.bannerText || `Uploading logo: ${pct}%`);
       });
       if (uploadedUrl) {
-        updateState((prev) => ({
+        const syncRes = await updateState((prev) => ({
           ...prev,
           settings: {
             ...prev.settings,
             logoUrl: uploadedUrl,
           },
         }));
+        if (syncRes && !syncRes.ok) {
+          setLogoUploadStatus(`Error saving logo metadata to R2: ${syncRes.error || 'Write failed'}`);
+          return;
+        }
         setLogoUploadStatus('Site logo compressed to WebP & saved live on R2!');
-        onNotify('Site logo updated live!');
+        onNotify('Saved Live! Site logo updated on R2.');
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Logo upload failed.';
@@ -1873,8 +2027,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  const saveSocialPlatforms = () => {
-    updateState((prev) => ({
+  const saveSocialPlatforms = async () => {
+    const syncRes = await updateState((prev) => ({
       ...prev,
       settings: {
         ...prev.settings,
@@ -1885,26 +2039,28 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         socialLinks: setSocialLinks.trim(),
       },
     }));
-    onNotify('YouTube, Facebook & TikTok links saved!');
+    if (syncRes && !syncRes.ok) return;
+    onNotify('Saved Live! YouTube, Facebook & TikTok links updated.');
   };
 
-  const saveSingleSocialPlatform = (
+  const saveSingleSocialPlatform = async (
     field: 'youtubeUrl' | 'facebookUrl' | 'tiktokUrl',
     label: string,
     value: string
   ) => {
-    updateState((prev) => ({
+    const syncRes = await updateState((prev) => ({
       ...prev,
       settings: {
         ...prev.settings,
         [field]: value.trim(),
       },
     }));
-    onNotify(`${label} link saved!`);
+    if (syncRes && !syncRes.ok) return;
+    onNotify(`Saved Live! ${label} link updated.`);
   };
 
-  const savePosterSettings = () => {
-    updateState((prev) => ({
+  const savePosterSettings = async () => {
+    const syncRes = await updateState((prev) => ({
       ...prev,
       settings: {
         ...prev.settings,
@@ -1916,10 +2072,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         showPosterDescription: setShowPosterDescription,
       },
     }));
-    onNotify('Poster display settings saved!');
+    if (syncRes && !syncRes.ok) return;
+    onNotify('Saved Live! Poster display settings updated.');
   };
 
-  const saveSettings = () => {
+  const saveSettings = async () => {
     const parsedGenres = parseGenreLine(setGenreLine);
     const cleanGenreLine =
       parsedGenres.length > 0 ? parsedGenres.join(', ') : DEFAULT_GENRE_LINE;
@@ -1931,7 +2088,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setSetGenreLine(cleanGenreLine);
     setSetCategoryLine(cleanCategoryLine);
 
-    updateState((prev) => ({
+    const syncRes = await updateState((prev) => ({
       ...prev,
       categories: syncedCategories.map((name, idx) => ({ id: `cat_${idx}`, name })),
       genres: syncedGenres.map((name, idx) => ({ id: `gen_${idx}`, name })),
@@ -1950,6 +2107,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         priceWeekly: Number(setPriceWeekly) || 5000,
         priceMonthly: Number(setPriceMonthly) || 15000,
         priceVip: Number(setPriceVip) || 30000,
+        priceVvip: Number(setPriceVvip) || 50000,
         showPosterLabel: setShowPosterLabel,
         showPosterRating: setShowPosterRating,
         showPosterSocialBar: setShowPosterSocialBar,
@@ -1958,7 +2116,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         showPosterDescription: setShowPosterDescription,
       },
     }));
-    onNotify('Settings saved & live instantly.');
+    if (syncRes && !syncRes.ok) return;
+    onNotify('Saved Live! Settings published to R2.');
   };
 
   const handleSaveAdminCredentials = async () => {
@@ -1983,7 +2142,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
     setCpNew('');
     setCpConfirm('');
-    onNotify('Admin password updated securely!');
+    onNotify('Saved Live! Admin password updated securely.');
   };
 
   /* --- CLIENTS / USERS & WALLET HANDLERS --- */
@@ -1993,6 +2152,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     );
     if (matched) {
       return { amount: Number(matched.price), days: Number(matched.days) };
+    }
+    if (planName.toLowerCase().includes('vvip')) {
+      return { amount: Number(state.settings.priceVvip || 50000), days: 30 };
     }
     if (planName.toLowerCase() === 'weekly') {
       return { amount: Number(state.settings.priceWeekly || 5000), days: 7 };
@@ -2113,7 +2275,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         setNewClientPhone('');
         setNewClientEmail('');
         onNotify(
-          `Manual payment for ${name || phone} saved (${newClientPlan} · ${validDays} ${validDays === 1 ? 'Day' : 'Days'}).`
+          `Approved ${name || phone} (${newClientPlan} · ${validDays} ${validDays === 1 ? 'Day' : 'Days'})${res.ref ? ` · Ref: ${res.ref}` : ''}.`
         );
       } else {
         onNotify(`Error: ${res.error || 'Could not add manual payment.'}`);
@@ -2123,14 +2285,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  const adjustWallet = (mode: 'add' | 'withdraw') => {
+  const adjustWallet = async (mode: 'add' | 'withdraw') => {
     const raw = Number(walletAdjAmount);
     if (!raw || raw <= 0) {
       onNotify('Enter a valid UGX amount.');
       return;
     }
     const delta = mode === 'add' ? raw : -raw;
-    updateState((prev) => ({
+    const syncRes = await updateState((prev) => ({
       ...prev,
       wallet: Math.max(0, prev.wallet + delta),
       walletTransactions: [
@@ -2147,15 +2309,93 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         ...(prev.walletTransactions || []),
       ],
     }));
+    if (syncRes && !syncRes.ok) return;
     setWalletAdjAmount('');
     setWalletAdjNote('');
-    onNotify(mode === 'add' ? 'Wallet credited.' : 'Wallet withdrawn.');
+    onNotify(mode === 'add' ? 'Saved Live! Wallet credited.' : 'Saved Live! Wallet withdrawn.');
+  };
+
+  const refreshAdminRequests = async () => {
+    setLoadingRequests(true);
+    try {
+      const requestsList = await fetchMovieRequestsApi();
+      await updateState((prev) => ({ ...prev, requests: requestsList }));
+    } finally {
+      setLoadingRequests(false);
+    }
+  };
+
+  const handleUpdateRequestStatus = async (reqId: string, status: MovieRequestStatus) => {
+    if (busyRequestId) return;
+    setBusyRequestId(reqId);
+    try {
+      const res = await adminUpdateMovieRequestApi(reqId, status);
+      if (!res.ok) {
+        onNotify(res.error || 'ERROR updating request in R2.');
+        return;
+      }
+      if (Array.isArray(res.requests)) {
+        await updateState((prev) => ({ ...prev, requests: res.requests }));
+      }
+      onNotify(
+        status === 'added'
+          ? 'Saved Live! Marked Added ✅ & requester notified!'
+          : `Saved Live! Marked ${status === 'working' ? 'Working On It' : 'Pending'}.`
+      );
+    } finally {
+      setBusyRequestId(null);
+    }
+  };
+
+  const handleDeleteMovieRequest = async (reqId: string) => {
+    if (busyRequestId) return;
+    setBusyRequestId(reqId);
+    try {
+      const res = await adminDeleteMovieRequestApi(reqId);
+      if (!res.ok) {
+        onNotify(res.error || 'ERROR deleting request from R2.');
+        return;
+      }
+      await updateState((prev) => ({
+        ...prev,
+        requests: res.requests || (prev.requests || []).filter((r) => r.id !== reqId),
+      }));
+      onNotify('Saved Live! Movie request deleted.');
+    } finally {
+      setBusyRequestId(null);
+    }
+  };
+
+  const handleAdminDeleteComment = async (itemId: string, commentId: string | undefined, idx: number) => {
+    const busyKey = `${itemId}_${commentId || idx}`;
+    if (busyCommentKey) return;
+    setBusyCommentKey(busyKey);
+    try {
+      const res = await adminDeleteCommentApi(itemId, commentId, idx);
+      if (!res.ok) {
+        onNotify(res.error || 'ERROR deleting comment from R2.');
+        return;
+      }
+      await updateState((prev) => ({
+        ...prev,
+        comments: {
+          ...prev.comments,
+          [itemId]: res.comments || [],
+        },
+      }));
+      onNotify('Saved Live! Comment deleted from R2.');
+    } finally {
+      setBusyCommentKey(null);
+    }
   };
 
   const switchAdminTab = (tab: AdminTab) => {
     setActiveTab(tab);
     if (tab === 'clients') {
       onRefreshPaymentRequests?.();
+    }
+    if (tab === 'requests') {
+      void refreshAdminRequests();
     }
     if (tab === 'settings') {
       void loadIntegrationsIntoForm();
@@ -2175,6 +2415,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setSetPriceWeekly(String(state.settings.priceWeekly || 5000));
       setSetPriceMonthly(String(state.settings.priceMonthly || 15000));
       setSetPriceVip(String(state.settings.priceVip || 30000));
+      setSetPriceVvip(String(state.settings.priceVvip || 50000));
       setSetShowPosterLabel(state.settings.showPosterLabel !== false);
       setSetShowPosterRating(state.settings.showPosterRating !== false);
       setSetShowPosterSocialBar(state.settings.showPosterSocialBar !== false);
@@ -2298,6 +2539,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             ['series', 'Series'],
             ['livetv', 'Live TV'],
             ['categories', 'Genres'],
+            ['requests', pendingRequestsCount > 0 ? `Requests (${pendingRequestsCount})` : 'Requests'],
+            ['comments', totalCommentsCount > 0 ? `Comments (${totalCommentsCount})` : 'Comments'],
             ['settings', 'Settings'],
           ] as [AdminTab, string][]
         ).map(([tabKey, label]) => (
@@ -2631,7 +2874,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
             {state.users.length === 0 ? (
               <p className="text-xs text-[#b0aab8]">
-                No payment requests yet. Customer MTN MoMo and Pesapal submissions appear here newest-first.
+                No payment records yet. Verified Pesapal orders and Admin-activated clients appear here newest-first.
               </p>
             ) : (
               <div className="space-y-2.5">
@@ -3518,12 +3761,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() => {
-                          updateState((prev) => ({
+                        onClick={async () => {
+                          const syncRes = await updateState((prev) => ({
                             ...prev,
                             banners: prev.banners.filter((x) => x.id !== b.id),
                           }));
-                          onNotify('Banner deleted.');
+                          if (syncRes && !syncRes.ok) return;
+                          onNotify('Saved Live! Banner deleted.');
                         }}
                         className="min-h-[40px] rounded-md bg-[#b71c1c] px-3 py-1.5 text-xs font-bold text-white"
                       >
@@ -3635,8 +3879,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
               <div>
                 <label className={labelCls}>Categories (Multi-Select · Check One or Many)</label>
-                <div className="grid max-h-[180px] grid-cols-2 gap-2 overflow-y-auto rounded-lg border border-[#6a0dad]/60 bg-[#0a090f] p-2.5 sm:grid-cols-3">
-                  {oneLineCategories.map((c) => {
+                <div className="grid max-h-[210px] grid-cols-2 gap-2 overflow-y-auto rounded-lg border border-[#6a0dad]/60 bg-[#0a090f] p-2.5 sm:grid-cols-3">
+                  {availableSeasonCategoryChoices.map((c) => {
                     const checked = selectedSeasonCategories.some(
                       (item) => item.toLowerCase() === c.toLowerCase()
                     );
@@ -3829,19 +4073,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       {s.poster && (
                         <button
                           type="button"
-                          onClick={() => {
-                            updateState((prev) => ({
+                          onClick={async () => {
+                            const syncRes = await updateState((prev) => ({
                               ...prev,
                               seasons: prev.seasons.map((x) =>
                                 x.id === s.id ? { ...x, poster: '' } : x
                               ),
                             }));
+                            if (syncRes && !syncRes.ok) return;
                             if (editSeasonId === s.id) {
                               setSeasonPosterRemoved(true);
                               setSeasonPosterPreview('');
                               setSeasonPosterLink('');
                             }
-                            onNotify('Season poster deleted.');
+                            onNotify('Saved Live! Season poster deleted.');
                           }}
                           className="min-h-[40px] rounded-md border border-white/25 bg-[#2a153a] px-3 py-1.5 text-xs font-bold text-white"
                         >
@@ -3850,13 +4095,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       )}
                       <button
                         type="button"
-                        onClick={() => {
-                          updateState((prev) => ({
+                        onClick={async () => {
+                          const syncRes = await updateState((prev) => ({
                             ...prev,
                             seasons: prev.seasons.filter((x) => x.id !== s.id),
                             episodes: prev.episodes.filter((ep) => ep.seasonId !== s.id),
                           }));
-                          onNotify('Season deleted.');
+                          if (syncRes && !syncRes.ok) return;
+                          onNotify('Saved Live! Season deleted.');
                         }}
                         className="min-h-[40px] rounded-md bg-[#b71c1c] px-3 py-1.5 text-xs font-bold text-white"
                       >
@@ -4162,12 +4408,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         </button>
                         <button
                           type="button"
-                          onClick={() => {
-                            updateState((prev) => ({
+                          onClick={async () => {
+                            const syncRes = await updateState((prev) => ({
                               ...prev,
                               episodes: prev.episodes.filter((x) => x.id !== ep.id),
                             }));
-                            onNotify('Episode deleted.');
+                            if (syncRes && !syncRes.ok) return;
+                            onNotify('Saved Live! Episode deleted.');
                           }}
                           className="min-h-[40px] rounded-md bg-[#b71c1c] px-3 py-1.5 text-xs font-bold text-white"
                         >
@@ -4377,6 +4624,202 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             >
               Save Genres &amp; Categories
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4B: MOVIE REQUEST WALL MODERATION */}
+      {activeTab === 'requests' && (
+        <div className="space-y-4">
+          <div className="rounded-xl border border-[#d4af37]/40 bg-[#111018] p-4">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="font-display text-base font-extrabold text-[#d4af37]">
+                  Customer Movie Requests ({(state.requests || []).length})
+                </h3>
+                <p className="text-xs text-[#b0aab8]">
+                  Mark requests as Pending, Working On It, or Added ✅. Marking Added ✅ automatically sends a Bell notification to the requester!
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={loadingRequests}
+                onClick={refreshAdminRequests}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#d4af37]/60 bg-[#1b102d] px-3 py-1.5 text-xs font-bold text-[#f0cf65] disabled:opacity-60"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${loadingRequests ? 'animate-spin' : ''}`} />
+                <span>Refresh</span>
+              </button>
+            </div>
+
+            {!state.requests || state.requests.length === 0 ? (
+              <div className="rounded-lg border border-white/10 bg-[#09080f] p-6 text-center text-xs text-white/60">
+                No movie requests submitted yet.
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {[...state.requests]
+                  .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
+                  .map((req) => {
+                    const isBusy = busyRequestId === req.id;
+                    return (
+                      <div
+                        key={req.id}
+                        className="rounded-xl border border-[#6a0dad]/45 bg-[#09080f] p-3.5"
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-sm font-black text-white">{req.title}</span>
+                              <span
+                                className={`rounded px-2 py-0.5 text-[10px] font-extrabold uppercase ${
+                                  req.status === 'added'
+                                    ? 'bg-emerald-950 text-emerald-300 border border-emerald-500/40'
+                                    : req.status === 'working'
+                                      ? 'bg-amber-950 text-amber-300 border border-amber-500/40'
+                                      : 'bg-white/10 text-white/75 border border-white/15'
+                                }`}
+                              >
+                                {req.status === 'added'
+                                  ? 'Added ✅'
+                                  : req.status === 'working'
+                                    ? 'Working On It'
+                                    : 'Pending'}
+                              </span>
+                            </div>
+                            <div className="mt-1 text-xs text-[#f0cf65]">
+                              By {req.requesterName || 'Customer'} ·{' '}
+                              {req.createdAt ? new Date(req.createdAt).toLocaleString() : 'Recently'}
+                            </div>
+                            {req.message && (
+                              <p className="mt-1.5 text-xs text-[#d6d0e0]">{req.message}</p>
+                            )}
+                          </div>
+                          <div className="inline-flex items-center gap-1 rounded-md border border-rose-500/30 bg-rose-950/30 px-2 py-1 text-xs font-bold text-rose-300">
+                            <Heart className="h-3.5 w-3.5 fill-rose-400 text-rose-400" />
+                            <span className="tabular-nums">{req.likesCount || 0}</span>
+                          </div>
+                        </div>
+
+                        <div className="mt-3 flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            disabled={isBusy || req.status === 'pending'}
+                            onClick={() => handleUpdateRequestStatus(req.id, 'pending')}
+                            className="min-h-[36px] rounded-md border border-white/20 bg-[#181524] px-3 py-1 text-xs font-bold text-white/85 disabled:opacity-45"
+                          >
+                            Pending
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy || req.status === 'working'}
+                            onClick={() => handleUpdateRequestStatus(req.id, 'working')}
+                            className="min-h-[36px] rounded-md border border-amber-400/50 bg-amber-950/60 px-3 py-1 text-xs font-bold text-amber-200 disabled:opacity-45"
+                          >
+                            Working On It
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy || req.status === 'added'}
+                            onClick={() => handleUpdateRequestStatus(req.id, 'added')}
+                            className="min-h-[36px] rounded-md border border-emerald-400/60 bg-emerald-700 px-3 py-1 text-xs font-extrabold text-white disabled:opacity-45"
+                          >
+                            Added ✅
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleDeleteMovieRequest(req.id)}
+                            className="ml-auto inline-flex min-h-[36px] items-center gap-1 rounded-md bg-[#b71c1c] px-3 py-1 text-xs font-bold text-white disabled:opacity-45"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            <span>Delete</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4C: COMMENTS MODERATION */}
+      {activeTab === 'comments' && (
+        <div className="space-y-4">
+          <div className="rounded-xl border border-[#d4af37]/40 bg-[#111018] p-4">
+            <h3 className="mb-1 flex items-center gap-2 font-display text-base font-extrabold text-[#d4af37]">
+              <MessageSquare className="h-4 w-4" />
+              <span>Customer Comments Moderation ({totalCommentsCount})</span>
+            </h3>
+            <p className="mb-3 text-xs text-[#b0aab8]">
+              Review comments posted on Movies, Series, and Live TV. Deleting a comment removes it permanently from Cloudflare R2.
+            </p>
+
+            {totalCommentsCount === 0 ? (
+              <div className="rounded-lg border border-white/10 bg-[#09080f] p-6 text-center text-xs text-white/60">
+                No customer comments posted yet.
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {Object.entries(state.comments || {})
+                  .flatMap(([itemId, list]) => {
+                    const mov = state.movies.find((m) => m.id === itemId);
+                    const sea = state.seasons.find((s) => s.id === itemId);
+                    const ch = (state.liveTvChannels || []).find((c) => c.id === itemId);
+                    const itemTitle =
+                      mov?.title ||
+                      (sea ? `${sea.seriesTitle} S${sea.seasonNumber}` : ch?.name || itemId);
+                    return (Array.isArray(list) ? list : []).map((c, idx) => ({
+                      itemId,
+                      itemTitle,
+                      comment: c,
+                      idx,
+                    }));
+                  })
+                  .sort((a, b) => Number(b.comment.time || 0) - Number(a.comment.time || 0))
+                  .map(({ itemId, itemTitle, comment, idx }) => {
+                    const busyKey = `${itemId}_${comment.id || idx}`;
+                    const isBusy = busyCommentKey === busyKey;
+                    return (
+                      <div
+                        key={`${busyKey}_${idx}`}
+                        className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-[#6a0dad]/40 bg-[#09080f] p-3"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-xs font-extrabold text-[#f0cf65]">
+                              {comment.author || 'Customer'}
+                            </span>
+                            <span className="text-[11px] text-white/50">
+                              on <span className="font-semibold text-white/80">{itemTitle}</span>
+                            </span>
+                            {comment.time > 0 && (
+                              <span className="text-[10px] text-white/40">
+                                · {new Date(comment.time).toLocaleString()}
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-1 text-xs text-white/90">{comment.text}</p>
+                          <div className="mt-1 text-[10px] font-semibold text-emerald-300/80">
+                            👍 {comment.likesCount || 0} Likes
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleAdminDeleteComment(itemId, comment.id, idx)}
+                          className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-md bg-[#b71c1c] px-3 py-1.5 text-xs font-bold text-white disabled:opacity-50"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          <span>{isBusy ? 'Deleting...' : 'Delete'}</span>
+                        </button>
+                      </div>
+                    );
+                  })}
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -4693,13 +5136,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     value: r2SecretKey,
                     setter: setR2SecretKey,
                     placeholder: r2HasSecretKey
-                      ? `Saved on server (${r2SecretMasked || SECRET_MASK}) — paste new key to replace`
+                      ? `Saved on server (${SECRET_MASK}) — paste new key to replace`
                       : 'Paste 64-character Secret Access Key from R2 API Tokens',
-                    help: 'Where to find: Cloudflare Dashboard > R2 > R2 API Tokens',
+                    help: 'Hidden (**** only) for security. Paste a new key only when rotating R2 credentials.',
                     valid:
                       r2SecretKey.trim().length >= 24 ||
                       (r2HasSecretKey && (!r2SecretKey.trim() || r2SecretKey.trim() === SECRET_MASK)),
-                    type: showR2Secret ? ('text' as const) : ('password' as const),
+                    type: 'password' as const,
                     isSecret: true,
                   },
                   {
@@ -4761,8 +5204,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
                       <input
-                        type={field.type}
-                        value={field.value}
+                        type={field.isSecret ? 'password' : field.type}
+                        value={field.isSecret && r2HasSecretKey && field.value === r2SecretMasked ? SECRET_MASK : field.value}
                         onChange={(e) => {
                           field.setter(e.target.value);
                           setR2StatusOk(null);
@@ -4776,28 +5219,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                               : ''
                         }`}
                       />
-                      {field.isSecret && (
+                      {!field.isSecret && (
                         <button
                           type="button"
-                          onClick={() => setShowR2Secret((v) => !v)}
-                          className="inline-flex min-h-[42px] shrink-0 items-center gap-1 rounded-lg border border-[#6a0dad] bg-[#161026] px-3 text-xs font-bold text-white"
+                          onClick={() => copyAdminText(field.id, field.value, field.title)}
+                          className="inline-flex min-h-[42px] shrink-0 items-center gap-1 rounded-lg border border-[#d4af37]/60 bg-[#1a1328] px-3 text-xs font-bold text-[#f0cf65]"
                         >
-                          {showR2Secret ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                          <span>{showR2Secret ? 'Hide' : 'Show'}</span>
+                          {copiedKeyId === field.id ? (
+                            <Check className="h-3.5 w-3.5" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" />
+                          )}
+                          <span>{copiedKeyId === field.id ? 'Copied' : 'Copy'}</span>
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => copyAdminText(field.id, field.value, field.title)}
-                        className="inline-flex min-h-[42px] shrink-0 items-center gap-1 rounded-lg border border-[#d4af37]/60 bg-[#1a1328] px-3 text-xs font-bold text-[#f0cf65]"
-                      >
-                        {copiedKeyId === field.id ? (
-                          <Check className="h-3.5 w-3.5" />
-                        ) : (
-                          <Copy className="h-3.5 w-3.5" />
-                        )}
-                        <span>{copiedKeyId === field.id ? 'Copied' : 'Copy'}</span>
-                      </button>
                     </div>
                     <p className="mt-1.5 text-[11px] text-[#b8b0cc]">{field.help}</p>
                   </div>
@@ -4915,40 +5350,22 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <input
-                    type={showPpSecret ? 'text' : 'password'}
-                    value={ppConsumerSecret}
+                    type="password"
+                    value={ppConsumerSecret === ppSecretMasked && ppHasSecret ? SECRET_MASK : ppConsumerSecret}
                     onChange={(e) => {
                       setPpConsumerSecret(e.target.value);
                       setPpStatusOk(null);
                     }}
                     placeholder={
                       ppHasSecret
-                        ? `Saved on server (${ppSecretMasked || SECRET_MASK}) — paste new secret to replace`
+                        ? `Saved on server (${SECRET_MASK}) — paste new secret to replace`
                         : 'Paste Consumer Secret from Pesapal Dashboard > My Apps'
                     }
                     className={`${inputCls} min-w-[200px] flex-1`}
                   />
-                  <button
-                    type="button"
-                    onClick={() => setShowPpSecret((v) => !v)}
-                    className="inline-flex min-h-[42px] shrink-0 items-center gap-1 rounded-lg border border-[#6a0dad] bg-[#161026] px-3 text-xs font-bold text-white"
-                  >
-                    {showPpSecret ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                    <span>{showPpSecret ? 'Hide' : 'Show'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      copyAdminText('pp-secret', ppConsumerSecret, '2. Pesapal Consumer Secret')
-                    }
-                    className="inline-flex min-h-[42px] shrink-0 items-center gap-1 rounded-lg border border-[#d4af37]/60 bg-[#1a1328] px-3 text-xs font-bold text-[#f0cf65]"
-                  >
-                    {copiedKeyId === 'pp-secret' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                    <span>{copiedKeyId === 'pp-secret' ? 'Copied' : 'Copy'}</span>
-                  </button>
                 </div>
                 <p className="mt-1.5 text-[11px] text-[#b8b0cc]">
-                  Where to find: Pesapal Dashboard &gt; My Apps
+                  Hidden (**** only) for security. Paste a new secret only when rotating Pesapal credentials.
                 </p>
               </div>
 
@@ -5057,7 +5474,216 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </div>
           </div>
 
-          {/* 2C. SITE BRAND LOGO (AUTO-OPTIMIZED TO WEBP <= 80KB / 300PX ON R2) */}
+          {/* 2C. GOSENTEPAY SETTINGS (MTN / AIRTEL STK PUSH AUTO-APPROVAL) */}
+          <div className="rounded-xl border-2 border-emerald-500/60 bg-[#0d1413] p-4">
+            <h3 className="mb-1 font-display text-base font-extrabold text-emerald-300">
+              GOSENTEPAY SETTINGS (Direct MoMo STK Push · Auto-Approve VVIP)
+            </h3>
+            <p className="mb-3 text-xs text-[#d3cce0]">
+              Sends instant STK Push directly to fans&apos; phones (UGX, min 500) and automatically unlocks VVIP for 30 days on callback. Secret Key stays strictly on server.
+            </p>
+            <div className="space-y-3">
+              {/* 1. API Key */}
+              <div className="rounded-lg border border-emerald-500/40 bg-[#070b0b] p-3">
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <span className="text-sm font-black text-emerald-300">1. API Key</span>
+                  {gsApiKey.trim().length >= 6 ? (
+                    <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-400">
+                      <CheckCircle2 className="h-4 w-4" />
+                      <span>Entered</span>
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-300/80">
+                      <AlertCircle className="h-4 w-4" />
+                      <span>Required</span>
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    type="text"
+                    value={gsApiKey}
+                    onChange={(e) => {
+                      setGsApiKey(e.target.value);
+                      setGsStatusOk(null);
+                    }}
+                    placeholder="Paste your GosentePay API Key"
+                    className={`${inputCls} min-w-[200px] flex-1`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => copyAdminText('gs-api', gsApiKey, 'GosentePay API Key')}
+                    className="inline-flex min-h-[42px] shrink-0 items-center gap-1 rounded-lg border border-emerald-400/50 bg-[#0f1f1c] px-3 text-xs font-bold text-emerald-200"
+                  >
+                    {copiedKeyId === 'gs-api' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                    <span>{copiedKeyId === 'gs-api' ? 'Copied' : 'Copy'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* 2. Secret Key */}
+              <div className="rounded-lg border border-emerald-500/40 bg-[#070b0b] p-3">
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <span className="text-sm font-black text-emerald-300">2. Secret Key</span>
+                  {gsSecretKey.trim().length >= 6 ||
+                  (gsHasSecret && (!gsSecretKey.trim() || gsSecretKey.trim() === SECRET_MASK)) ? (
+                    <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-400">
+                      <CheckCircle2 className="h-4 w-4" />
+                      <span>{gsHasSecret ? 'Saved on server' : 'Entered'}</span>
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-300/80">
+                      <AlertCircle className="h-4 w-4" />
+                      <span>Required</span>
+                    </span>
+                  )}
+                </div>
+                <input
+                  type="password"
+                  value={gsSecretKey === gsSecretMasked && gsHasSecret ? SECRET_MASK : gsSecretKey}
+                  onChange={(e) => {
+                    setGsSecretKey(e.target.value);
+                    setGsStatusOk(null);
+                  }}
+                  placeholder={
+                    gsHasSecret
+                      ? `Saved on server (${SECRET_MASK}) — paste new Secret Key to replace`
+                      : 'Paste your GosentePay Secret Key (kept on server only)'
+                  }
+                  className={inputCls}
+                />
+                <p className="mt-1.5 text-[11px] text-[#b8b0cc]">
+                  Hidden (**** only). Stored encrypted on the server and never sent to browsers.
+                </p>
+              </div>
+
+              {/* 3. Callback URL & 4. Base URL */}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="rounded-lg border border-emerald-500/40 bg-[#070b0b] p-3">
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <span className="text-sm font-black text-emerald-300">3. Callback URL</span>
+                    <span className="text-[11px] font-bold text-emerald-400">vjemma.site</span>
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={gsCallbackUrl}
+                      onChange={(e) => setGsCallbackUrl(e.target.value)}
+                      placeholder="https://vjemma.site/api/gosentepay/callback"
+                      className={`${inputCls} min-w-0 flex-1`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => copyAdminText('gs-cb', gsCallbackUrl, 'GosentePay Callback URL')}
+                      className="inline-flex min-h-[42px] shrink-0 items-center gap-1 rounded-lg border border-emerald-400/50 bg-[#0f1f1c] px-2.5 text-xs font-bold text-emerald-200"
+                    >
+                      {copiedKeyId === 'gs-cb' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-emerald-500/40 bg-[#070b0b] p-3">
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <span className="text-sm font-black text-emerald-300">4. Base URL</span>
+                    <span className="text-[11px] font-bold text-emerald-400">HTTPS</span>
+                  </div>
+                  <input
+                    type="text"
+                    value={gsBaseUrl}
+                    onChange={(e) => setGsBaseUrl(e.target.value)}
+                    placeholder="api.gosentepay.com"
+                    className={inputCls}
+                  />
+                </div>
+              </div>
+
+              {/* 5. Mode Toggle (Test / Live) */}
+              <div className="rounded-lg border border-emerald-500/40 bg-[#070b0b] p-3">
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <span className="text-sm font-black text-emerald-300">5. Mode</span>
+                  <span
+                    className={`text-xs font-bold ${
+                      gsMode === 'live' ? 'text-emerald-400' : 'text-amber-300'
+                    }`}
+                  >
+                    {gsMode === 'live' ? 'Live (Real MoMo)' : 'Test Mode'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setGsMode('test');
+                      setGsStatusOk(null);
+                    }}
+                    className={`min-h-[42px] rounded-lg border text-xs font-black uppercase tracking-wide transition-all ${
+                      gsMode === 'test'
+                        ? 'border-amber-400 bg-amber-500 text-black'
+                        : 'border-white/15 bg-[#121619] text-white/75 hover:border-white/30'
+                    }`}
+                  >
+                    Test
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setGsMode('live');
+                      setGsStatusOk(null);
+                    }}
+                    className={`min-h-[42px] rounded-lg border text-xs font-black uppercase tracking-wide transition-all ${
+                      gsMode === 'live'
+                        ? 'border-emerald-400 bg-emerald-500 text-black'
+                        : 'border-white/15 bg-[#121619] text-white/75 hover:border-white/30'
+                    }`}
+                  >
+                    Live
+                  </button>
+                </div>
+              </div>
+
+              {gsStatusMsg && (
+                <div
+                  className={`flex items-center gap-2 rounded-lg border px-3 py-2.5 text-xs font-black ${
+                    gsStatusOk === true
+                      ? 'border-emerald-400 bg-emerald-950/75 text-emerald-200'
+                      : gsStatusOk === false
+                        ? 'border-rose-500 bg-rose-950/75 text-rose-200'
+                        : 'border-amber-400/50 bg-[#141a18] text-amber-200'
+                  }`}
+                >
+                  {gsStatusOk === true ? (
+                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+                  ) : gsStatusOk === false ? (
+                    <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
+                  ) : (
+                    <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                  )}
+                  <span>{gsStatusMsg}</span>
+                </div>
+              )}
+
+              <div className="flex flex-wrap gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={gsTesting || gsSaving}
+                  onClick={handleTestGosentePayCredentials}
+                  className="min-h-[44px] rounded-lg border border-emerald-400 bg-[#0e2d25] px-4 py-2 text-xs font-extrabold text-emerald-200 hover:bg-[#133b30] disabled:opacity-60"
+                >
+                  {gsTesting ? 'Testing Connection...' : 'Test Connection'}
+                </button>
+                <button
+                  type="button"
+                  disabled={gsSaving || gsTesting}
+                  onClick={handleSaveGosentePayCredentials}
+                  className="min-h-[44px] rounded-lg bg-gradient-to-br from-emerald-500 to-teal-400 px-5 py-2 text-xs font-black text-black disabled:opacity-60"
+                >
+                  {gsSaving ? 'Saving...' : 'Save GosentePay Settings'}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* 2D. SITE BRAND LOGO (AUTO-OPTIMIZED TO WEBP <= 80KB / 300PX ON R2) */}
           <div className="rounded-xl border border-[#d4af37]/40 bg-[#111018] p-4">
             <h3 className="mb-1 font-display text-sm font-extrabold text-[#d4af37]">
               Site Brand Logo (Auto WebP &lt;= 80KB on R2)

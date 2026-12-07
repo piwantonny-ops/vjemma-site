@@ -46,6 +46,19 @@ import {
   submitPesapalOrder,
   validatePesapalConfig,
 } from './pesapal.js';
+import {
+  type GosentePayConfig,
+  type GosentePayMode,
+  DEFAULT_GOSENTEPAY_CALLBACK_URL,
+  checkGosentePayTransactionStatus,
+  normalizeGosentePayCallbackDisplay,
+  normalizeGosentePayMode,
+  normalizeUgandaPhone,
+  requestGosentePayToken,
+  submitGosentePayDeposit,
+  validateGosentePayBaseUrl,
+  validateGosentePayConfig,
+} from './gosentepay.js';
 
 const HARDCODED_APP_URL = 'https://vjemma.site';
 const LOCKED_ADMIN_EMAIL = 'piwantonny@gmail.com';
@@ -228,11 +241,14 @@ interface PaymentRow {
   pesapalOrderTrackingId?: string;
   pesapalMerchantRef?: string;
   pesapalConfirmationCode?: string;
+  gosentePayRef?: string;
+  gosentePayTransactionId?: string;
 }
 
 interface IntegrationsConfig {
   r2: R2S3Config;
   pesapal: PesapalConfig;
+  gosentepay: GosentePayConfig;
   updatedAt: string;
 }
 
@@ -945,6 +961,12 @@ function normalizePaymentRow(row: Record<string, unknown>): PaymentRow {
     ...(typeof row.pesapalConfirmationCode === 'string'
       ? { pesapalConfirmationCode: row.pesapalConfirmationCode }
       : {}),
+    ...(typeof row.gosentePayRef === 'string'
+      ? { gosentePayRef: row.gosentePayRef }
+      : {}),
+    ...(typeof row.gosentePayTransactionId === 'string'
+      ? { gosentePayTransactionId: row.gosentePayTransactionId }
+      : {}),
   };
 }
 
@@ -966,6 +988,13 @@ function emptyIntegrationsConfig(): IntegrationsConfig {
       consumerSecret: '',
       ipnId: '',
       environment: 'sandbox',
+    },
+    gosentepay: {
+      apiKey: '',
+      secretKey: '',
+      callbackUrl: DEFAULT_GOSENTEPAY_CALLBACK_URL,
+      baseUrl: 'api.gosentepay.com',
+      mode: 'test',
     },
     updatedAt: '',
   };
@@ -1053,7 +1082,11 @@ async function readIntegrationsConfig(bypassCache = false): Promise<Integrations
         parsed = null;
       }
     }
-  } else if ('r2' in (raw as Record<string, unknown>) || 'pesapal' in (raw as Record<string, unknown>)) {
+  } else if (
+    'r2' in (raw as Record<string, unknown>) ||
+    'pesapal' in (raw as Record<string, unknown>) ||
+    'gosentepay' in (raw as Record<string, unknown>)
+  ) {
     parsed = raw as Partial<IntegrationsConfig>;
   }
 
@@ -1063,6 +1096,11 @@ async function readIntegrationsConfig(bypassCache = false): Promise<Integrations
     parsed.pesapal && typeof parsed.pesapal === 'object'
       ? parsed.pesapal
       : ({} as Partial<PesapalConfig>);
+  const gs =
+    parsed.gosentepay && typeof parsed.gosentepay === 'object'
+      ? parsed.gosentepay
+      : ({} as Partial<GosentePayConfig>);
+  const gsBaseCheck = validateGosentePayBaseUrl(gs.baseUrl);
 
   return {
     r2: {
@@ -1081,6 +1119,13 @@ async function readIntegrationsConfig(bypassCache = false): Promise<Integrations
       consumerSecret: String(pp.consumerSecret || '').trim(),
       ipnId: String(pp.ipnId || '').trim(),
       environment: normalizePesapalEnv(pp.environment),
+    },
+    gosentepay: {
+      apiKey: String(gs.apiKey || '').trim(),
+      secretKey: String(gs.secretKey || '').trim(),
+      callbackUrl: String(gs.callbackUrl || DEFAULT_GOSENTEPAY_CALLBACK_URL).trim(),
+      baseUrl: gsBaseCheck.ok ? gsBaseCheck.displayHost : 'api.gosentepay.com',
+      mode: normalizeGosentePayMode(gs.mode),
     },
     updatedAt: String(parsed.updatedAt || ''),
   };
@@ -1485,8 +1530,31 @@ async function loadCatalogAll(bypassCache = false) {
       : settingsDoc && typeof settingsDoc === 'object' && 'appName' in settingsDoc
         ? settingsDoc
         : { ...SEED_SETTINGS };
+  const mergedCatLine = Array.from(
+    new Set([
+      ...parseTagsServer(typeof rawSettingsBase.categoryLine === 'string' ? rawSettingsBase.categoryLine : ''),
+      ...parseTagsServer(SEED_SETTINGS.categoryLine),
+    ])
+  ).join(', ');
+  const existingPlans = Array.isArray(rawSettingsBase.paymentPlans)
+    ? (rawSettingsBase.paymentPlans as { id?: string; name?: string; price?: number; days?: number }[])
+    : [];
+  const hasVvipPlan = existingPlans.some((p) => String(p?.name || '').toLowerCase().includes('vvip'));
+  const resolvedPlans =
+    existingPlans.length > 0
+      ? hasVvipPlan || rawSettingsBase.priceVvip !== undefined
+        ? existingPlans
+        : [...existingPlans, { id: 'plan_vvip', name: 'VVIP', price: 50000, days: 30 }]
+      : SEED_SETTINGS.paymentPlans;
+
   const rawSettings: Record<string, unknown> = {
     ...rawSettingsBase,
+    categoryLine: mergedCatLine,
+    paymentPlans: resolvedPlans,
+    priceVvip:
+      rawSettingsBase.priceVvip !== undefined
+        ? Number(rawSettingsBase.priceVvip)
+        : SEED_SETTINGS.priceVvip,
     logoUrl: sanitizeAssetUrlServer(rawSettingsBase.logoUrl) || SEED_SETTINGS.logoUrl,
   };
 
@@ -1529,13 +1597,19 @@ function buildCategoriesAndGenresFromSettings(settings: Record<string, unknown> 
     settings && typeof settings.genreLine === 'string' && settings.genreLine.trim()
       ? settings.genreLine
       : SEED_SETTINGS.genreLine;
-  const categoryLine =
+  const savedCategoryLine =
     settings && typeof settings.categoryLine === 'string' && settings.categoryLine.trim()
       ? settings.categoryLine
-      : SEED_SETTINGS.categoryLine;
+      : '';
+  const mergedCategoryNames = Array.from(
+    new Set([
+      ...parseTagsServer(savedCategoryLine),
+      ...parseTagsServer(SEED_SETTINGS.categoryLine),
+    ])
+  );
 
   const genres = parseTagsServer(genreLine).map((name, idx) => ({ id: `gen_${idx}`, name }));
-  const categories = parseTagsServer(categoryLine).map((name, idx) => ({ id: `cat_${idx}`, name }));
+  const categories = mergedCategoryNames.map((name, idx) => ({ id: `cat_${idx}`, name }));
   return { categories, genres };
 }
 
@@ -1560,7 +1634,7 @@ export function createApiRouter(): express.Router {
       next();
       return;
     }
-    if (req.path === '/pesapal/ipn') {
+    if (req.path === '/pesapal/ipn' || req.path === '/gosentepay/callback') {
       next();
       return;
     }
@@ -1781,6 +1855,7 @@ export function createApiRouter(): express.Router {
         (r) =>
           (resolvedEmail && r.email && r.email.toLowerCase() === resolvedEmail.toLowerCase()) ||
           (r.client_phone &&
+            (!r.email || r.email.toLowerCase() === resolvedEmail.toLowerCase()) &&
             ((resolvedPhone && r.client_phone === resolvedPhone) ||
               (resolvedPhoneKey && normalizePhoneKey(r.client_phone) === resolvedPhoneKey)))
       );
@@ -2197,18 +2272,35 @@ export function createApiRouter(): express.Router {
           createdAt: nowIso,
           updatedAt: nowIso,
         };
-        await saveUsersList([newUser, ...users]);
+        const usersSaved = await saveUsersList([newUser, ...users]);
+        if (!usersSaved) {
+          sendJson(
+            req,
+            res,
+            { ok: false, error: 'Failed to save customer account directly to Cloudflare R2.' },
+            500
+          );
+          return;
+        }
         activeUser = newUser;
       }
 
       const activePhoneKey = normalizePhoneKey(activeUser.phone || cleanPhone);
-      const prRows = allPayments.filter(
-        (r) =>
-          (r.email && r.email.toLowerCase() === activeUser!.email.toLowerCase()) ||
-          (r.client_phone &&
+      const isNewSignup = matchedUsers.length === 0;
+      const prRows = allPayments.filter((r) => {
+        const emailMatched = Boolean(
+          r.email && r.email.toLowerCase() === activeUser!.email.toLowerCase()
+        );
+        if (emailMatched) return true;
+        // Never allow a brand-new signup to claim another customer's payment just by typing their phone number
+        if (isNewSignup) return false;
+        return Boolean(
+          r.client_phone &&
+            (!r.email || r.email.endsWith('@vjemma.site')) &&
             (r.client_phone === activeUser!.phone ||
-              (activePhoneKey && normalizePhoneKey(r.client_phone) === activePhoneKey)))
-      );
+              (activePhoneKey && normalizePhoneKey(r.client_phone) === activePhoneKey))
+        );
+      });
 
       const now = Date.now();
       if (prRows.some((r) => r.status === 'blocked')) {
@@ -2416,7 +2508,16 @@ export function createApiRouter(): express.Router {
       const { movies, deletedIds } = await loadMoviesList(true);
       const nextMovies = movies.filter((m) => String(m.id) !== delId);
       const nextDeleted = Array.from(new Set([...deletedIds, delId]));
-      await saveMoviesList(nextMovies, nextDeleted);
+      const deletedSaved = await saveMoviesList(nextMovies, nextDeleted);
+      if (!deletedSaved) {
+        sendJson(
+          req,
+          res,
+          { ok: false, error: 'Failed to delete movie directly from Cloudflare R2.' },
+          500
+        );
+        return;
+      }
       const ver = await bumpAppVersion();
       sendJson(req, res, { ok: true, version: ver.version, updatedAt: ver.updatedAt });
     } catch (err) {
@@ -2431,32 +2532,35 @@ export function createApiRouter(): express.Router {
 
   router.get('/payment-requests', async (req: ExpressRequest, res: ExpressResponse) => {
     try {
-      const auth = await verifyAdminToken(req);
-      const qPhone = String(req.query.phone || '').trim();
-      const qEmail = String(req.query.email || '').trim().toLowerCase();
+      const adminAuth = await verifyAdminToken(req);
+      const userAuth = adminAuth.ok ? null : await verifyAnyUserToken(req);
       const reqLimit = Math.max(1, Math.min(100, Number(req.query.limit || 50) || 50));
       const reqOffset = Math.max(0, Number(req.query.offset || 0) || 0);
 
-      if (!auth.ok && !qPhone && !qEmail) {
+      if (!adminAuth.ok && (!userAuth || !userAuth.ok)) {
         sendJson(
           req,
           res,
-          { ok: false, error: 'Admin authentication required to list all payment requests.' },
+          { ok: false, error: 'Authentication required to view payment requests.' },
           401
         );
         return;
       }
 
       let rows = await loadPaymentsList(true);
-      if (!auth.ok) {
-        const qPhoneKey = normalizePhoneKey(qPhone);
-        rows = rows.filter(
-          (r) =>
-            (qPhone &&
-              (r.client_phone === qPhone ||
-                (qPhoneKey && normalizePhoneKey(r.client_phone) === qPhoneKey))) ||
-            (qEmail && r.email.toLowerCase() === qEmail)
-        );
+      if (!adminAuth.ok && userAuth) {
+        const authEmail = String(userAuth.email || '').trim().toLowerCase();
+        const authPhone = String(userAuth.phone || '').trim();
+        const authPhoneKey = normalizePhoneKey(authPhone);
+        rows = rows.filter((r) => {
+          const emailMatch = Boolean(authEmail && r.email.toLowerCase() === authEmail);
+          if (emailMatch) return true;
+          return Boolean(
+            r.email.endsWith('@vjemma.site') &&
+              ((authPhone && r.client_phone === authPhone) ||
+                (authPhoneKey && normalizePhoneKey(r.client_phone) === authPhoneKey))
+          );
+        });
       }
 
       rows.sort((a, b) => {
@@ -2465,7 +2569,7 @@ export function createApiRouter(): express.Router {
         return (Number.isFinite(tb) ? tb : 0) - (Number.isFinite(ta) ? ta : 0);
       });
 
-      const sliced = (auth.ok ? rows.slice(reqOffset, reqOffset + reqLimit) : rows.slice(0, 20)).map(
+      const sliced = (adminAuth.ok ? rows.slice(reqOffset, reqOffset + reqLimit) : rows.slice(0, 20)).map(
         stripPublicPaymentFields
       );
       sendJson(req, res, { ok: true, rows: sliced });
@@ -2481,6 +2585,21 @@ export function createApiRouter(): express.Router {
 
   router.post('/payment-requests', async (req: ExpressRequest, res: ExpressResponse) => {
     try {
+      const auth = await verifyAdminToken(req);
+      if (!auth.ok) {
+        sendJson(
+          req,
+          res,
+          {
+            ok: false,
+            error:
+              'Direct payment self-submission is disabled. Use Pesapal checkout or contact Admin for manual activation.',
+          },
+          401
+        );
+        return;
+      }
+
       const body = (req.body || {}) as Record<string, unknown>;
       const clientNameRaw = String(body.client_name ?? body.name ?? '').trim();
       const clientPhone = String(body.client_phone ?? body.phone ?? '').trim();
@@ -2488,7 +2607,7 @@ export function createApiRouter(): express.Router {
       const plan = String(body.plan ?? '').trim();
       const amount = Number(body.amount ?? 0);
       const days = Math.max(1, Number(body.days || inferDaysFromPlan(plan || 'Subscription')));
-      const rawMethod = String(body.method ?? body.paymentMethod ?? 'momo_pay').trim();
+      const rawMethod = String(body.method ?? body.paymentMethod ?? 'manual').trim();
 
       if (!clientPhone) {
         sendJson(req, res, { ok: false, error: 'Phone number is required.' }, 400);
@@ -2503,15 +2622,18 @@ export function createApiRouter(): express.Router {
         return;
       }
 
-      const auth = await verifyAdminToken(req);
-      const requestedStatus = String(body.status || 'pending').trim().toLowerCase();
+      const requestedStatus = String(body.status || 'approved').trim().toLowerCase();
       const finalStatus: 'pending' | 'approved' | 'blocked' =
-        auth.ok && requestedStatus === 'approved' ? 'approved' : 'pending';
+        requestedStatus === 'pending'
+          ? 'pending'
+          : requestedStatus === 'blocked'
+            ? 'blocked'
+            : 'approved';
       const finalExpiry =
         finalStatus === 'approved'
           ? Math.max(Date.now() + days * 86400000, Number(body.expiry || 0))
           : 0;
-      const finalMethod = rawMethod || (auth.ok ? 'manual' : 'momo_pay');
+      const finalMethod = rawMethod || 'manual';
       const nowIso = new Date().toISOString();
 
       const existingRows = await loadPaymentsList(true);
@@ -2534,7 +2656,16 @@ export function createApiRouter(): express.Router {
         created_at: nowIso,
       };
 
-      await savePaymentsList([row, ...existingRows]);
+      const paymentSaved = await savePaymentsList([row, ...existingRows]);
+      if (!paymentSaved) {
+        sendJson(
+          req,
+          res,
+          { ok: false, error: 'Failed to save payment request directly to Cloudflare R2.' },
+          500
+        );
+        return;
+      }
       await bumpAppVersion();
 
       sendJson(req, res, { ok: true, ref: shortRef, row: stripPublicPaymentFields(row) }, 201);
@@ -2559,8 +2690,8 @@ export function createApiRouter(): express.Router {
         sendJson(req, res, { ok: false, error: 'Enter your valid phone number.' }, 400);
         return;
       }
-      if (!qRef || !qRefKey) {
-        sendJson(req, res, { ok: false, error: 'Enter your payment Ref code.' }, 400);
+      if (!qRef || qRefKey.length < 4) {
+        sendJson(req, res, { ok: false, error: 'Enter your full payment Ref code.' }, 400);
         return;
       }
 
@@ -2580,18 +2711,14 @@ export function createApiRouter(): express.Router {
         const rowRefKey = normalizeRefKey(r.ref || '');
         const rowIdLower = r.id.toLowerCase();
         const refLower = qRef.toLowerCase();
-        return (
-          (rowRefKey && rowRefKey === qRefKey) ||
-          rowIdLower === refLower ||
-          (qRefKey.length >= 6 && normalizeRefKey(rowIdLower).startsWith(qRefKey))
-        );
+        return (rowRefKey && rowRefKey === qRefKey) || rowIdLower === refLower;
       });
 
       if (!match) {
         sendJson(req, res, {
           ok: true,
           found: false,
-          error: 'No payment request found for that Phone Number and Ref.',
+          error: 'No payment found for that Phone Number and Ref.',
         });
         return;
       }
@@ -2608,7 +2735,7 @@ export function createApiRouter(): express.Router {
       }
 
       if (match.status === 'approved') {
-        const isExpired = match.expiry > 0 && match.expiry <= now;
+        const isExpired = match.expiry <= 0 || match.expiry <= now;
         if (isExpired) {
           sendJson(req, res, {
             ok: true,
@@ -2619,7 +2746,7 @@ export function createApiRouter(): express.Router {
           return;
         }
 
-        const effectiveExpiry = match.expiry > now ? match.expiry : now + Math.max(1, match.days || 1) * 86400000;
+        const effectiveExpiry = match.expiry;
         const effectiveEmail =
           match.email || `${match.client_phone.replace(/[^a-zA-Z0-9]/g, '') || 'client'}@vjemma.site`;
         const token = await issueCustomerToken({
@@ -2717,7 +2844,16 @@ export function createApiRouter(): express.Router {
       }
 
       rows[idx] = updated;
-      await savePaymentsList(rows);
+      const paymentUpdated = await savePaymentsList(rows);
+      if (!paymentUpdated) {
+        sendJson(
+          req,
+          res,
+          { ok: false, error: 'Failed to save payment update directly to Cloudflare R2.' },
+          500
+        );
+        return;
+      }
       await bumpAppVersion();
       sendJson(req, res, { ok: true, row: stripPublicPaymentFields(updated) });
     } catch (err) {
@@ -2750,7 +2886,16 @@ export function createApiRouter(): express.Router {
       }
       const rows = await loadPaymentsList(true);
       const nextRows = rows.filter((r) => String(r.id) !== rawId);
-      await savePaymentsList(nextRows);
+      const paymentDeleted = await savePaymentsList(nextRows);
+      if (!paymentDeleted) {
+        sendJson(
+          req,
+          res,
+          { ok: false, error: 'Failed to delete payment directly from Cloudflare R2.' },
+          500
+        );
+        return;
+      }
       await bumpAppVersion();
       sendJson(req, res, { ok: true });
     } catch (err) {
@@ -3623,6 +3768,15 @@ export function createApiRouter(): express.Router {
         environment: normalizePesapalEnv(cfg.pesapal.environment),
         configured: !validatePesapalConfig(cfg.pesapal, { requireIpnId: false }),
       },
+      gosentepay: {
+        apiKey: cfg.gosentepay.apiKey,
+        hasSecretKey: Boolean(cfg.gosentepay.secretKey),
+        secretKeyMasked: maskSecretHint(cfg.gosentepay.secretKey),
+        callbackUrl: cfg.gosentepay.callbackUrl || DEFAULT_GOSENTEPAY_CALLBACK_URL,
+        baseUrl: cfg.gosentepay.baseUrl || 'api.gosentepay.com',
+        mode: normalizeGosentePayMode(cfg.gosentepay.mode),
+        configured: !validateGosentePayConfig(cfg.gosentepay, { requireSecretKey: false }),
+      },
       updatedAt: cfg.updatedAt,
     };
   }
@@ -3829,6 +3983,131 @@ export function createApiRouter(): express.Router {
         {
           ok: false,
           error: err instanceof Error ? err.message : 'Pesapal connection test failed.',
+        },
+        400
+      );
+    }
+  });
+
+  router.post('/admin/gosentepay-settings', async (req: ExpressRequest, res: ExpressResponse) => {
+    const auth = await verifyAdminToken(req);
+    if (!auth.ok) {
+      sendJson(req, res, { ok: false, error: 'Admin authentication required.' }, 401);
+      return;
+    }
+    const body = (req.body || {}) as Partial<GosentePayConfig>;
+    const existing = await readIntegrationsConfig(true);
+
+    const baseCheck = validateGosentePayBaseUrl(body.baseUrl ?? existing.gosentepay.baseUrl);
+    if (!baseCheck.ok) {
+      sendJson(req, res, { ok: false, error: baseCheck.error }, 400);
+      return;
+    }
+
+    const nextGosentePay: GosentePayConfig = {
+      apiKey: String(body.apiKey ?? existing.gosentepay.apiKey ?? '').trim(),
+      secretKey: isMaskedSecretInput(body.secretKey)
+        ? existing.gosentepay.secretKey || ''
+        : String(body.secretKey).trim(),
+      callbackUrl:
+        String(body.callbackUrl ?? existing.gosentepay.callbackUrl ?? DEFAULT_GOSENTEPAY_CALLBACK_URL).trim() ||
+        DEFAULT_GOSENTEPAY_CALLBACK_URL,
+      baseUrl: baseCheck.displayHost,
+      mode: normalizeGosentePayMode(
+        (body.mode as GosentePayMode | undefined) ?? existing.gosentepay.mode
+      ),
+    };
+
+    const validationErr = validateGosentePayConfig(nextGosentePay, { requireSecretKey: false });
+    if (validationErr) {
+      sendJson(req, res, { ok: false, error: validationErr }, 400);
+      return;
+    }
+
+    const nextCfg: IntegrationsConfig = {
+      ...existing,
+      gosentepay: nextGosentePay,
+      updatedAt: new Date().toISOString(),
+    };
+    const saved = await writeIntegrationsConfig(nextCfg);
+    if (!saved) {
+      sendJson(req, res, { ok: false, error: 'Could not persist GosentePay settings.' }, 500);
+      return;
+    }
+    sendJson(req, res, {
+      ok: true,
+      message: 'GosentePay settings saved securely.',
+      ...buildSafeIntegrationsView(nextCfg),
+    });
+  });
+
+  router.post('/admin/gosentepay-test', async (req: ExpressRequest, res: ExpressResponse) => {
+    const auth = await verifyAdminToken(req);
+    if (!auth.ok) {
+      sendJson(req, res, { ok: false, error: 'Admin authentication required.' }, 401);
+      return;
+    }
+    const body = (req.body || {}) as Partial<GosentePayConfig>;
+    const existing = await readIntegrationsConfig(true);
+
+    const baseCheck = validateGosentePayBaseUrl(body.baseUrl ?? existing.gosentepay.baseUrl);
+    if (!baseCheck.ok) {
+      sendJson(
+        req,
+        res,
+        { ok: false, error: 'GosentePay Not Working - Check Keys', details: baseCheck.error },
+        400
+      );
+      return;
+    }
+
+    const candidate: GosentePayConfig = {
+      apiKey: String(body.apiKey ?? existing.gosentepay.apiKey ?? '').trim(),
+      secretKey: isMaskedSecretInput(body.secretKey)
+        ? existing.gosentepay.secretKey || ''
+        : String(body.secretKey).trim(),
+      callbackUrl:
+        String(body.callbackUrl ?? existing.gosentepay.callbackUrl ?? DEFAULT_GOSENTEPAY_CALLBACK_URL).trim() ||
+        DEFAULT_GOSENTEPAY_CALLBACK_URL,
+      baseUrl: baseCheck.displayHost,
+      mode: normalizeGosentePayMode(
+        (body.mode as GosentePayMode | undefined) ?? existing.gosentepay.mode
+      ),
+    };
+
+    const validationErr = validateGosentePayConfig(candidate, { requireSecretKey: false });
+    if (validationErr) {
+      sendJson(
+        req,
+        res,
+        { ok: false, error: 'GosentePay Not Working - Check Keys', details: validationErr },
+        400
+      );
+      return;
+    }
+
+    try {
+      await requestGosentePayToken(candidate);
+      const nextCfg: IntegrationsConfig = {
+        ...existing,
+        gosentepay: candidate,
+        updatedAt: new Date().toISOString(),
+      };
+      await writeIntegrationsConfig(nextCfg);
+
+      sendJson(req, res, {
+        ok: true,
+        message: 'GosentePay Connected - Working',
+        ...buildSafeIntegrationsView(nextCfg),
+      });
+    } catch (err) {
+      sendJson(
+        req,
+        res,
+        {
+          ok: false,
+          error: 'GosentePay Not Working - Check Keys',
+          details: err instanceof Error ? err.message : 'Authorization failed.',
         },
         400
       );
@@ -4601,6 +4880,19 @@ export function createApiRouter(): express.Router {
       ).trim();
 
       const result = await settlePesapalTransaction(orderTrackingId, merchantReference);
+      if (result.approved && result.row) {
+        const effectiveEmail =
+          result.row.email ||
+          `${(result.row.client_phone || 'client').replace(/[^a-zA-Z0-9]/g, '') || 'client'}@vjemma.site`;
+        const token = await issueCustomerToken({
+          id: result.row.id,
+          email: effectiveEmail,
+          phone: result.row.client_phone,
+        });
+        res.append('Set-Cookie', buildCookieString(req, 'vjemma_session', token, 7 * 86400));
+        sendJson(req, res, { ...result, token }, 200);
+        return;
+      }
       sendJson(req, res, result, result.ok ? 200 : 400);
     } catch (err) {
       sendJson(
@@ -4616,6 +4908,401 @@ export function createApiRouter(): express.Router {
       );
     }
   });
+
+  // =========================================================================
+  // GOSENTEPAY STK PUSH DEPOSIT & AUTO-APPROVAL CALLBACK ROUTES
+  // =========================================================================
+  async function signGosentePayCallbackRef(secretKey: string, ref: string): Promise<string> {
+    const serverSecret = await getSharedSessionSecretBytes();
+    return crypto
+      .createHmac('sha256', Buffer.concat([serverSecret, Buffer.from(`:${secretKey}`, 'utf8')]))
+      .update(`gosentepay:${ref}`, 'utf8')
+      .digest('hex');
+  }
+
+  router.get('/gosentepay/public-status', async (req: ExpressRequest, res: ExpressResponse) => {
+    const cfg = await readIntegrationsConfig(false);
+    const enabled = !validateGosentePayConfig(cfg.gosentepay, { requireSecretKey: true });
+    sendJson(req, res, {
+      ok: true,
+      enabled,
+      mode: cfg.gosentepay.mode,
+    });
+  });
+
+  router.post('/gosentepay/deposit', async (req: ExpressRequest, res: ExpressResponse) => {
+    try {
+      const body = (req.body || {}) as {
+        planName?: string;
+        phone?: string;
+        amount?: number;
+        email?: string;
+        name?: string;
+      };
+      const planNameInput = String(body.planName || 'VVIP').trim();
+      const rawPhone = String(body.phone || '').trim();
+      const normalizedPhone = normalizeUgandaPhone(rawPhone);
+      const cleanEmail = String(body.email || '').trim();
+      const cleanName = String(body.name || '').trim();
+      const requestedAmount = Number(body.amount);
+
+      if (!normalizedPhone || normalizedPhone.length < 9) {
+        sendJson(
+          req,
+          res,
+          { ok: false, error: 'Enter a valid Ugandan mobile money number (e.g. 0770XXXXXX).' },
+          400
+        );
+        return;
+      }
+
+      if (body.amount !== undefined && body.amount !== null && String(body.amount).trim() !== '') {
+        if (!Number.isFinite(requestedAmount) || requestedAmount < 500) {
+          sendJson(
+            req,
+            res,
+            { ok: false, error: 'Minimum amount for GosentePay is UGX 500.' },
+            400
+          );
+          return;
+        }
+      }
+
+      const catalog = await loadCatalogAll(false);
+      const settingsObj = catalog.settings || {};
+      const plansRaw = Array.isArray(settingsObj.paymentPlans)
+        ? (settingsObj.paymentPlans as { name?: string; price?: number; days?: number }[])
+        : SEED_SETTINGS.paymentPlans;
+
+      const matchedPlan = plansRaw.find(
+        (p) => String(p.name || '').trim().toLowerCase() === planNameInput.toLowerCase()
+      );
+      let serverAmount = Number(matchedPlan?.price || 0);
+      let serverDays = Number(matchedPlan?.days || 0);
+
+      if (!matchedPlan || serverAmount <= 0) {
+        const lower = planNameInput.toLowerCase();
+        if (lower.includes('week')) {
+          serverAmount = Number(settingsObj.priceWeekly || SEED_SETTINGS.priceWeekly || 5000);
+          serverDays = 7;
+        } else if (lower.includes('vvip')) {
+          serverAmount = Number(settingsObj.priceVvip || SEED_SETTINGS.priceVvip || 50000);
+          serverDays = 30;
+        } else if (lower.includes('vip')) {
+          serverAmount = Number(settingsObj.priceVip || SEED_SETTINGS.priceVip || 30000);
+          serverDays = 30;
+        } else {
+          serverAmount = Number(settingsObj.priceMonthly || SEED_SETTINGS.priceMonthly || 15000);
+          serverDays = 30;
+        }
+      }
+
+      serverAmount = Math.max(500, Math.round(serverAmount));
+      serverDays = Math.max(1, Math.round(serverDays || inferDaysFromPlan(planNameInput) || 30));
+
+      if (Number.isFinite(requestedAmount) && requestedAmount > 0 && requestedAmount < serverAmount) {
+        sendJson(
+          req,
+          res,
+          {
+            ok: false,
+            error: `Selected ${matchedPlan?.name || planNameInput} plan requires at least UGX ${serverAmount.toLocaleString()}.`,
+          },
+          400
+        );
+        return;
+      }
+
+      const finalAmount =
+        Number.isFinite(requestedAmount) && requestedAmount >= serverAmount
+          ? Math.round(requestedAmount)
+          : serverAmount;
+
+      const cfg = await readIntegrationsConfig(true);
+      const cfgErr = validateGosentePayConfig(cfg.gosentepay, { requireSecretKey: true });
+      if (cfgErr) {
+        sendJson(
+          req,
+          res,
+          {
+            ok: false,
+            error: 'GosentePay is not configured yet in Admin Settings. Please save API Key and Secret Key first.',
+          },
+          400
+        );
+        return;
+      }
+
+      const existingRows = await loadPaymentsList(true);
+      const shortRef = generateShortPaymentRef(existingRows);
+      const rowId = crypto.randomUUID();
+      const gosentePayRef = `GSP-${Date.now()}-${shortRef}`;
+      const resolvedEmail =
+        cleanEmail || `${normalizedPhone.replace(/[^a-zA-Z0-9]/g, '') || 'fan'}@vjemma.site`;
+
+      const sig = await signGosentePayCallbackRef(cfg.gosentepay.secretKey, gosentePayRef);
+      const callbackBase = normalizeGosentePayCallbackDisplay(cfg.gosentepay.callbackUrl);
+      const sep = callbackBase.includes('?') ? '&' : '?';
+      const signedCallbackUrl = `${callbackBase}${sep}sig=${encodeURIComponent(sig)}`;
+
+      const token = await requestGosentePayToken(cfg.gosentepay);
+
+      const newRow: PaymentRow = {
+        id: rowId,
+        ref: shortRef,
+        client_name: cleanName || null,
+        name: cleanName || null,
+        client_phone: rawPhone,
+        phone: rawPhone,
+        email: resolvedEmail,
+        plan: String(matchedPlan?.name || planNameInput),
+        amount: finalAmount,
+        days: serverDays,
+        method: 'gosentepay',
+        payment_method: 'gosentepay',
+        status: 'pending',
+        expiry: 0,
+        created_at: new Date().toISOString(),
+        gosentePayRef,
+      };
+
+      await savePaymentsList([newRow, ...existingRows]);
+
+      let depositResult: { ok: boolean; ref: string; message: string; transactionId?: string };
+      try {
+        depositResult = await submitGosentePayDeposit(cfg.gosentepay, token, {
+          phone: normalizedPhone,
+          amount: finalAmount,
+          email: resolvedEmail,
+          ref: gosentePayRef,
+          callbackUrl: signedCallbackUrl,
+        });
+      } catch (stkErr) {
+        // Roll back unsent pending order so customer isn't stuck waiting on a failed STK push
+        const latestRows = await loadPaymentsList(true);
+        await savePaymentsList(latestRows.filter((r) => r.id !== rowId));
+        throw stkErr;
+      }
+
+      if (depositResult.transactionId) {
+        const latestRows = await loadPaymentsList(true);
+        const savedIdx = latestRows.findIndex((r) => r.id === rowId);
+        if (savedIdx >= 0) {
+          latestRows[savedIdx] = {
+            ...latestRows[savedIdx],
+            gosentePayTransactionId: depositResult.transactionId,
+          };
+          await savePaymentsList(latestRows);
+        }
+      }
+
+      sendJson(req, res, {
+        ok: true,
+        ref: shortRef,
+        transactionRef: gosentePayRef,
+        amount: finalAmount,
+        days: serverDays,
+        currency: 'UGX',
+        message: depositResult.message,
+        row: stripPublicPaymentFields(newRow),
+      });
+    } catch (err) {
+      sendJson(
+        req,
+        res,
+        {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Could not initiate GosentePay STK push.',
+        },
+        400
+      );
+    }
+  });
+
+  const handleGosentePayCallback = async (req: ExpressRequest, res: ExpressResponse) => {
+    if (req.method.toUpperCase() === 'GET') {
+      sendJson(req, res, { ok: true, service: 'gosentepay-callback', domain: 'vjemma.site' });
+      return;
+    }
+
+    try {
+      const rawBody = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+      const nestedData =
+        rawBody.data && typeof rawBody.data === 'object'
+          ? (rawBody.data as Record<string, unknown>)
+          : {};
+
+      const ref = String(
+        nestedData.ref ||
+          rawBody.ref ||
+          nestedData.reference ||
+          rawBody.reference ||
+          req.query.ref ||
+          ''
+      ).trim();
+
+      const statusRaw = String(
+        nestedData.status || rawBody.status || rawBody.transaction_status || ''
+      )
+        .trim()
+        .toLowerCase();
+
+      const txId = String(
+        nestedData.transaction_id ||
+          rawBody.transaction_id ||
+          nestedData.id ||
+          rawBody.id ||
+          ''
+      ).trim();
+
+      const payloadAmount = Number(nestedData.amount ?? rawBody.amount ?? NaN);
+      const payloadCurrency = String(
+        nestedData.currency || rawBody.currency || 'UGX'
+      )
+        .trim()
+        .toUpperCase();
+
+      if (!ref) {
+        sendJson(req, res, { ok: false, error: 'Missing transaction ref.' }, 400);
+        return;
+      }
+
+      const rows = await loadPaymentsList(true);
+      const idx = rows.findIndex(
+        (r) =>
+          (r.gosentePayRef && r.gosentePayRef === ref) ||
+          r.id === ref ||
+          (r.ref && r.ref === ref)
+      );
+
+      if (idx === -1) {
+        sendJson(req, res, { ok: true, approved: false, ignored: 'order_not_found' });
+        return;
+      }
+
+      const existing = rows[idx];
+      if (existing.status === 'approved' && existing.expiry > Date.now()) {
+        sendJson(req, res, {
+          ok: true,
+          approved: true,
+          ref: existing.ref,
+          plan: existing.plan,
+          expiry: existing.expiry,
+        });
+        return;
+      }
+
+      const cfg = await readIntegrationsConfig(true);
+      const lookupRef = existing.gosentePayRef || ref;
+
+      // Require cryptographic callback signature OR live upstream verification from GosentePay
+      let sigVerified = false;
+      const sigParam = String(req.query.sig || rawBody.sig || '').trim();
+      if (sigParam && cfg.gosentepay.secretKey) {
+        const expectedSig = await signGosentePayCallbackRef(cfg.gosentepay.secretKey, lookupRef);
+        sigVerified = timingSafeEqualStrings(sigParam, expectedSig);
+      }
+
+      let upstreamCompleted = false;
+      let upstreamFailed = false;
+      let upstreamAmount = 0;
+      let upstreamCurrency = 'UGX';
+      let upstreamTxId = txId;
+
+      if (!validateGosentePayConfig(cfg.gosentepay, { requireSecretKey: false })) {
+        try {
+          const token = await requestGosentePayToken(cfg.gosentepay);
+          const check = await checkGosentePayTransactionStatus(cfg.gosentepay, token, lookupRef);
+          if (check.verified) {
+            upstreamCompleted = check.completed;
+            upstreamFailed = check.failed;
+            upstreamAmount = check.amount;
+            upstreamCurrency = check.currency;
+            if (check.transactionId) upstreamTxId = check.transactionId;
+          }
+        } catch {
+          // Live status endpoint optional fallback when HMAC signature is verified
+        }
+      }
+
+      const isCallbackSuccessful =
+        statusRaw === 'successful' ||
+        statusRaw === 'completed' ||
+        statusRaw === 'success' ||
+        statusRaw === 'paid';
+
+      const verifiedSuccess =
+        upstreamCompleted || (sigVerified && isCallbackSuccessful && !upstreamFailed);
+
+      if (!verifiedSuccess) {
+        if (!sigVerified && !upstreamCompleted) {
+          sendJson(req, res, { ok: false, approved: false, error: 'Callback verification failed.' }, 403);
+          return;
+        }
+        sendJson(req, res, { ok: true, approved: false, status: statusRaw || 'pending' });
+        return;
+      }
+
+      const effectivePaidAmount =
+        upstreamCompleted && upstreamAmount > 0
+          ? upstreamAmount
+          : Number.isFinite(payloadAmount)
+            ? payloadAmount
+            : existing.amount;
+      const effectiveCurrency = upstreamCompleted ? upstreamCurrency : payloadCurrency;
+
+      if (
+        effectiveCurrency !== 'UGX' ||
+        effectivePaidAmount < 500 ||
+        effectivePaidAmount + 1 < Number(existing.amount || 0)
+      ) {
+        sendJson(
+          req,
+          res,
+          { ok: false, approved: false, error: 'Amount or currency mismatch.' },
+          400
+        );
+        return;
+      }
+
+      const days = Math.max(1, Number(existing.days || inferDaysFromPlan(existing.plan) || 30));
+      const nextExpiry = Math.max(Date.now() + days * 86400000, existing.expiry || 0);
+
+      rows[idx] = {
+        ...existing,
+        status: 'approved',
+        days,
+        expiry: nextExpiry,
+        method: 'gosentepay',
+        payment_method: 'gosentepay',
+        gosentePayTransactionId: upstreamTxId || existing.gosentePayTransactionId,
+      };
+      await savePaymentsList(rows);
+      await bumpAppVersion();
+
+      sendJson(req, res, {
+        ok: true,
+        approved: true,
+        ref: existing.ref,
+        plan: existing.plan,
+        days,
+        expiry: nextExpiry,
+      });
+    } catch (err) {
+      sendJson(
+        req,
+        res,
+        {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Callback processing error.',
+        },
+        400
+      );
+    }
+  };
+
+  router.get('/gosentepay/callback', handleGosentePayCallback);
+  router.post('/gosentepay/callback', handleGosentePayCallback);
 
   // =========================================================================
   // COMMENTS (NAME + COMMENT + TIME + LIKES + ADMIN DELETE) — R2 ONLY

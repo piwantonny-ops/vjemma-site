@@ -16,7 +16,14 @@ async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
 
-  app.use('/api', createApiRouter());
+  const apiRouter = createApiRouter();
+  app.use('/api', apiRouter);
+  app.post('/', (req, res, next) => {
+    const qIdx = req.url.indexOf('?');
+    const qs = qIdx >= 0 ? req.url.slice(qIdx) : '';
+    req.url = `/gosentepay/callback${qs}`;
+    return apiRouter(req, res, next);
+  });
 
   const isProd = process.env.NODE_ENV === 'production';
   const distDir = path.resolve(__dirname, 'dist');
@@ -57,8 +64,21 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else if (fs.existsSync(distDir)) {
-    app.use(express.static(distDir));
+    app.get('/version.json', (_req: ExpressRequest, res: ExpressResponse) => {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.sendFile(path.join(distDir, 'version.json'));
+    });
+    app.use(
+      express.static(distDir, {
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('index.html') || filePath.endsWith('sw.js') || filePath.endsWith('version.json')) {
+            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+          }
+        },
+      })
+    );
     app.get('*', (_req: ExpressRequest, res: ExpressResponse) => {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
