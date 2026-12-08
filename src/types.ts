@@ -56,6 +56,7 @@ export interface Movie {
   categories?: string[];
   genre?: string;
   genres?: string[];
+  country?: string;
   actors?: string;
   label: MovieLabel | string;
   description: string;
@@ -224,6 +225,7 @@ export interface AppSettings {
   tiktokUrl: string;
   genreLine?: string;
   categoryLine?: string;
+  countryLine?: string;
   movieTags: string[];
   paymentPlans: PaymentPlan[];
   priceWeekly: number;

@@ -3,6 +3,8 @@ import {
   BRAND_LOGO_URL,
   DEFAULT_CATEGORIES_LIST,
   DEFAULT_CATEGORY_LINE,
+  DEFAULT_COUNTRIES_LIST,
+  DEFAULT_COUNTRY_LINE,
   DEFAULT_GENRES_LIST,
   DEFAULT_GENRE_LINE,
   clearStoredAuth,
@@ -589,6 +591,7 @@ function sanitizeMovieForClient(movie: Movie): Movie {
     genre: effectiveGenres.join(', '),
     categories: effectiveCategories,
     category: effectiveCategories.join(', '),
+    country: typeof movie.country === 'string' ? movie.country.trim() : '',
     poster: normalizePosterUrl(movie.id, rawPoster),
     video: sanitizeAssetUrl(rawVideo),
     createdAt: Number(movie.createdAt || Date.now()),
@@ -606,6 +609,7 @@ function sanitizePublicSettingsForClient(settings: AppSettings): Partial<AppSett
     socialLinks: settings.socialLinks,
     genreLine: settings.genreLine ?? DEFAULT_GENRE_LINE,
     categoryLine: settings.categoryLine ?? DEFAULT_CATEGORY_LINE,
+    countryLine: settings.countryLine ?? DEFAULT_COUNTRY_LINE,
     paymentPlans: settings.paymentPlans,
     priceWeekly: settings.priceWeekly,
     priceMonthly: settings.priceMonthly,
@@ -789,6 +793,12 @@ function hydrateCatalogPatch(
         ? cloudSet.genreLine
         : currentState.settings.genreLine || DEFAULT_GENRE_LINE,
     categoryLine: mergedCategoryLine,
+    countryLine: mergeTagLines(
+      typeof cloudSet.countryLine === 'string'
+        ? cloudSet.countryLine
+        : currentState.settings.countryLine,
+      DEFAULT_COUNTRIES_LIST
+    ),
     paymentPlans:
       Array.isArray(cloudSet.paymentPlans) && cloudSet.paymentPlans.length > 0
         ? cloudSet.paymentPlans

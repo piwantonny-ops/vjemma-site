@@ -47,59 +47,60 @@ class AppErrorBoundary extends React.Component<
   }
 }
 
-if (typeof window !== 'undefined') {
-  if (import.meta.env.PROD) {
-    try {
-      let hadController = Boolean(navigator.serviceWorker?.controller);
-      let swReloading = false;
-      const emitSwUpdateReady = () => {
-        window.dispatchEvent(new CustomEvent('vjemma:sw-update'));
-      };
-      navigator.serviceWorker?.addEventListener('controllerchange', () => {
-        if (!hadController) {
-          hadController = true;
-          return;
-        }
-        if (swReloading) return;
-        swReloading = true;
-        window.location.reload();
-      });
-      registerSW({
-        immediate: true,
-        onNeedRefresh() {
+if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+  try {
+    let hadController = Boolean(navigator.serviceWorker?.controller);
+    let swReloading = false;
+    const emitSwUpdateReady = () => {
+      window.dispatchEvent(new CustomEvent('vjemma:sw-update'));
+    };
+    navigator.serviceWorker?.addEventListener('controllerchange', () => {
+      if (!hadController) {
+        hadController = true;
+        return;
+      }
+      if (!import.meta.env.PROD || swReloading) return;
+      swReloading = true;
+      window.location.reload();
+    });
+    registerSW({
+      immediate: true,
+      onNeedRefresh() {
+        if (import.meta.env.PROD) {
           emitSwUpdateReady();
-        },
-        onRegisteredSW(_swUrl, reg) {
-          setSwRegistration(reg);
-          if (!reg) return;
-          if (reg.waiting) {
-            emitSwUpdateReady();
-          }
-          reg.addEventListener('updatefound', () => {
-            const installing = reg.installing;
-            if (!installing) return;
-            installing.addEventListener('statechange', () => {
-              if (installing.state === 'installed' && navigator.serviceWorker?.controller) {
-                emitSwUpdateReady();
-              }
-            });
+        }
+      },
+      onRegisteredSW(_swUrl, reg) {
+        setSwRegistration(reg);
+        if (!reg) return;
+        if (import.meta.env.PROD && reg.waiting) {
+          emitSwUpdateReady();
+        }
+        reg.addEventListener('updatefound', () => {
+          const installing = reg.installing;
+          if (!installing) return;
+          installing.addEventListener('statechange', () => {
+            if (
+              import.meta.env.PROD &&
+              installing.state === 'installed' &&
+              navigator.serviceWorker?.controller
+            ) {
+              emitSwUpdateReady();
+            }
           });
+        });
+        if (import.meta.env.PROD) {
           reg.update().catch(() => undefined);
           document.addEventListener('visibilitychange', () => {
             if (document.visibilityState === 'visible') {
               reg.update().catch(() => undefined);
             }
           });
-        },
-      });
-    } catch {
-      // Non-fatal
-    }
-  } else if ('serviceWorker' in navigator) {
-    navigator.serviceWorker
-      .getRegistrations()
-      .then((regs) => Promise.all(regs.map((r) => r.unregister())))
-      .catch(() => undefined);
+        }
+      },
+    });
+  } catch {
+    // Non-fatal
   }
 }
 

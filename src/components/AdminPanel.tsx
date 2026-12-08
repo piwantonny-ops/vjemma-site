@@ -4,6 +4,7 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Edit2,
   Film,
   Heart,
   Link2,
@@ -11,6 +12,7 @@ import {
   MessageSquare,
   Pause,
   Play,
+  Plus,
   RefreshCw,
   Save,
   Trash2,
@@ -43,10 +45,13 @@ import {
   BRAND_LOGO_URL,
   DEFAULT_CATEGORIES_LIST,
   DEFAULT_CATEGORY_LINE,
+  DEFAULT_COUNTRIES_LIST,
+  DEFAULT_COUNTRY_LINE,
   DEFAULT_GENRE_LINE,
   LOCKED_ADMIN_EMAIL,
   normalizeSocialUrl,
   parseCategoryLine,
+  parseCountryLine,
   parseGenreLine,
   parseMovieGenres,
   resolveMediaUrl,
@@ -137,6 +142,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [movieRating, setMovieRating] = useState('');
   const [movieGenre, setMovieGenre] = useState('');
   const [movieCategory, setMovieCategory] = useState('');
+  const [movieCountry, setMovieCountry] = useState('');
+  const [showAddGenreBox, setShowAddGenreBox] = useState(false);
+  const [newGenreInput, setNewGenreInput] = useState('');
+  const [showAddCategoryBox, setShowAddCategoryBox] = useState(false);
+  const [newCategoryInput, setNewCategoryInput] = useState('');
+  const [showAddCountryBox, setShowAddCountryBox] = useState(false);
+  const [newCountryInput, setNewCountryInput] = useState('');
+  const [editingGenreName, setEditingGenreName] = useState<string | null>(null);
+  const [editingGenreDraft, setEditingGenreDraft] = useState('');
+  const [editingCategoryName, setEditingCategoryName] = useState<string | null>(null);
+  const [editingCategoryDraft, setEditingCategoryDraft] = useState('');
+  const [tabNewGenreInput, setTabNewGenreInput] = useState('');
+  const [tabNewCategoryInput, setTabNewCategoryInput] = useState('');
   const [movieActors, setMovieActors] = useState('');
   const [movieLabel, setMovieLabel] = useState('');
   const [movieDescription, setMovieDescription] = useState('');
@@ -423,6 +441,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const oneLineGenres = parseGenreLine(state.settings.genreLine);
   const oneLineCategories = parseCategoryLine(state.settings.categoryLine);
+  const oneLineCountries = Array.from(
+    new Map(
+      [
+        ...DEFAULT_COUNTRIES_LIST,
+        ...parseCountryLine(state.settings.countryLine),
+        ...(movieCountry.trim() ? [movieCountry.trim()] : []),
+      ].map((c) => [c.toLowerCase(), c])
+    ).values()
+  );
 
   const selectedMovieGenres = parseMovieGenres(movieGenre);
   const availableMovieGenreChoices = Array.from(
@@ -479,6 +506,216 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     toggleTagValue(selectedSeasonGenres, genreName, setSeasonGenre);
   const toggleSeasonCategory = (categoryName: string) =>
     toggleTagValue(selectedSeasonCategories, categoryName, setSeasonCategory);
+
+  const handleSelectGenreDropdown = (picked: string) => {
+    const clean = picked.trim();
+    if (!clean) return;
+    const without = selectedMovieGenres.filter((g) => g.toLowerCase() !== clean.toLowerCase());
+    setMovieGenre([clean, ...without].join(', '));
+  };
+
+  const handleSelectCategoryDropdown = (picked: string) => {
+    const clean = picked.trim();
+    if (!clean) return;
+    const without = selectedMovieCategories.filter((c) => c.toLowerCase() !== clean.toLowerCase());
+    setMovieCategory([clean, ...without].join(', '));
+  };
+
+  const handleAddAndSaveNewGenre = async (rawName: string, alsoSelectOnMovie: boolean) => {
+    const clean = rawName.trim();
+    if (!clean) {
+      onNotify('Enter a genre name.');
+      return false;
+    }
+    const nextGenres = Array.from(
+      new Map([...oneLineGenres, clean].map((g) => [g.toLowerCase(), g])).values()
+    );
+    const nextLine = nextGenres.join(', ');
+    setSetGenreLine(nextLine);
+    const syncRes = await updateState((prev) => ({
+      ...prev,
+      genres: nextGenres.map((name, idx) => ({ id: `gen_${idx}`, name })),
+      settings: {
+        ...prev.settings,
+        genreLine: nextLine,
+      },
+    }));
+    if (syncRes && !syncRes.ok) return false;
+    if (alsoSelectOnMovie) {
+      const without = selectedMovieGenres.filter((g) => g.toLowerCase() !== clean.toLowerCase());
+      setMovieGenre([clean, ...without].join(', '));
+    }
+    onNotify(`Saved Live! Genre "${clean}" added.`);
+    return true;
+  };
+
+  const handleAddAndSaveNewCategory = async (rawName: string, alsoSelectOnMovie: boolean) => {
+    const clean = rawName.trim();
+    if (!clean) {
+      onNotify('Enter a category name.');
+      return false;
+    }
+    const nextCats = Array.from(
+      new Map(
+        [...DEFAULT_CATEGORIES_LIST, ...oneLineCategories, clean].map((c) => [c.toLowerCase(), c])
+      ).values()
+    );
+    const nextLine = nextCats.join(', ');
+    setSetCategoryLine(nextLine);
+    const syncRes = await updateState((prev) => ({
+      ...prev,
+      categories: nextCats.map((name, idx) => ({ id: `cat_${idx}`, name })),
+      settings: {
+        ...prev.settings,
+        categoryLine: nextLine,
+      },
+    }));
+    if (syncRes && !syncRes.ok) return false;
+    if (alsoSelectOnMovie) {
+      const without = selectedMovieCategories.filter((c) => c.toLowerCase() !== clean.toLowerCase());
+      setMovieCategory([clean, ...without].join(', '));
+    }
+    onNotify(`Saved Live! Category "${clean}" added.`);
+    return true;
+  };
+
+  const handleAddAndSaveNewCountry = async (rawName: string) => {
+    const clean = rawName.trim();
+    if (!clean) {
+      onNotify('Enter a country name.');
+      return false;
+    }
+    const nextCountries = Array.from(
+      new Map([...oneLineCountries, clean].map((c) => [c.toLowerCase(), c])).values()
+    );
+    const nextLine = nextCountries.join(', ');
+    const syncRes = await updateState((prev) => ({
+      ...prev,
+      settings: {
+        ...prev.settings,
+        countryLine: nextLine,
+      },
+    }));
+    if (syncRes && !syncRes.ok) return false;
+    setMovieCountry(clean);
+    setNewCountryInput('');
+    setShowAddCountryBox(false);
+    onNotify(`Saved Live! Country "${clean}" added without removing existing countries.`);
+    return true;
+  };
+
+  const handleSaveEditedGenre = async (oldName: string, rawNewName: string) => {
+    const cleanNew = rawNewName.trim();
+    if (!cleanNew) {
+      onNotify('Genre name cannot be empty.');
+      return;
+    }
+    const oldKey = oldName.trim().toLowerCase();
+    const nextGenres = Array.from(
+      new Map(
+        oneLineGenres.map((g) => {
+          const val = g.toLowerCase() === oldKey ? cleanNew : g;
+          return [val.toLowerCase(), val] as const;
+        })
+      ).values()
+    );
+    const nextLine = nextGenres.join(', ');
+    setSetGenreLine(nextLine);
+
+    const replaceInTags = (arr?: string[], fallback?: string) => {
+      const list = parseMovieGenres(arr, fallback);
+      const replaced = Array.from(
+        new Map(
+          list.map((t) => {
+            const val = t.toLowerCase() === oldKey ? cleanNew : t;
+            return [val.toLowerCase(), val] as const;
+          })
+        ).values()
+      );
+      return replaced;
+    };
+
+    const syncRes = await updateState((prev) => ({
+      ...prev,
+      genres: nextGenres.map((name, idx) => ({ id: `gen_${idx}`, name })),
+      movies: prev.movies.map((m) => {
+        const list = parseMovieGenres(m.genres, m.genre);
+        if (!list.some((t) => t.toLowerCase() === oldKey)) return m;
+        const nextList = replaceInTags(m.genres, m.genre);
+        return { ...m, genres: nextList, genre: nextList.join(', ') };
+      }),
+      seasons: prev.seasons.map((s) => {
+        const list = parseMovieGenres(s.genres, s.genre);
+        if (!list.some((t) => t.toLowerCase() === oldKey)) return s;
+        const nextList = replaceInTags(s.genres, s.genre);
+        return { ...s, genres: nextList, genre: nextList.join(', ') };
+      }),
+      settings: {
+        ...prev.settings,
+        genreLine: nextLine,
+      },
+    }));
+    if (syncRes && !syncRes.ok) return;
+    setEditingGenreName(null);
+    setEditingGenreDraft('');
+    onNotify(`Saved Live! Genre updated to "${cleanNew}" for all users.`);
+  };
+
+  const handleSaveEditedCategory = async (oldName: string, rawNewName: string) => {
+    const cleanNew = rawNewName.trim();
+    if (!cleanNew) {
+      onNotify('Category name cannot be empty.');
+      return;
+    }
+    const oldKey = oldName.trim().toLowerCase();
+    const nextCats = Array.from(
+      new Map(
+        oneLineCategories.map((c) => {
+          const val = c.toLowerCase() === oldKey ? cleanNew : c;
+          return [val.toLowerCase(), val] as const;
+        })
+      ).values()
+    );
+    const nextLine = nextCats.join(', ');
+    setSetCategoryLine(nextLine);
+
+    const replaceInTags = (arr?: string[], fallback?: string) => {
+      const list = parseMovieGenres(arr, fallback);
+      return Array.from(
+        new Map(
+          list.map((t) => {
+            const val = t.toLowerCase() === oldKey ? cleanNew : t;
+            return [val.toLowerCase(), val] as const;
+          })
+        ).values()
+      );
+    };
+
+    const syncRes = await updateState((prev) => ({
+      ...prev,
+      categories: nextCats.map((name, idx) => ({ id: `cat_${idx}`, name })),
+      movies: prev.movies.map((m) => {
+        const list = parseMovieGenres(m.categories, m.category);
+        if (!list.some((t) => t.toLowerCase() === oldKey)) return m;
+        const nextList = replaceInTags(m.categories, m.category);
+        return { ...m, categories: nextList, category: nextList.join(', ') };
+      }),
+      seasons: prev.seasons.map((s) => {
+        const list = parseMovieGenres(s.categories, s.category);
+        if (!list.some((t) => t.toLowerCase() === oldKey)) return s;
+        const nextList = replaceInTags(s.categories, s.category);
+        return { ...s, categories: nextList, category: nextList.join(', ') };
+      }),
+      settings: {
+        ...prev.settings,
+        categoryLine: nextLine,
+      },
+    }));
+    if (syncRes && !syncRes.ok) return;
+    setEditingCategoryName(null);
+    setEditingCategoryDraft('');
+    onNotify(`Saved Live! Category updated to "${cleanNew}" for all users.`);
+  };
 
   const configuredPaymentPlans =
     Array.isArray(state.settings.paymentPlans) && state.settings.paymentPlans.length > 0
@@ -771,6 +1008,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setMovieRating('');
     setMovieGenre('');
     setMovieCategory('');
+    setMovieCountry('');
+    setShowAddGenreBox(false);
+    setNewGenreInput('');
+    setShowAddCategoryBox(false);
+    setNewCategoryInput('');
+    setShowAddCountryBox(false);
+    setNewCountryInput('');
     setMovieActors('');
     setMovieLabel('');
     setMovieDescription('');
@@ -801,6 +1045,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const cleanGenre = cleanGenresList.join(', ');
     const cleanCategoriesList = parseMovieGenres(movieCategory);
     const cleanCategory = cleanCategoriesList.join(', ');
+    const cleanCountry = movieCountry.trim();
     const cleanLabel = movieLabel.trim();
     const cleanPosterInput = sanitizeAssetUrl(posterUrl) || sanitizeAssetUrl(moviePosterLink.trim()) || uploadedPosterRef;
     const cleanVideoInput = sanitizeAssetUrl(videoUrl) || sanitizeAssetUrl(movieVideoLink.trim()) || uploadedVideoRef;
@@ -821,6 +1066,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   categories: cleanCategoriesList,
                   genre: cleanGenre,
                   genres: cleanGenresList,
+                  country: cleanCountry,
                   actors: movieActors.trim(),
                   label: cleanLabel,
                   description: movieDescription.trim(),
@@ -844,6 +1090,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             categories: cleanCategoriesList,
             genre: cleanGenre,
             genres: cleanGenresList,
+            country: cleanCountry,
             actors: movieActors.trim(),
             label: cleanLabel,
             description: movieDescription.trim(),
@@ -968,6 +1215,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setMovieRating(m.rating || '');
     setMovieGenre(parseMovieGenres(m.genres, m.genre).join(', '));
     setMovieCategory(parseMovieGenres(m.categories, m.category).join(', '));
+    setMovieCountry(m.country || '');
     setMovieActors(m.actors || '');
     setMovieLabel(m.label || '');
     setMovieDescription(m.description || '');
@@ -2581,7 +2829,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             ['banners', 'Banners'],
             ['series', 'Series'],
             ['livetv', 'Live TV'],
-            ['categories', 'Genres'],
+            ['categories', 'Genres / Categories'],
             ['requests', pendingRequestsCount > 0 ? `Requests (${pendingRequestsCount})` : 'Requests'],
             ['comments', totalCommentsCount > 0 ? `Comments (${totalCommentsCount})` : 'Comments'],
             ['settings', 'Settings'],
@@ -3203,10 +3451,66 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
 
               <div>
-                <label className={labelCls}>
-                  Genres (Multi-Select · Check One, Two, Three or Many)
-                </label>
-                <div className="grid max-h-[240px] grid-cols-2 gap-2 overflow-y-auto rounded-lg border border-[#6a0dad]/60 bg-[#0a090f] p-2.5 sm:grid-cols-3">
+                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-xs font-bold text-[#f0cf65]">
+                    Genre (Dropdown + Multi-Select)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setShowAddGenreBox((v) => !v)}
+                    className="inline-flex min-h-[32px] items-center gap-1 rounded-md border border-[#d4af37]/70 bg-[#1c102e] px-2.5 py-1 text-[11px] font-bold text-[#f0cf65] hover:bg-[#2a1747]"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>Add New Genre</span>
+                  </button>
+                </div>
+                <select
+                  value={selectedMovieGenres[0] || ''}
+                  onChange={(e) => handleSelectGenreDropdown(e.target.value)}
+                  className={`${inputCls} mb-2`}
+                >
+                  <option value="">-- Select Genre --</option>
+                  {availableMovieGenreChoices.map((g) => (
+                    <option key={`gen-opt-${g}`} value={g}>
+                      {g}
+                    </option>
+                  ))}
+                </select>
+                {showAddGenreBox && (
+                  <div className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-[#d4af37]/60 bg-[#140e22] p-2.5">
+                    <input
+                      type="text"
+                      value={newGenreInput}
+                      onChange={(e) => setNewGenreInput(e.target.value)}
+                      placeholder="Type new genre (e.g. Afro-Action)"
+                      className={`${inputCls} flex-1 min-w-[180px]`}
+                    />
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const saved = await handleAddAndSaveNewGenre(newGenreInput, true);
+                        if (saved) {
+                          setNewGenreInput('');
+                          setShowAddGenreBox(false);
+                        }
+                      }}
+                      className="min-h-[40px] rounded-lg bg-[#d4af37] px-3.5 py-2 text-xs font-black text-black"
+                    >
+                      Save Genre
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAddGenreBox(false);
+                        setNewGenreInput('');
+                      }}
+                      className="min-h-[40px] rounded-lg border border-white/20 px-3 py-2 text-xs font-bold text-white/80"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                )}
+                <div className="grid max-h-[200px] grid-cols-2 gap-2 overflow-y-auto rounded-lg border border-[#6a0dad]/60 bg-[#0a090f] p-2.5 sm:grid-cols-3">
                   {availableMovieGenreChoices.map((g) => {
                     const checked = selectedMovieGenres.some(
                       (item) => item.toLowerCase() === g.toLowerCase()
@@ -3239,9 +3543,65 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
 
               <div>
-                <label className={labelCls}>
-                  Categories (Multi-Select · Check One, Two, Three or Many)
-                </label>
+                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-xs font-bold text-[#f0cf65]">
+                    Category (Dropdown + Multi-Select)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setShowAddCategoryBox((v) => !v)}
+                    className="inline-flex min-h-[32px] items-center gap-1 rounded-md border border-[#d4af37]/70 bg-[#1c102e] px-2.5 py-1 text-[11px] font-bold text-[#f0cf65] hover:bg-[#2a1747]"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>Add New Category</span>
+                  </button>
+                </div>
+                <select
+                  value={selectedMovieCategories[0] || ''}
+                  onChange={(e) => handleSelectCategoryDropdown(e.target.value)}
+                  className={`${inputCls} mb-2`}
+                >
+                  <option value="">-- Select Category --</option>
+                  {availableMovieCategoryChoices.map((c) => (
+                    <option key={`cat-opt-${c}`} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+                {showAddCategoryBox && (
+                  <div className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-[#d4af37]/60 bg-[#140e22] p-2.5">
+                    <input
+                      type="text"
+                      value={newCategoryInput}
+                      onChange={(e) => setNewCategoryInput(e.target.value)}
+                      placeholder="Type new category (e.g. Luo Classics)"
+                      className={`${inputCls} flex-1 min-w-[180px]`}
+                    />
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const saved = await handleAddAndSaveNewCategory(newCategoryInput, true);
+                        if (saved) {
+                          setNewCategoryInput('');
+                          setShowAddCategoryBox(false);
+                        }
+                      }}
+                      className="min-h-[40px] rounded-lg bg-[#d4af37] px-3.5 py-2 text-xs font-black text-black"
+                    >
+                      Save Category
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAddCategoryBox(false);
+                        setNewCategoryInput('');
+                      }}
+                      className="min-h-[40px] rounded-lg border border-white/20 px-3 py-2 text-xs font-bold text-white/80"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                )}
                 <div className="grid max-h-[200px] grid-cols-2 gap-2 overflow-y-auto rounded-lg border border-[#6a0dad]/60 bg-[#0a090f] p-2.5 sm:grid-cols-3">
                   {availableMovieCategoryChoices.map((c) => {
                     const checked = selectedMovieCategories.some(
@@ -3271,6 +3631,60 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <p className="mt-1.5 text-[11px] font-semibold text-[#f0cf65]">
                     Selected Categories ({selectedMovieCategories.length}): {selectedMovieCategories.join(' + ')}
                   </p>
+                )}
+              </div>
+
+              <div>
+                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-xs font-bold text-[#f0cf65]">Country</label>
+                  <button
+                    type="button"
+                    onClick={() => setShowAddCountryBox((v) => !v)}
+                    className="inline-flex min-h-[32px] items-center gap-1 rounded-md border border-[#d4af37]/70 bg-[#1c102e] px-2.5 py-1 text-[11px] font-bold text-[#f0cf65] hover:bg-[#2a1747]"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>+ Add New Country</span>
+                  </button>
+                </div>
+                <select
+                  value={movieCountry}
+                  onChange={(e) => setMovieCountry(e.target.value)}
+                  className={inputCls}
+                >
+                  <option value="">-- Select Country --</option>
+                  {oneLineCountries.map((countryName) => (
+                    <option key={`country-${countryName}`} value={countryName}>
+                      {countryName}
+                    </option>
+                  ))}
+                </select>
+                {showAddCountryBox && (
+                  <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-[#d4af37]/60 bg-[#140e22] p-2.5">
+                    <input
+                      type="text"
+                      value={newCountryInput}
+                      onChange={(e) => setNewCountryInput(e.target.value)}
+                      placeholder="Type new country (e.g. Brazil)"
+                      className={`${inputCls} flex-1 min-w-[180px]`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleAddAndSaveNewCountry(newCountryInput)}
+                      className="min-h-[40px] rounded-lg bg-[#d4af37] px-3.5 py-2 text-xs font-black text-black"
+                    >
+                      Save Country
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAddCountryBox(false);
+                        setNewCountryInput('');
+                      }}
+                      className="min-h-[40px] rounded-lg border border-white/20 px-3 py-2 text-xs font-bold text-white/80"
+                    >
+                      Cancel
+                    </button>
+                  </div>
                 )}
               </div>
 
@@ -3309,14 +3723,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
 
               <div>
-                <label className={labelCls}>Poster Image: Direct Upload Button + Image Link</label>
+                <label className={labelCls}>Poster Image: Upload / Change Poster + Image Link</label>
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     onClick={() => posterFileRef.current?.click()}
                     className="min-h-[42px] rounded-lg border border-[#d4af37] bg-[#6a0dad] px-4 py-2 text-xs font-extrabold text-white"
                   >
-                    Direct Upload Poster Image
+                    Change Poster / Upload Poster
                   </button>
                   <input
                     ref={posterFileRef}
@@ -3610,7 +4024,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       <div className="min-w-0">
                         <div className="truncate text-sm font-bold text-white">{m.title}</div>
                         <div className="text-xs text-[#b0aab8]">
-                          {[m.year, m.category || 'Uncategorized', m.genre, m.label]
+                          {[m.year, m.country, m.category || 'Uncategorized', m.genre, m.label]
                             .filter(Boolean)
                             .join(' · ')}
                         </div>
@@ -4630,17 +5044,193 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         </div>
       )}
 
-      {/* TAB 4: GENRES & CATEGORIES */}
+      {/* TAB 4: GENRES & CATEGORIES (WITH EDIT BUTTONS FOR EVERY GENRE & CATEGORY) */}
       {activeTab === 'categories' && (
         <div className="space-y-4">
-          <div className="rounded-xl border border-[#d4af37]/30 bg-[#111018] p-4 space-y-4">
+          {/* GENRES WITH EDIT BUTTONS */}
+          <div className="rounded-xl border border-[#d4af37]/30 bg-[#111018] p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="font-display text-base font-extrabold text-[#d4af37]">
+                  Genres ({oneLineGenres.length})
+                </h3>
+                <p className="text-xs text-[#b0aab8]">
+                  Tap Edit next to any genre to rename it, or add a new genre. Changes update live for all users without deleting movies.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <input
+                type="text"
+                value={tabNewGenreInput}
+                onChange={(e) => setTabNewGenreInput(e.target.value)}
+                placeholder="Type new genre..."
+                className={`${inputCls} flex-1 min-w-[180px]`}
+              />
+              <button
+                type="button"
+                onClick={async () => {
+                  const ok = await handleAddAndSaveNewGenre(tabNewGenreInput, false);
+                  if (ok) setTabNewGenreInput('');
+                }}
+                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-lg bg-[#d4af37] px-4 py-2 text-xs font-black text-black"
+              >
+                <Plus className="h-4 w-4" />
+                <span>Add New Genre</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {oneLineGenres.map((genreName) => {
+                const isEditingThis = editingGenreName === genreName;
+                return (
+                  <div
+                    key={`tab-gen-${genreName}`}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-[#6a0dad]/45 bg-[#09080f] p-2.5"
+                  >
+                    {isEditingThis ? (
+                      <div className="flex w-full items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={editingGenreDraft}
+                          onChange={(e) => setEditingGenreDraft(e.target.value)}
+                          className="min-h-[36px] flex-1 rounded border border-[#d4af37] bg-[#140e22] px-2.5 py-1 text-xs font-bold text-white focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleSaveEditedGenre(genreName, editingGenreDraft)}
+                          className="min-h-[36px] rounded bg-emerald-500 px-2.5 py-1 text-[11px] font-black text-black"
+                        >
+                          Save
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingGenreName(null);
+                            setEditingGenreDraft('');
+                          }}
+                          className="min-h-[36px] rounded border border-white/20 px-2 py-1 text-[11px] font-bold text-white/80"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        <span className="truncate text-xs font-bold text-white">{genreName}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingGenreName(genreName);
+                            setEditingGenreDraft(genreName);
+                          }}
+                          className="inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded border border-[#d4af37]/70 bg-[#1c102e] px-2.5 py-1 text-[11px] font-bold text-[#f0cf65] hover:bg-[#6a0dad]"
+                        >
+                          <Edit2 className="h-3 w-3" />
+                          <span>Edit</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* CATEGORIES WITH EDIT BUTTONS */}
+          <div className="rounded-xl border border-[#d4af37]/30 bg-[#111018] p-4 space-y-3">
             <div>
-              <h3 className="mb-1 font-display text-base font-extrabold text-[#d4af37]">
-                Genres ({oneLineGenres.length}) &amp; Categories ({oneLineCategories.length})
+              <h3 className="font-display text-base font-extrabold text-[#d4af37]">
+                Categories ({oneLineCategories.length})
               </h3>
               <p className="text-xs text-[#b0aab8]">
-                Add or remove Genres and Categories below, separated by commas. Movies &amp; Series support multiple Genres and multiple Categories simultaneously.
+                Tap Edit next to any category to rename it, or add a new category. Changes update live for all users without deleting movies.
               </p>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <input
+                type="text"
+                value={tabNewCategoryInput}
+                onChange={(e) => setTabNewCategoryInput(e.target.value)}
+                placeholder="Type new category..."
+                className={`${inputCls} flex-1 min-w-[180px]`}
+              />
+              <button
+                type="button"
+                onClick={async () => {
+                  const ok = await handleAddAndSaveNewCategory(tabNewCategoryInput, false);
+                  if (ok) setTabNewCategoryInput('');
+                }}
+                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-lg bg-[#d4af37] px-4 py-2 text-xs font-black text-black"
+              >
+                <Plus className="h-4 w-4" />
+                <span>Add New Category</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {oneLineCategories.map((catName) => {
+                const isEditingThis = editingCategoryName === catName;
+                return (
+                  <div
+                    key={`tab-cat-${catName}`}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-[#6a0dad]/45 bg-[#09080f] p-2.5"
+                  >
+                    {isEditingThis ? (
+                      <div className="flex w-full items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={editingCategoryDraft}
+                          onChange={(e) => setEditingCategoryDraft(e.target.value)}
+                          className="min-h-[36px] flex-1 rounded border border-[#d4af37] bg-[#140e22] px-2.5 py-1 text-xs font-bold text-white focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleSaveEditedCategory(catName, editingCategoryDraft)}
+                          className="min-h-[36px] rounded bg-emerald-500 px-2.5 py-1 text-[11px] font-black text-black"
+                        >
+                          Save
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingCategoryName(null);
+                            setEditingCategoryDraft('');
+                          }}
+                          className="min-h-[36px] rounded border border-white/20 px-2 py-1 text-[11px] font-bold text-white/80"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        <span className="truncate text-xs font-bold text-white">{catName}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingCategoryName(catName);
+                            setEditingCategoryDraft(catName);
+                          }}
+                          className="inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded border border-[#d4af37]/70 bg-[#1c102e] px-2.5 py-1 text-[11px] font-bold text-[#f0cf65] hover:bg-[#6a0dad]"
+                        >
+                          <Edit2 className="h-3 w-3" />
+                          <span>Edit</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* BULK COMMA-SEPARATED LIST EDITOR */}
+          <div className="rounded-xl border border-[#d4af37]/30 bg-[#111018] p-4 space-y-4">
+            <div>
+              <h3 className="mb-1 font-display text-sm font-extrabold text-[#d4af37]">
+                Bulk Edit Genres &amp; Categories (Comma-Separated)
+              </h3>
             </div>
             <div>
               <label className={labelCls}>Genres List (Comma-Separated)</label>

@@ -44,6 +44,23 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&family=Outfit:wght@500;600;700;800&display=swap" rel="stylesheet" />
+    <script>
+      (function () {
+        if (typeof window === 'undefined') return;
+        window.__vjemmaDeferredInstallPrompt = null;
+        window.__vjemmaAppInstalled = false;
+        window.addEventListener('beforeinstallprompt', function (e) {
+          e.preventDefault();
+          window.__vjemmaDeferredInstallPrompt = e;
+          window.dispatchEvent(new CustomEvent('vjemma:pwa-install-ready'));
+        });
+        window.addEventListener('appinstalled', function () {
+          window.__vjemmaAppInstalled = true;
+          window.__vjemmaDeferredInstallPrompt = null;
+          window.dispatchEvent(new CustomEvent('vjemma:pwa-installed'));
+        });
+      })();
+    </script>
   </head>
   <body class="bg-[#050507] text-white antialiased">
     <div id="root"></div>

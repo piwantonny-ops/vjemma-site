@@ -896,6 +896,7 @@ function normalizeMovieItem(d: Record<string, unknown>): Record<string, unknown>
     categories: effectiveCategories,
     genre: effectiveGenres.join(', '),
     genres: effectiveGenres,
+    country: typeof d.country === 'string' ? d.country.trim() : '',
     actors: typeof d.actors === 'string' ? d.actors : '',
     label: typeof d.label === 'string' ? d.label : typeof d.badge === 'string' ? d.badge : '',
     description: typeof d.description === 'string' ? d.description : '',

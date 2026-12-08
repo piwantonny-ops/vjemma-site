@@ -83,6 +83,24 @@ export const DEFAULT_CATEGORIES_LIST = [
 
 export const DEFAULT_GENRE_LINE = DEFAULT_GENRES_LIST.join(', ');
 export const DEFAULT_CATEGORY_LINE = DEFAULT_CATEGORIES_LIST.join(', ');
+export const DEFAULT_COUNTRIES_LIST = [
+  'Uganda',
+  'Nigeria',
+  'Kenya',
+  'Tanzania',
+  'Ghana',
+  'South Africa',
+  'United States',
+  'United Kingdom',
+  'India',
+  'South Korea',
+  'China',
+  'Japan',
+  'Turkey',
+  'France',
+  'Canada',
+] as const;
+export const DEFAULT_COUNTRY_LINE = DEFAULT_COUNTRIES_LIST.join(', ');
 export const LIVE_SYNC_CHANNEL = 'vj_emma_live_sync';
 
 export function parseGenreLine(line?: string, fallbackLine: string = DEFAULT_GENRE_LINE): string[] {
@@ -102,6 +120,10 @@ export function parseGenreLine(line?: string, fallbackLine: string = DEFAULT_GEN
 
 export function parseCategoryLine(line?: string): string[] {
   return parseGenreLine(line, DEFAULT_CATEGORY_LINE);
+}
+
+export function parseCountryLine(line?: string): string[] {
+  return parseGenreLine(line, DEFAULT_COUNTRY_LINE);
 }
 
 export function mergeTagLines(savedLine: string | undefined, defaultsList: readonly string[]): string {
@@ -267,6 +289,7 @@ export function createDefaultState(): AppState {
       tiktokUrl: '',
       genreLine: DEFAULT_GENRE_LINE,
       categoryLine: DEFAULT_CATEGORY_LINE,
+      countryLine: DEFAULT_COUNTRY_LINE,
       movieTags: ['VIP', 'VVIP', 'FREE'],
       paymentPlans: [
         { id: 'plan_weekly', name: 'Weekly', price: 5000, days: 7 },

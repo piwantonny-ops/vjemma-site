@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Bell, Bookmark, Film, Home, MessageSquarePlus, Radio, Search, Tv, User } from 'lucide-react';
+import { Bell, Film, Home, Radio, Search, Tv, User } from 'lucide-react';
 import { AdminPanel } from './components/AdminPanel';
 import {
   HomeView,
@@ -32,12 +32,10 @@ import {
   isVvipItem,
   loadState,
   LOCKED_ADMIN_EMAIL,
-  normalizeSocialUrl,
   resolveMediaUrl,
   saveState,
   triggerDirectFileDownload,
   triggerUrlDownloadOnly,
-  WHATSAPP_NUMBERS,
 } from './storage';
 import { checkForAppBuildUpdate, clearOldCachesAndCheckUpdates } from './cacheSync';
 import {
@@ -124,8 +122,6 @@ export default function App() {
   const [comingSoonAlertIds, setComingSoonAlertIds] = useState<string[]>([]);
   const [prefillRequestTitle, setPrefillRequestTitle] = useState('');
   const [appUpdateCountdown, setAppUpdateCountdown] = useState<number | null>(null);
-  const [whatsappMenuOpen, setWhatsappMenuOpen] = useState(false);
-  const whatsappMenuRef = useRef<HTMLDivElement | null>(null);
   const [infoModalType, setInfoModalType] = useState<InfoModalType | null>(null);
   const [adminEditMovieId, setAdminEditMovieId] = useState<string | null>(null);
   const [adminEditChannelId, setAdminEditChannelId] = useState<string | null>(null);
@@ -708,24 +704,6 @@ export default function App() {
   useEffect(() => {
     document.title = 'VJ Emma - True Light Production | The Pride of Luo';
   }, []);
-
-  useEffect(() => {
-    if (!whatsappMenuOpen) return;
-    const handleOutside = (ev: MouseEvent) => {
-      if (whatsappMenuRef.current && !whatsappMenuRef.current.contains(ev.target as Node)) {
-        setWhatsappMenuOpen(false);
-      }
-    };
-    const handleEscape = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') setWhatsappMenuOpen(false);
-    };
-    document.addEventListener('mousedown', handleOutside);
-    document.addEventListener('keydown', handleEscape);
-    return () => {
-      document.removeEventListener('mousedown', handleOutside);
-      document.removeEventListener('keydown', handleEscape);
-    };
-  }, [whatsappMenuOpen]);
 
   // Preload active brand logo + first 3 movie posters cleanly for instant visual load
   useEffect(() => {
@@ -2188,18 +2166,14 @@ export default function App() {
     }
   };
 
-  const facebookHref = normalizeSocialUrl(state.settings.facebookUrl, 'facebook');
-  const tiktokHref = normalizeSocialUrl(state.settings.tiktokUrl, 'tiktok');
-  const youtubeHref = normalizeSocialUrl(state.settings.youtubeUrl, 'youtube');
-
   return (
     <div className="min-h-screen bg-black text-white">
-      {/* TOP HEADER: LOGO + VJ EMMA LEFT, 4 SOCIAL ICONS (WHATSAPP, FACEBOOK, TIKTOK, YOUTUBE) + CONTROLS RIGHT */}
-      <header className="fixed inset-x-0 top-0 z-[900] flex h-16 items-center justify-between gap-1 sm:gap-2 border-b-2 border-[#6a0dad]/80 bg-gradient-to-r from-[#050507] via-[#130820] to-[#050507] px-1.5 sm:px-3.5 backdrop-blur-md">
+      {/* TOP HEADER: LOGO + VJ EMMA LEFT, CLEAN CONTROLS (NOTIFICATION BELL, SEARCH, ACCOUNT) RIGHT */}
+      <header className="fixed inset-x-0 top-0 z-[900] flex h-16 items-center justify-between gap-2 border-b-2 border-[#6a0dad]/80 bg-gradient-to-r from-[#050507] via-[#130820] to-[#050507] px-2.5 sm:px-4 backdrop-blur-md">
         <button
           type="button"
           onClick={() => switchView('home')}
-          className="flex min-w-0 shrink-0 items-center gap-1 sm:gap-2 text-left"
+          className="flex min-w-0 shrink-0 items-center gap-1.5 sm:gap-2.5 text-left"
         >
           <img
             src={state.settings.logoUrl || BRAND_LOGO_URL}
@@ -2208,155 +2182,14 @@ export default function App() {
             fetchPriority="high"
             decoding="async"
             referrerPolicy="no-referrer"
-            className="h-7 w-7 sm:h-10 sm:w-10 shrink-0 rounded-full border-2 border-[#d4af37] bg-[#050507] object-cover shadow"
+            className="h-8 w-8 sm:h-10 sm:w-10 shrink-0 rounded-full border-2 border-[#d4af37] bg-[#050507] object-cover shadow"
           />
-          <span className="whitespace-nowrap font-brand text-[11px] sm:text-lg font-bold tracking-[0.01em] sm:tracking-[0.05em] text-[#f0cf65]">
+          <span className="whitespace-nowrap font-brand text-sm sm:text-lg font-bold tracking-[0.02em] sm:tracking-[0.05em] text-[#f0cf65]">
             {brandTitle}
           </span>
         </button>
 
-        {/* 4 TOP BAR SOCIAL ICONS (VISIBLE ON MOBILE & DESKTOP: WHATSAPP, FACEBOOK, TIKTOK, YOUTUBE) */}
-        <nav
-          aria-label="Official Social Channels"
-          className="flex shrink-0 items-center gap-1 sm:gap-1.5"
-        >
-          {/* 1. WHATSAPP (CHAT ONLY - NEVER APPROVES ANYONE) */}
-          <div ref={whatsappMenuRef} className="relative">
-            <button
-              type="button"
-              onClick={() => setWhatsappMenuOpen((prev) => !prev)}
-              aria-label="WhatsApp Chat"
-              aria-expanded={whatsappMenuOpen}
-              title="WhatsApp Chat (0776043203 / 0779818746)"
-              className="flex h-7 w-7 sm:h-9 sm:w-9 items-center justify-center rounded-full border border-[#25D366]/80 bg-[#0d2818] text-[#25D366] transition-transform hover:scale-105 hover:bg-[#133b23] active:scale-95"
-            >
-              <svg viewBox="0 0 24 24" fill="currentColor" className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true">
-                <path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38c1.45.79 3.08 1.21 4.74 1.21 5.46 0 9.91-4.45 9.91-9.91C21.95 6.45 17.5 2 12.04 2zm5.77 14.01c-.24.67-1.39 1.28-1.93 1.36-.49.07-1.12.1-1.81-.11-.42-.13-.96-.31-1.65-.61-2.91-1.25-4.81-4.18-4.96-4.38-.14-.19-1.18-1.57-1.18-3 0-1.43.75-2.13 1.02-2.42.27-.29.59-.36.79-.36h.56c.18 0 .42-.07.66.5.24.58.83 2.02.9 2.17.07.14.12.31.02.5-.1.19-.15.31-.29.48-.14.17-.3.38-.43.51-.14.14-.29.3-.13.58.17.29.75 1.24 1.61 2 1.11.99 2.05 1.3 2.34 1.44.29.14.46.12.63-.07.17-.19.72-.84.91-1.13.19-.29.39-.24.65-.14.27.1 1.69.8 1.98.94.29.14.48.22.55.34.07.12.07.69-.17 1.36z" />
-              </svg>
-            </button>
-
-            {whatsappMenuOpen && (
-              <div className="fixed left-3 right-3 top-[68px] z-[960] rounded-xl border border-[#25D366]/70 bg-[#08130e] p-2.5 shadow-2xl sm:absolute sm:left-1/2 sm:right-auto sm:top-full sm:mt-2 sm:w-64 sm:-translate-x-1/2">
-                <div className="mb-1.5 px-1 text-[11px] font-bold text-[#25D366]">
-                  Chat on WhatsApp
-                </div>
-                <div className="space-y-1.5">
-                  {WHATSAPP_NUMBERS.map((wa) => (
-                    <a
-                      key={wa.intlDigits}
-                      href={wa.href}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      onClick={() => setWhatsappMenuOpen(false)}
-                      className="flex min-h-[42px] items-center justify-between gap-2 rounded-lg border border-[#25D366]/40 bg-[#0e2418] px-3 py-2 text-xs font-bold text-white transition-colors hover:border-[#25D366] hover:bg-[#143322]"
-                    >
-                      <div className="min-w-0">
-                        <div className="truncate text-[11px] font-extrabold text-[#25D366]">
-                          {wa.label}
-                        </div>
-                        <div className="text-xs font-black tabular-nums text-white">
-                          {wa.displayPhone}
-                        </div>
-                      </div>
-                      <span className="shrink-0 rounded bg-[#25D366] px-2 py-0.5 text-[10px] font-black text-black">
-                        Chat
-                      </span>
-                    </a>
-                  ))}
-                </div>
-                <p className="mt-2 px-1 text-[10px] leading-snug text-white/65">
-                  WhatsApp opens support chat only. Payments unlock automatically via GosentePay/Pesapal or Admin approval.
-                </p>
-              </div>
-            )}
-          </div>
-
-          {/* 2. FACEBOOK */}
-          {facebookHref ? (
-            <a
-              href={facebookHref}
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label="Facebook"
-              title="Facebook"
-              className="flex h-7 w-7 sm:h-9 sm:w-9 items-center justify-center rounded-full border border-[#1877F2]/80 bg-[#0b1930] text-[#4599ff] transition-transform hover:scale-105 hover:bg-[#13294b] active:scale-95"
-            >
-              <svg viewBox="0 0 24 24" fill="currentColor" className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true">
-                <path d="M13.5 22v-8.2h2.75l.41-3.2H13.5V8.56c0-.93.26-1.56 1.59-1.56h1.7V4.14c-.29-.04-1.3-.14-2.47-.14-2.44 0-4.12 1.49-4.12 4.23v2.37H7.45v3.2h2.75V22h3.3z" />
-              </svg>
-            </a>
-          ) : (
-            <button
-              type="button"
-              onClick={() => showToast('Facebook link not set yet. Admin can add it in Settings.')}
-              aria-label="Facebook"
-              title="Facebook"
-              className="flex h-7 w-7 sm:h-9 sm:w-9 items-center justify-center rounded-full border border-[#1877F2]/60 bg-[#0b1930]/80 text-[#4599ff] transition-transform hover:scale-105 active:scale-95"
-            >
-              <svg viewBox="0 0 24 24" fill="currentColor" className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true">
-                <path d="M13.5 22v-8.2h2.75l.41-3.2H13.5V8.56c0-.93.26-1.56 1.59-1.56h1.7V4.14c-.29-.04-1.3-.14-2.47-.14-2.44 0-4.12 1.49-4.12 4.23v2.37H7.45v3.2h2.75V22h3.3z" />
-              </svg>
-            </button>
-          )}
-
-          {/* 3. TIKTOK */}
-          {tiktokHref ? (
-            <a
-              href={tiktokHref}
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label="TikTok"
-              title="TikTok"
-              className="flex h-7 w-7 sm:h-9 sm:w-9 items-center justify-center rounded-full border border-[#d4af37]/70 bg-[#181024] text-white transition-transform hover:scale-105 hover:border-[#25f4ee] active:scale-95"
-            >
-              <svg viewBox="0 0 24 24" fill="currentColor" className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true">
-                <path d="M19.59 6.69a4.83 4.83 0 0 1-3.77-4.25V2h-3.45v13.67a2.89 2.89 0 0 1-5.2 1.74 2.89 2.89 0 0 1 2.31-4.64 2.93 2.93 0 0 1 .88.13V9.4a6.84 6.84 0 0 0-1-.05A6.33 6.33 0 0 0 5 20.1a6.34 6.34 0 0 0 10.86-4.43v-7a8.16 8.16 0 0 0 4.77 1.52v-3.4a4.85 4.85 0 0 1-1.04-.1z" />
-              </svg>
-            </a>
-          ) : (
-            <button
-              type="button"
-              onClick={() => showToast('TikTok link not set yet. Admin can add it in Settings.')}
-              aria-label="TikTok"
-              title="TikTok"
-              className="flex h-7 w-7 sm:h-9 sm:w-9 items-center justify-center rounded-full border border-[#d4af37]/50 bg-[#181024]/80 text-white/90 transition-transform hover:scale-105 active:scale-95"
-            >
-              <svg viewBox="0 0 24 24" fill="currentColor" className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true">
-                <path d="M19.59 6.69a4.83 4.83 0 0 1-3.77-4.25V2h-3.45v13.67a2.89 2.89 0 0 1-5.2 1.74 2.89 2.89 0 0 1 2.31-4.64 2.93 2.93 0 0 1 .88.13V9.4a6.84 6.84 0 0 0-1-.05A6.33 6.33 0 0 0 5 20.1a6.34 6.34 0 0 0 10.86-4.43v-7a8.16 8.16 0 0 0 4.77 1.52v-3.4a4.85 4.85 0 0 1-1.04-.1z" />
-              </svg>
-            </button>
-          )}
-
-          {/* 4. YOUTUBE */}
-          {youtubeHref ? (
-            <a
-              href={youtubeHref}
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label="YouTube"
-              title="YouTube"
-              className="flex h-7 w-7 sm:h-9 sm:w-9 items-center justify-center rounded-full border border-[#FF0000]/80 bg-[#2a090c] text-[#ff3b3b] transition-transform hover:scale-105 hover:bg-[#410e12] active:scale-95"
-            >
-              <svg viewBox="0 0 24 24" fill="currentColor" className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true">
-                <path d="M23.5 6.19a3.02 3.02 0 0 0-2.12-2.14C19.5 3.5 12 3.5 12 3.5s-7.5 0-9.38.55A3.02 3.02 0 0 0 .5 6.19C0 8.07 0 12 0 12s0 3.93.5 5.81a3.02 3.02 0 0 0 2.12 2.14c1.87.55 9.38.55 9.38.55s7.5 0 9.38-.55a3.02 3.02 0 0 0 2.12-2.14C24 15.93 24 12 24 12s0-3.93-.5-5.81zM9.54 15.57V8.43L15.82 12l-6.28 3.57z" />
-              </svg>
-            </a>
-          ) : (
-            <button
-              type="button"
-              onClick={() => showToast('YouTube link not set yet. Admin can add it in Settings.')}
-              aria-label="YouTube"
-              title="YouTube"
-              className="flex h-7 w-7 sm:h-9 sm:w-9 items-center justify-center rounded-full border border-[#FF0000]/60 bg-[#2a090c]/80 text-[#ff3b3b] transition-transform hover:scale-105 active:scale-95"
-            >
-              <svg viewBox="0 0 24 24" fill="currentColor" className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true">
-                <path d="M23.5 6.19a3.02 3.02 0 0 0-2.12-2.14C19.5 3.5 12 3.5 12 3.5s-7.5 0-9.38.55A3.02 3.02 0 0 0 .5 6.19C0 8.07 0 12 0 12s0 3.93.5 5.81a3.02 3.02 0 0 0 2.12 2.14c1.87.55 9.38.55 9.38.55s7.5 0 9.38-.55a3.02 3.02 0 0 0 2.12-2.14C24 15.93 24 12 24 12s0-3.93-.5-5.81zM9.54 15.57V8.43L15.82 12l-6.28 3.57z" />
-              </svg>
-            </button>
-          )}
-        </nav>
-
-        <div className="flex shrink-0 items-center gap-1 sm:gap-2">
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
           {!isAdminRoute && (
             <button
               type="button"
@@ -2433,40 +2266,6 @@ export default function App() {
 
       {/* MAIN CONTAINER */}
       <main className="mx-auto min-h-screen w-full max-w-[1200px] pb-[84px] pt-16">
-        {!(isAdminRoute || currentView === 'admin') && (
-          <div className="flex items-center justify-between gap-2 border-b border-white/10 bg-[#08060d] px-3 py-2">
-            <div className="flex items-center gap-2 overflow-x-auto">
-              <button
-                type="button"
-                onClick={() => {
-                  setPrefillRequestTitle('');
-                  switchView('requests');
-                }}
-                className={`inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-lg border px-3 py-1 text-xs font-bold transition-colors ${
-                  currentView === 'requests'
-                    ? 'border-[#10b981] bg-[#10b981] text-[#021717]'
-                    : 'border-[#d4af37]/70 bg-[#140e22] text-[#f0cf65] hover:border-[#d4af37]'
-                }`}
-              >
-                <MessageSquarePlus className="h-3.5 w-3.5" />
-                <span>Request a Movie</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => switchView('mylist')}
-                className={`inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-lg border px-3 py-1 text-xs font-bold transition-colors ${
-                  currentView === 'mylist'
-                    ? 'border-rose-400 bg-rose-500 text-white'
-                    : 'border-rose-400/50 bg-[#140e22] text-rose-200 hover:border-rose-400'
-                }`}
-              >
-                <Bookmark className="h-3.5 w-3.5" />
-                <span>My List ({(state.myListIds || []).length})</span>
-              </button>
-            </div>
-          </div>
-        )}
 
         {(isAdminRoute || currentView === 'admin') && authLoading ? (
           <div className="flex min-h-[60vh] flex-col items-center justify-center gap-3 px-4 text-center">
@@ -2542,6 +2341,11 @@ export default function App() {
                 onToggleMyList={handleToggleMyList}
                 onToggleComingSoonNotify={handleToggleComingSoonNotify}
                 onResumeWatchEntry={handleResumeWatchEntry}
+                onOpenRequests={() => {
+                  setPrefillRequestTitle('');
+                  switchView('requests');
+                }}
+                onOpenMyList={() => switchView('mylist')}
                 onOpenInfo={(type) => setInfoModalType(type)}
                 onBannerAction={() => switchView('movies')}
                 onNotify={showToast}
@@ -2570,6 +2374,11 @@ export default function App() {
                 onShareMovie={handleShareMovie}
                 onOpenComments={(id) => setCommentsMovieId(id)}
                 onToggleMyList={handleToggleMyList}
+                onOpenRequests={() => {
+                  setPrefillRequestTitle('');
+                  switchView('requests');
+                }}
+                onOpenMyList={() => switchView('mylist')}
                 onOpenInfo={(type) => setInfoModalType(type)}
                 onNotify={showToast}
                 onAdminEditMovie={handleAdminEditMovie}
@@ -2597,6 +2406,11 @@ export default function App() {
                 onLike={handleToggleLike}
                 onShare={handleShareMovie}
                 onOpenComments={(id) => setCommentsMovieId(id)}
+                onOpenRequests={() => {
+                  setPrefillRequestTitle('');
+                  switchView('requests');
+                }}
+                onOpenMyList={() => switchView('mylist')}
                 onOpenInfo={(type) => setInfoModalType(type)}
                 onNotify={showToast}
               />
@@ -2610,6 +2424,11 @@ export default function App() {
                 onLike={handleToggleLike}
                 onShare={handleShareMovie}
                 onOpenComments={(id) => setCommentsMovieId(id)}
+                onOpenRequests={() => {
+                  setPrefillRequestTitle('');
+                  switchView('requests');
+                }}
+                onOpenMyList={() => switchView('mylist')}
                 onOpenInfo={(type) => setInfoModalType(type)}
                 onNotify={showToast}
                 onAdminEditChannel={handleAdminEditChannel}
@@ -2689,6 +2508,11 @@ export default function App() {
                 onPaymentApproved={handlePaymentApproved}
                 onOpenFeaturedVideoPlayer={openUnlockedTargetVideoPlayer}
                 onTriggerFeaturedDownload={triggerUnlockedTargetDownload}
+                onOpenRequests={() => {
+                  setPrefillRequestTitle('');
+                  switchView('requests');
+                }}
+                onOpenMyList={() => switchView('mylist')}
                 onNotify={showToast}
               />
             )}

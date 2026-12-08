@@ -32,6 +32,7 @@ import {
   parseGenreLine,
   parseMovieGenres,
   useResolvedMedia,
+  WHATSAPP_NUMBERS,
 } from '../storage';
 import { PWAInstallButton } from './PWAInstallButton';
 import type {
@@ -63,11 +64,11 @@ const BannerSlideImage: React.FC<{ imageRef: string; priority?: boolean }> = ({
 
   if (!src || hasError) {
     return (
-      <div className="h-full w-full bg-[radial-gradient(circle_at_center,rgba(106,13,173,0.42)_0%,#050507_78%)]" />
+      <div className="h-full w-full rounded-lg bg-[radial-gradient(circle_at_center,rgba(106,13,173,0.42)_0%,#050507_78%)]" />
     );
   }
   return (
-    <div className="relative h-full w-full overflow-hidden bg-[#120b20]">
+    <div className="relative h-full w-full overflow-hidden rounded-lg bg-[#120b20] p-1 sm:p-2">
       <div
         aria-hidden="true"
         className="absolute inset-0 bg-[radial-gradient(circle_at_center,rgba(106,13,173,0.42)_0%,#0d0818_78%)]"
@@ -81,7 +82,7 @@ const BannerSlideImage: React.FC<{ imageRef: string; priority?: boolean }> = ({
         decoding="async"
         referrerPolicy="no-referrer"
         onError={() => setHasError(true)}
-        className="relative z-10 block h-full w-full object-cover"
+        className="relative z-10 block h-full w-full rounded-lg object-cover object-center"
       />
     </div>
   );
@@ -90,7 +91,7 @@ const BannerSlideImage: React.FC<{ imageRef: string; priority?: boolean }> = ({
 const BannerCarousel: React.FC<{
   banners: Banner[];
   onBannerAction?: () => void;
-}> = ({ banners, onBannerAction }) => {
+}> = ({ banners }) => {
   const activeBanners = banners.slice(0, 5);
   const [currentIdx, setCurrentIdx] = useState(0);
 
@@ -114,98 +115,71 @@ const BannerCarousel: React.FC<{
   };
 
   return (
-    <div className="relative aspect-[16/9] max-h-[420px] w-full overflow-hidden border-b-2 border-[#6a0dad]/70 bg-[#0d0a14]">
-      {activeBanners.length === 0 ? (
-        <div className="h-full w-full bg-[radial-gradient(circle_at_center,rgba(106,13,173,0.38)_0%,#050507_78%)]" />
-      ) : (
-        <>
-          <div className="relative h-full w-full">
-            {activeBanners.map((b, idx) => {
-              const isActive = idx === currentIdx;
-              const isPrev =
-                idx === (currentIdx - 1 + activeBanners.length) % activeBanners.length;
-              const hasCopy = Boolean(
-                b.title?.trim() || b.subText?.trim() || b.buttonText?.trim()
-              );
-              return (
-                <div
-                  key={b.id}
-                  aria-hidden={!isActive}
-                  className={`absolute inset-0 h-full w-full bg-[#0a0810] transition-all duration-700 ease-in-out ${
-                    isActive
-                      ? 'z-10 translate-x-0 scale-100 opacity-100'
-                      : isPrev
-                        ? 'pointer-events-none z-0 -translate-x-8 scale-[1.01] opacity-0'
-                        : 'pointer-events-none z-0 translate-x-8 scale-[1.01] opacity-0'
-                  }`}
-                >
-                  <BannerSlideImage imageRef={b.image} priority={idx === 0} />
-
-                  {hasCopy && (
-                    <div className="absolute inset-0 flex flex-col justify-end bg-gradient-to-t from-black/90 via-black/40 to-transparent p-4 sm:p-6">
-                      <div className="max-w-xl">
-                        {b.title?.trim() && (
-                          <h2 className="font-display text-base font-extrabold leading-tight text-white drop-shadow sm:text-2xl">
-                            {b.title.trim()}
-                          </h2>
-                        )}
-                        {b.subText?.trim() && (
-                          <p className="mt-1 text-xs font-medium text-[#e6dcf5] line-clamp-2 sm:text-sm">
-                            {b.subText.trim()}
-                          </p>
-                        )}
-                        {b.buttonText?.trim() && (
-                          <button
-                            type="button"
-                            onClick={onBannerAction}
-                            className="mt-2.5 inline-flex min-h-[38px] items-center rounded-lg bg-gradient-to-r from-[#d4af37] via-[#f0cf65] to-[#d4af37] px-4 py-1.5 text-xs font-extrabold text-black shadow transition-transform active:scale-95"
-                          >
-                            {b.buttonText.trim()}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-
-          {activeBanners.length > 1 && (
-            <>
-              <button
-                type="button"
-                onClick={() => move(-1)}
-                aria-label="Previous banner"
-                className="absolute left-3 top-1/2 z-20 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full border border-[#d4af37] bg-[#4a077a]/80 text-[#d4af37] hover:bg-[#6a0dad] transition-colors"
-              >
-                <ChevronLeft className="h-5 w-5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => move(1)}
-                aria-label="Next banner"
-                className="absolute right-3 top-1/2 z-20 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full border border-[#d4af37] bg-[#4a077a]/80 text-[#d4af37] hover:bg-[#6a0dad] transition-colors"
-              >
-                <ChevronRight className="h-5 w-5" />
-              </button>
-              <div className="absolute bottom-3 left-1/2 z-20 flex -translate-x-1/2 gap-2">
-                {activeBanners.map((b, idx) => (
-                  <button
+    <div className="w-full border-b border-[#6a0dad]/60 bg-[#07050c] p-2.5 sm:p-4">
+      <div className="relative aspect-[16/9] min-h-[210px] max-h-[520px] w-full overflow-hidden rounded-xl bg-[#0d0a14] sm:min-h-[340px] md:min-h-[420px] lg:min-h-[460px]">
+        {activeBanners.length === 0 ? (
+          <div className="h-full w-full bg-[radial-gradient(circle_at_center,rgba(106,13,173,0.38)_0%,#050507_78%)]" />
+        ) : (
+          <>
+            <div className="relative h-full w-full">
+              {activeBanners.map((b, idx) => {
+                const isActive = idx === currentIdx;
+                const isPrev =
+                  idx === (currentIdx - 1 + activeBanners.length) % activeBanners.length;
+                return (
+                  <div
                     key={b.id}
-                    type="button"
-                    onClick={() => setCurrentIdx(idx)}
-                    aria-label={`Slide ${idx + 1}`}
-                    className={`h-2 rounded-full transition-all ${
-                      idx === currentIdx ? 'w-6 bg-[#d4af37]' : 'w-2 bg-white/55'
+                    aria-hidden={!isActive}
+                    className={`absolute inset-0 h-full w-full bg-[#0a0810] transition-all duration-700 ease-in-out ${
+                      isActive
+                        ? 'z-10 translate-x-0 scale-100 opacity-100'
+                        : isPrev
+                          ? 'pointer-events-none z-0 -translate-x-8 scale-[1.01] opacity-0'
+                          : 'pointer-events-none z-0 translate-x-8 scale-[1.01] opacity-0'
                     }`}
-                  />
-                ))}
-              </div>
-            </>
-          )}
-        </>
-      )}
+                  >
+                    <BannerSlideImage imageRef={b.image} priority={idx === 0} />
+                  </div>
+                );
+              })}
+            </div>
+
+            {activeBanners.length > 1 && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => move(-1)}
+                  aria-label="Previous banner"
+                  className="absolute left-3 top-1/2 z-20 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full border border-[#d4af37]/80 bg-[#4a077a]/75 text-[#d4af37] hover:bg-[#6a0dad] transition-colors"
+                >
+                  <ChevronLeft className="h-5 w-5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => move(1)}
+                  aria-label="Next banner"
+                  className="absolute right-3 top-1/2 z-20 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full border border-[#d4af37]/80 bg-[#4a077a]/75 text-[#d4af37] hover:bg-[#6a0dad] transition-colors"
+                >
+                  <ChevronRight className="h-5 w-5" />
+                </button>
+                <div className="absolute bottom-3 left-1/2 z-20 flex -translate-x-1/2 gap-2">
+                  {activeBanners.map((b, idx) => (
+                    <button
+                      key={b.id}
+                      type="button"
+                      onClick={() => setCurrentIdx(idx)}
+                      aria-label={`Slide ${idx + 1}`}
+                      className={`h-2 rounded-full transition-all ${
+                        idx === currentIdx ? 'w-6 bg-[#d4af37]' : 'w-2 bg-white/55'
+                      }`}
+                    />
+                  ))}
+                </div>
+              </>
+            )}
+          </>
+        )}
+      </div>
     </div>
   );
 };
@@ -554,6 +528,7 @@ export const SocialPlatformsRow: React.FC<{
   onNotify?: (msg: string) => void;
   centered?: boolean;
 }> = ({ settings, onNotify, centered = false }) => {
+  const [waOpen, setWaOpen] = useState(false);
   const platformLinks = getSocialPlatformItems(settings);
   const extraSocials = (settings?.socialLinks || '')
     .split(',')
@@ -561,42 +536,86 @@ export const SocialPlatformsRow: React.FC<{
     .filter(Boolean);
 
   return (
-    <div className={`flex flex-wrap gap-2 ${centered ? 'justify-center' : ''}`}>
-      {platformLinks.map((p) =>
-        p.href ? (
+    <div>
+      <div className={`flex flex-wrap gap-2 ${centered ? 'justify-center' : ''}`}>
+        <button
+          type="button"
+          onClick={() => setWaOpen((prev) => !prev)}
+          aria-expanded={waOpen}
+          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#25D366]/80 bg-[#0d2818] px-3.5 py-1.5 text-xs font-bold text-[#25D366] transition-colors hover:bg-[#133b23]"
+        >
+          <svg viewBox="0 0 24 24" fill="currentColor" className="h-3.5 w-3.5" aria-hidden="true">
+            <path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38c1.45.79 3.08 1.21 4.74 1.21 5.46 0 9.91-4.45 9.91-9.91C21.95 6.45 17.5 2 12.04 2zm5.77 14.01c-.24.67-1.39 1.28-1.93 1.36-.49.07-1.12.1-1.81-.11-.42-.13-.96-.31-1.65-.61-2.91-1.25-4.81-4.18-4.96-4.38-.14-.19-1.18-1.57-1.18-3 0-1.43.75-2.13 1.02-2.42.27-.29.59-.36.79-.36h.56c.18 0 .42-.07.66.5.24.58.83 2.02.9 2.17.07.14.12.31.02.5-.1.19-.15.31-.29.48-.14.17-.3.38-.43.51-.14.14-.29.3-.13.58.17.29.75 1.24 1.61 2 1.11.99 2.05 1.3 2.34 1.44.29.14.46.12.63-.07.17-.19.72-.84.91-1.13.19-.29.39-.24.65-.14.27.1 1.69.8 1.98.94.29.14.48.22.55.34.07.12.07.69-.17 1.36z" />
+          </svg>
+          <span>WhatsApp</span>
+        </button>
+
+        {platformLinks.map((p) =>
+          p.href ? (
+            <a
+              key={p.key}
+              href={p.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border px-3.5 py-1.5 text-xs font-bold transition-colors ${p.badgeClass}`}
+            >
+              <span>{p.name}</span>
+            </a>
+          ) : (
+            <button
+              key={p.key}
+              type="button"
+              onClick={() =>
+                onNotify?.(`${p.name} link not set yet. Admin can add it in Settings.`)
+              }
+              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border px-3.5 py-1.5 text-xs font-bold opacity-75 transition-opacity hover:opacity-100 ${p.badgeClass}`}
+            >
+              <span>{p.name}</span>
+            </button>
+          )
+        )}
+        {extraSocials.map((link, idx) => (
           <a
-            key={p.key}
-            href={p.href}
+            key={`${link}-${idx}`}
+            href={normalizeSocialUrl(link)}
             target="_blank"
             rel="noopener noreferrer"
-            className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border px-3.5 py-1.5 text-xs font-bold transition-colors ${p.badgeClass}`}
+            className="inline-flex min-h-[38px] items-center rounded-lg border border-[#d4af37]/50 bg-[#140e22] px-3 py-1.5 text-xs font-bold text-[#d4af37] hover:text-white"
           >
-            <span>{p.name}</span>
+            Link {idx + 1}
           </a>
-        ) : (
-          <button
-            key={p.key}
-            type="button"
-            onClick={() =>
-              onNotify?.(`${p.name} link not set yet. Admin can add it in Settings.`)
-            }
-            className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border px-3.5 py-1.5 text-xs font-bold opacity-75 transition-opacity hover:opacity-100 ${p.badgeClass}`}
-          >
-            <span>{p.name}</span>
-          </button>
-        )
-      )}
-      {extraSocials.map((link, idx) => (
-        <a
-          key={`${link}-${idx}`}
-          href={normalizeSocialUrl(link)}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-flex min-h-[38px] items-center rounded-lg border border-[#d4af37]/50 bg-[#140e22] px-3 py-1.5 text-xs font-bold text-[#d4af37] hover:text-white"
+        ))}
+      </div>
+
+      {waOpen && (
+        <div
+          className={`mt-2.5 grid gap-2 rounded-xl border border-[#25D366]/60 bg-[#08130e] p-2.5 text-left sm:grid-cols-2 ${
+            centered ? 'mx-auto max-w-md' : 'max-w-md'
+          }`}
         >
-          Link {idx + 1}
-        </a>
-      ))}
+          {WHATSAPP_NUMBERS.map((wa) => (
+            <a
+              key={wa.intlDigits}
+              href={wa.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex min-h-[42px] items-center justify-between gap-2 rounded-lg border border-[#25D366]/40 bg-[#0e2418] px-3 py-2 text-xs font-bold text-white transition-colors hover:border-[#25D366] hover:bg-[#143322]"
+            >
+              <div className="min-w-0">
+                <div className="truncate text-[11px] font-extrabold text-[#25D366]">
+                  {wa.label}
+                </div>
+                <div className="text-xs font-black tabular-nums text-white">
+                  {wa.displayPhone}
+                </div>
+              </div>
+              <span className="shrink-0 rounded bg-[#25D366] px-2 py-0.5 text-[10px] font-black text-black">
+                Chat
+              </span>
+            </a>
+          ))}
+        </div>
+      )}
     </div>
   );
 };
@@ -604,9 +623,20 @@ export const SocialPlatformsRow: React.FC<{
 const SiteFooter: React.FC<{
   settings: AppSettings;
   lastUpdatedAt?: number;
+  myListCount?: number;
+  onOpenRequests?: () => void;
+  onOpenMyList?: () => void;
   onOpenInfo: (type: InfoModalType) => void;
   onNotify?: (msg: string) => void;
-}> = ({ settings, lastUpdatedAt, onOpenInfo, onNotify }) => {
+}> = ({
+  settings,
+  lastUpdatedAt,
+  myListCount = 0,
+  onOpenRequests,
+  onOpenMyList,
+  onOpenInfo,
+  onNotify,
+}) => {
   const formattedLastUpdated =
     lastUpdatedAt && Number.isFinite(lastUpdatedAt)
       ? new Date(lastUpdatedAt).toLocaleTimeString([], {
@@ -662,6 +692,30 @@ const SiteFooter: React.FC<{
           Follow &amp; Contact Us
         </div>
         <SocialPlatformsRow settings={settings} onNotify={onNotify} centered />
+        {(onOpenRequests || onOpenMyList) && (
+          <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+            {onOpenRequests && (
+              <button
+                type="button"
+                onClick={onOpenRequests}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#d4af37]/70 bg-[#140e22] px-3.5 py-1.5 text-xs font-bold text-[#f0cf65] transition-colors hover:border-[#d4af37] hover:text-white"
+              >
+                <MessageSquarePlus className="h-3.5 w-3.5" />
+                <span>Request a Movie</span>
+              </button>
+            )}
+            {onOpenMyList && (
+              <button
+                type="button"
+                onClick={onOpenMyList}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-rose-400/60 bg-[#140e22] px-3.5 py-1.5 text-xs font-bold text-rose-200 transition-colors hover:border-rose-400 hover:text-white"
+              >
+                <Bookmark className="h-3.5 w-3.5" />
+                <span>My List ({myListCount})</span>
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="mb-4 flex justify-center">
@@ -973,6 +1027,8 @@ interface HomeViewProps {
   onToggleMyList?: (id: string) => void;
   onToggleComingSoonNotify?: (id: string, title: string) => void;
   onResumeWatchEntry?: (entry: WatchProgressEntry) => void;
+  onOpenRequests?: () => void;
+  onOpenMyList?: () => void;
   onOpenInfo: (type: InfoModalType) => void;
   onBannerAction?: () => void;
   onNotify?: (msg: string) => void;
@@ -1037,6 +1093,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onToggleMyList,
   onToggleComingSoonNotify,
   onResumeWatchEntry,
+  onOpenRequests,
+  onOpenMyList,
   onOpenInfo,
   onBannerAction,
   onNotify,
@@ -1257,13 +1315,15 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
       <BannerCarousel banners={state.banners} onBannerAction={onBannerAction} />
 
-      <div className="border-b border-[#d4af37]/40 bg-gradient-to-r from-[#4a077a] via-[#6a0dad] to-[#4a077a] px-4 py-3 text-center">
-        <p className="font-display text-sm font-bold tracking-wide text-[#f0cf65] text-balance sm:text-base">
-          VJ EMMA TRUE LIGHT PRODUCTION · THE PRIDE OF LUO PEOPLE
+      <div className="border-b border-[#d4af37]/35 bg-gradient-to-r from-[#4a077a] via-[#6a0dad] to-[#4a077a] px-2 py-1 text-center">
+        <p className="truncate font-display text-[10px] font-semibold leading-tight tracking-wide text-[#f0cf65] sm:text-[11px]">
+          VJ EMMA TRUE LIGHT PRODUCTION - PRIDE OF LUO PEOPLE
         </p>
       </div>
 
       <div className="bg-black px-2.5 py-4 sm:px-4 sm:py-5">
+        <PWAInstallButton variant="banner" />
+
         {/* GENRES & CATEGORIES FILTER BAR ON HOME */}
         <div className="mb-4 flex flex-nowrap gap-2 overflow-x-auto pb-1">
           {homeFilterOptions.map((tag) => {
@@ -1618,6 +1678,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
       <SiteFooter
         settings={state.settings}
         lastUpdatedAt={lastUpdatedAt}
+        myListCount={myListIds.length}
+        onOpenRequests={onOpenRequests}
+        onOpenMyList={onOpenMyList}
         onOpenInfo={onOpenInfo}
         onNotify={onNotify}
       />
@@ -1643,6 +1706,8 @@ interface MoviesViewProps {
   onShareMovie: (id: string) => void;
   onOpenComments: (id: string) => void;
   onToggleMyList?: (id: string) => void;
+  onOpenRequests?: () => void;
+  onOpenMyList?: () => void;
   onOpenInfo: (type: InfoModalType) => void;
   onNotify?: (msg: string) => void;
   onAdminEditMovie?: (id: string) => void;
@@ -1664,6 +1729,8 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
   onShareMovie,
   onOpenComments,
   onToggleMyList,
+  onOpenRequests,
+  onOpenMyList,
   onOpenInfo,
   onNotify,
   onAdminEditMovie,
@@ -1773,6 +1840,9 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
       <SiteFooter
         settings={state.settings}
         lastUpdatedAt={lastUpdatedAt}
+        myListCount={myListIds.length}
+        onOpenRequests={onOpenRequests}
+        onOpenMyList={onOpenMyList}
         onOpenInfo={onOpenInfo}
         onNotify={onNotify}
       />
@@ -1831,6 +1901,8 @@ interface SeriesViewProps {
   onLike: (id: string) => void;
   onShare: (id: string) => void;
   onOpenComments: (id: string) => void;
+  onOpenRequests?: () => void;
+  onOpenMyList?: () => void;
   onOpenInfo: (type: InfoModalType) => void;
   onNotify?: (msg: string) => void;
 }
@@ -1843,6 +1915,8 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
   onOpenSeasonDetails,
   onTapLockedVipSeason,
   onToggleMyList,
+  onOpenRequests,
+  onOpenMyList,
   onOpenInfo,
   onNotify,
 }) => {
@@ -1891,6 +1965,9 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
       <SiteFooter
         settings={state.settings}
         lastUpdatedAt={lastUpdatedAt}
+        myListCount={myListIds.length}
+        onOpenRequests={onOpenRequests}
+        onOpenMyList={onOpenMyList}
         onOpenInfo={onOpenInfo}
         onNotify={onNotify}
       />
@@ -1939,6 +2016,8 @@ interface LiveTvViewProps {
   onLike: (id: string) => void;
   onShare: (id: string) => void;
   onOpenComments: (id: string) => void;
+  onOpenRequests?: () => void;
+  onOpenMyList?: () => void;
   onOpenInfo: (type: InfoModalType) => void;
   onNotify?: (msg: string) => void;
   onAdminEditChannel?: (id: string) => void;
@@ -1952,6 +2031,8 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
   onLike,
   onShare,
   onOpenComments,
+  onOpenRequests,
+  onOpenMyList,
   onOpenInfo,
   onNotify,
   onAdminEditChannel,
@@ -2063,6 +2144,9 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
       <SiteFooter
         settings={state.settings}
         lastUpdatedAt={lastUpdatedAt}
+        myListCount={(state.myListIds || []).length}
+        onOpenRequests={onOpenRequests}
+        onOpenMyList={onOpenMyList}
         onOpenInfo={onOpenInfo}
         onNotify={onNotify}
       />
@@ -2297,6 +2381,8 @@ interface ProfileViewProps {
   onPaymentApproved?: (user: UserAccount) => void;
   onOpenFeaturedVideoPlayer?: () => void;
   onTriggerFeaturedDownload?: () => void;
+  onOpenRequests?: () => void;
+  onOpenMyList?: () => void;
   onNotify?: (msg: string) => void;
 }
 
@@ -2308,6 +2394,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onPaymentApproved,
   onOpenFeaturedVideoPlayer,
   onTriggerFeaturedDownload,
+  onOpenRequests,
+  onOpenMyList,
   onNotify,
 }) => {
   const savedMemo = useMemo(() => loadPendingPaymentMemo(), []);
@@ -2602,9 +2690,33 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           Follow &amp; Contact Us
         </h3>
         <p className="mb-3 text-xs text-white/80">
-          Connect with VJ EMMA - TRUE LIGHT PRODUCTION on YouTube, Facebook, and TikTok.
+          Connect with VJ EMMA - TRUE LIGHT PRODUCTION on WhatsApp, YouTube, Facebook, and TikTok.
         </p>
         <SocialPlatformsRow settings={state.settings} onNotify={onNotify} />
+        {(onOpenRequests || onOpenMyList) && (
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            {onOpenRequests && (
+              <button
+                type="button"
+                onClick={onOpenRequests}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#d4af37]/70 bg-[#140e22] px-3.5 py-1.5 text-xs font-bold text-[#f0cf65] transition-colors hover:border-[#d4af37] hover:text-white"
+              >
+                <MessageSquarePlus className="h-3.5 w-3.5" />
+                <span>Request a Movie</span>
+              </button>
+            )}
+            {onOpenMyList && (
+              <button
+                type="button"
+                onClick={onOpenMyList}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-rose-400/60 bg-[#140e22] px-3.5 py-1.5 text-xs font-bold text-rose-200 transition-colors hover:border-rose-400 hover:text-white"
+              >
+                <Bookmark className="h-3.5 w-3.5" />
+                <span>My List ({(state.myListIds || []).length})</span>
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

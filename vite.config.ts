@@ -63,6 +63,8 @@ export default defineConfig(({ command }) => {
           theme_color: '#6a0dad',
           background_color: '#050507',
           display: 'standalone',
+          display_override: ['standalone', 'minimal-ui'],
+          prefer_related_applications: false,
           orientation: 'portrait-primary',
           start_url: '/',
           scope: '/',
@@ -179,7 +181,7 @@ export default defineConfig(({ command }) => {
           ],
         },
         devOptions: {
-          enabled: false,
+          enabled: true,
           type: 'module',
         },
       }),
