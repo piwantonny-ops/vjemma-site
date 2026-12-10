@@ -68,10 +68,19 @@ const BannerSlideImage: React.FC<{ imageRef: string; priority?: boolean }> = ({
     );
   }
   return (
-    <div className="relative h-full w-full overflow-hidden rounded-lg bg-[#120b20] p-1 sm:p-2">
+    <div className="relative h-full w-full overflow-hidden rounded-lg bg-[#0d0818] p-1 sm:p-2">
       <div
         aria-hidden="true"
         className="absolute inset-0 bg-[radial-gradient(circle_at_center,rgba(106,13,173,0.42)_0%,#0d0818_78%)]"
+      />
+      <img
+        aria-hidden="true"
+        src={src}
+        alt=""
+        loading={priority ? 'eager' : 'lazy'}
+        decoding="async"
+        referrerPolicy="no-referrer"
+        className="pointer-events-none absolute inset-0 h-full w-full scale-110 object-cover object-center opacity-35 blur-xl"
       />
       <img
         key={src}
@@ -82,7 +91,7 @@ const BannerSlideImage: React.FC<{ imageRef: string; priority?: boolean }> = ({
         decoding="async"
         referrerPolicy="no-referrer"
         onError={() => setHasError(true)}
-        className="relative z-10 block h-full w-full rounded-lg object-cover object-center"
+        className="relative z-10 block h-full w-full rounded-lg object-contain object-center"
       />
     </div>
   );
@@ -115,7 +124,7 @@ const BannerCarousel: React.FC<{
   };
 
   return (
-    <div className="w-full border-b border-[#6a0dad]/60 bg-[#07050c] p-2.5 sm:p-4">
+    <div className="w-full border-b border-[#6a0dad]/60 bg-[#07050c] p-2 sm:p-3">
       <div className="relative aspect-[16/9] min-h-[210px] max-h-[520px] w-full overflow-hidden rounded-xl bg-[#0d0a14] sm:min-h-[340px] md:min-h-[420px] lg:min-h-[460px]">
         {activeBanners.length === 0 ? (
           <div className="h-full w-full bg-[radial-gradient(circle_at_center,rgba(106,13,173,0.38)_0%,#050507_78%)]" />
