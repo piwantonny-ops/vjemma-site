@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
   Bookmark,
-  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Crown,
@@ -19,14 +18,11 @@ import {
   Share2,
   Trophy,
 } from 'lucide-react';
-import { checkPaymentStatusByPhoneAndRef } from '../apiClient';
 import {
-  clearPendingPaymentMemo,
   getSocialPlatformItems,
   isFreeItem,
   isVipLabel,
   isVvipItem,
-  loadPendingPaymentMemo,
   normalizeSocialUrl,
   parseCategoryLine,
   parseGenreLine,
@@ -2400,22 +2396,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   isSubscribed,
   onOpenAuth,
   onLogout,
-  onPaymentApproved,
   onOpenFeaturedVideoPlayer,
   onTriggerFeaturedDownload,
   onOpenRequests,
   onOpenMyList,
   onNotify,
 }) => {
-  const savedMemo = useMemo(() => loadPendingPaymentMemo(), []);
-  const [checkPhone, setCheckPhone] = useState(
-    () => state.currentUser?.phone || savedMemo?.phone || ''
-  );
-  const [checkRef, setCheckRef] = useState(() => savedMemo?.ref || '');
-  const [checkingStatus, setCheckingStatus] = useState(false);
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
-  const [statusKind, setStatusKind] = useState<'info' | 'approved' | 'error'>('info');
-
   const liveAccount = state.currentUser && state.currentUser.role !== 'admin'
     ? state.users.find(
         (u) =>
@@ -2435,60 +2421,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       effectiveExpiry > 0 &&
       effectiveExpiry <= Date.now()
   );
-
-  const handleCheckPaymentStatus = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanPhone = checkPhone.trim();
-    const cleanRef = checkRef.trim();
-    if (!cleanPhone || !cleanRef) {
-      setStatusKind('error');
-      setStatusMessage('Enter both your Phone Number and Ref code.');
-      return;
-    }
-
-    setCheckingStatus(true);
-    setStatusMessage(null);
-    try {
-      const res = await checkPaymentStatusByPhoneAndRef(cleanPhone, cleanRef);
-      if (!res.ok) {
-        setStatusKind('error');
-        setStatusMessage(res.error || 'Could not check payment status.');
-        return;
-      }
-      if (!res.found) {
-        setStatusKind('error');
-        setStatusMessage(res.error || 'No payment found matching that Phone Number and Ref.');
-        return;
-      }
-      if (res.status === 'approved' && res.user) {
-        clearPendingPaymentMemo();
-        onPaymentApproved?.(res.user);
-        setStatusKind('approved');
-        setStatusMessage(
-          `APPROVED! ${res.user.plan || 'Subscription'} is active${
-            res.user.expiry ? ` until ${new Date(res.user.expiry).toLocaleString()}` : ''
-          }.`
-        );
-        onNotify?.('APPROVED! Full site access is now unlocked.');
-        return;
-      }
-      if (res.status === 'blocked') {
-        clearPendingPaymentMemo();
-        setStatusKind('error');
-        setStatusMessage('This payment was not approved or has been blocked by Admin.');
-        return;
-      }
-      if (res.status === 'expired') {
-        setStatusKind('error');
-        setStatusMessage('This subscription has expired. Please subscribe again.');
-        return;
-      }
-      setStatusKind('info');
-      setStatusMessage('Waiting for Approval... Still pending in Admin.');
-    } finally {
-      setCheckingStatus(false);
-    }
-  };
 
   return (
     <div className="px-4 py-5">
@@ -2589,74 +2521,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               Sign Out
             </button>
           </div>
-        </div>
-      )}
-
-      {/* CHECK PAYMENT STATUS BY PHONE + REF (FOR CUSTOMERS WHO CLOSED PAGE) */}
-      <div className="mb-6 rounded-xl border border-[#d4af37]/60 bg-[#110e1a] p-4">
-        <h3 className="mb-1.5 font-display text-base font-extrabold text-[#f0cf65]">
-          Check Payment Status (Phone + Ref)
-        </h3>
-        <p className="mb-3 text-xs text-white/80">
-          Already paid and closed the page? Enter your Phone Number and Ref code below to unlock the site if Admin approved your payment.
-        </p>
-
-        <form onSubmit={handleCheckPaymentStatus} className="space-y-3">
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-            <div>
-              <label className="mb-1 block text-xs font-bold text-[#f0cf65]">Phone Number</label>
-              <input
-                type="tel"
-                value={checkPhone}
-                onChange={(e) => setCheckPhone(e.target.value)}
-                placeholder="0776XXXXXX"
-                required
-                className="w-full min-h-[44px] rounded-lg border border-[#6a0dad]/60 bg-[#08070c] px-3 py-2 text-sm font-semibold text-white placeholder-white/40 focus:border-[#d4af37] focus:outline-none"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-bold text-[#f0cf65]">Payment Ref</label>
-              <input
-                type="text"
-                value={checkRef}
-                onChange={(e) => setCheckRef(e.target.value)}
-                placeholder="e.g. 482910"
-                required
-                className="w-full min-h-[44px] rounded-lg border border-[#6a0dad]/60 bg-[#08070c] px-3 py-2 font-mono text-sm font-bold uppercase text-white placeholder-white/40 focus:border-[#d4af37] focus:outline-none"
-              />
-            </div>
-          </div>
-
-          {statusMessage && (
-            <div
-              className={`rounded-lg border px-3 py-2.5 text-xs font-bold ${
-                statusKind === 'approved'
-                  ? 'border-emerald-400/70 bg-emerald-950/60 text-emerald-200'
-                  : statusKind === 'error'
-                  ? 'border-rose-500/70 bg-rose-950/60 text-rose-200'
-                  : 'border-amber-400/70 bg-amber-950/50 text-amber-200'
-              }`}
-            >
-              {statusMessage}
-            </div>
-          )}
-
-          <button
-            type="submit"
-            disabled={checkingStatus}
-            className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-[#d4af37] to-[#f0cf65] px-4 py-2 text-xs font-black uppercase tracking-wide text-black disabled:opacity-65"
-          >
-            {checkingStatus ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <CheckCircle2 className="h-4 w-4" />
-            )}
-            <span>{checkingStatus ? 'Checking...' : 'Check Status & Open Site'}</span>
-          </button>
-        </form>
-
-        {(isSubscribed || statusKind === 'approved') &&
-          (onOpenFeaturedVideoPlayer || onTriggerFeaturedDownload) && (
+          {isSubscribed && (onOpenFeaturedVideoPlayer || onTriggerFeaturedDownload) && (
             <div className="mt-3 grid grid-cols-1 gap-2 border-t border-white/10 pt-3 sm:grid-cols-2">
               {onOpenFeaturedVideoPlayer && (
                 <button
@@ -2680,7 +2545,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               )}
             </div>
           )}
-      </div>
+        </div>
+      )}
 
       {/* INSTALL APP CARD FOR SMARTPHONES, COMPUTERS & IPHONES */}
       <div className="mb-6 rounded-xl border border-[#d4af37]/50 bg-gradient-to-br from-[#191129] to-[#0f0b17] p-4">

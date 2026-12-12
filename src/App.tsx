@@ -106,7 +106,7 @@ export default function App() {
   const [vipPopupTitle, setVipPopupTitle] = useState<string | undefined>(undefined);
   const [vipPopupRequiresVvip, setVipPopupRequiresVvip] = useState(false);
   const [pendingPlan, setPendingPlan] = useState<PendingPlan | null>(null);
-  const [pendingCheckoutMode, setPendingCheckoutMode] = useState<'momo' | 'pesapal' | 'gosentepay' | 'lookup'>('gosentepay');
+  const [pendingCheckoutMode, setPendingCheckoutMode] = useState<'pesapal' | 'gosentepay'>('gosentepay');
   const [pendingTargetMedia, setPendingTargetMedia] = useState<{
     kind: 'movie' | 'episode' | 'livetv';
     id: string;
@@ -1167,7 +1167,7 @@ export default function App() {
 
     if (openPlansNow && !signedInRecordSubscribed) {
       if (signedInRecordPending) {
-        showToast('Your MTN MoMo payment is pending Admin approval.');
+        showToast('Your payment is pending approval.');
         switchView('profile');
       } else if (queuedVipTitle) {
         setVipPopupTitle(queuedVipTitle);
@@ -1565,18 +1565,9 @@ export default function App() {
       }
       setVipPopupRequiresVvip(false);
       if (isPendingApproval) {
-        setPendingVipTitle(itemTitle);
-        setPendingCheckoutMode('lookup');
-        setPendingPlan(
-          paymentPlans[0]
-            ? {
-                planName: paymentPlans[0].name,
-                amount: Number(paymentPlans[0].price),
-                days: Number(paymentPlans[0].days || 1),
-              }
-            : null
-        );
-        showToast('Waiting for Admin approval — enter or check your Phone + Ref.');
+        setVipPopupTitle(itemTitle);
+        setVipPopupOpen(true);
+        showToast('Payment pending confirmation — pay with GosentePay or Pesapal to unlock automatically.');
         return false;
       }
       if (isVipPoster) {
@@ -2632,19 +2623,6 @@ export default function App() {
           setPendingCheckoutMode('gosentepay');
           setPendingPlan(plan);
         }}
-        onOpenCheckStatus={() => {
-          setPlansModalOpen(false);
-          setPendingCheckoutMode('lookup');
-          setPendingPlan(
-            paymentPlans[0]
-              ? {
-                  planName: paymentPlans[0].name,
-                  amount: Number(paymentPlans[0].price),
-                  days: Number(paymentPlans[0].days || 1),
-                }
-              : null
-          );
-        }}
       />
 
       <VipPaymentPopupModal
@@ -2655,12 +2633,6 @@ export default function App() {
         onClose={() => {
           setVipPopupOpen(false);
           setVipPopupRequiresVvip(false);
-        }}
-        onSelectPlanForMomo={(plan) => {
-          setVipPopupOpen(false);
-          setVipPopupRequiresVvip(false);
-          setPendingCheckoutMode('momo');
-          setPendingPlan(plan);
         }}
         onSelectPlanForPesapal={(plan) => {
           setVipPopupOpen(false);
@@ -2673,19 +2645,6 @@ export default function App() {
           setVipPopupRequiresVvip(false);
           setPendingCheckoutMode('gosentepay');
           setPendingPlan(plan);
-        }}
-        onOpenCheckStatus={() => {
-          setVipPopupOpen(false);
-          setPendingCheckoutMode('lookup');
-          setPendingPlan(
-            paymentPlans[0]
-              ? {
-                  planName: paymentPlans[0].name,
-                  amount: Number(paymentPlans[0].price),
-                  days: Number(paymentPlans[0].days || 1),
-                }
-              : null
-          );
         }}
       />
 

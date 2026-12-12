@@ -32,7 +32,6 @@ import {
   PictureInPicture2,
   Captions,
   ExternalLink,
-  RefreshCw,
   Bell,
   Bookmark,
   ThumbsUp,
@@ -326,7 +325,6 @@ interface PlansModalProps {
   requiresVvip?: boolean;
   onClose: () => void;
   onSelectPlan: (plan: PendingPlan) => void;
-  onOpenCheckStatus?: () => void;
 }
 
 export const PlansModal: React.FC<PlansModalProps> = ({
@@ -335,7 +333,6 @@ export const PlansModal: React.FC<PlansModalProps> = ({
   requiresVvip = false,
   onClose,
   onSelectPlan,
-  onOpenCheckStatus,
 }) => {
   return (
     <ModalShell
@@ -359,8 +356,7 @@ export const PlansModal: React.FC<PlansModalProps> = ({
       )}
       <p className="mb-4 text-sm text-white/85">
         One subscription unlocks the <span className="font-bold text-[#f0cf65]">WHOLE site</span> (all movies, series &amp; Live TV; VVIP Plan unlocks VVIP Exclusive titles too). Pay with{' '}
-        <span className="font-bold text-[#ffcc00]">MTN MoMo Pay</span> (Merchant Code{' '}
-        <span className="font-bold text-white">68724749</span> · VJ EMMA) or{' '}
+        <span className="font-bold text-teal-300">GosentePay</span> (Mobile Money instant prompt) or{' '}
         <span className="font-bold text-emerald-300">Pesapal</span> (Card / Visa / Mastercard / Airtel Money · instant auto-unlock).
       </p>
       <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
@@ -419,34 +415,16 @@ export const PlansModal: React.FC<PlansModalProps> = ({
           );
         })}
       </div>
-      {onOpenCheckStatus && (
-        <div className="mt-4 border-t border-white/10 pt-3 text-center">
-          <button
-            type="button"
-            onClick={() => {
-              onClose();
-              onOpenCheckStatus();
-            }}
-            className="min-h-[40px] rounded-lg border border-[#d4af37]/50 bg-[#181226] px-4 py-2 text-xs font-bold text-[#f0cf65] hover:border-[#d4af37]"
-          >
-            Already paid? Check Payment Status (Phone + Ref)
-          </button>
-        </div>
-      )}
     </ModalShell>
   );
 };
-
-const MOMO_MERCHANT_CODE = '68724749';
-const MOMO_BUSINESS_NAME = 'VJ EMMA';
-const MOMO_USSD_HREF = 'tel:*165*3%23';
 
 interface PaymentCheckoutModalProps {
   open: boolean;
   onClose: () => void;
   plan: PendingPlan | null;
   currentUser: SessionUser | null;
-  initialMethod?: 'momo' | 'pesapal' | 'gosentepay' | 'lookup';
+  initialMethod?: 'pesapal' | 'gosentepay';
   targetMediaTitle?: string;
   onPesapalPayment?: (
     phone: string,
@@ -479,24 +457,18 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
   onTriggerDownload,
   onNotify,
 }) => {
-  const [viewMode, setViewMode] = useState<'pay' | 'waiting' | 'approved' | 'blocked' | 'lookup'>(
-    initialMethod === 'lookup' ? 'lookup' : 'pay'
-  );
-  const [selectedMethod, setSelectedMethod] = useState<'gosentepay' | 'pesapal' | 'momo'>(
-    initialMethod === 'momo' ? 'momo' : initialMethod === 'pesapal' ? 'pesapal' : 'gosentepay'
+  const [viewMode, setViewMode] = useState<'pay' | 'waiting' | 'approved' | 'blocked'>('pay');
+  const [selectedMethod, setSelectedMethod] = useState<'gosentepay' | 'pesapal'>(
+    initialMethod === 'pesapal' ? 'pesapal' : 'gosentepay'
   );
   const [phone, setPhone] = useState('');
   const [amountInput, setAmountInput] = useState('');
   const [email, setEmail] = useState('');
   const [customerName, setCustomerName] = useState('');
-  const [lookupPhone, setLookupPhone] = useState('');
-  const [lookupRef, setLookupRef] = useState('');
   const [waitingPhone, setWaitingPhone] = useState('');
   const [waitingRef, setWaitingRef] = useState('');
   const [approvedUser, setApprovedUser] = useState<UserAccount | null>(null);
-  const [copiedCode, setCopiedCode] = useState(false);
   const [copiedRef, setCopiedRef] = useState(false);
-  const [checkingNow, setCheckingNow] = useState(false);
   const [pesapalSubmitting, setPesapalSubmitting] = useState(false);
   const [gosentePaySubmitting, setGosentePaySubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -516,22 +488,16 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
     if (!justOpened && !methodPropChanged) return;
 
     const savedMemo = loadPendingPaymentMemo();
-    setSelectedMethod(
-      initialMethod === 'momo' ? 'momo' : initialMethod === 'pesapal' ? 'pesapal' : 'gosentepay'
-    );
-    setViewMode(initialMethod === 'lookup' ? 'lookup' : 'pay');
+    setSelectedMethod(initialMethod === 'pesapal' ? 'pesapal' : 'gosentepay');
+    setViewMode('pay');
     setPhone(currentUser?.phone || savedMemo?.phone || '');
     setAmountInput(plan ? String(Math.max(500, Number(plan.amount || 500))) : '50000');
     setEmail(currentUser?.email || '');
     setCustomerName(currentUser?.name || '');
-    setLookupPhone(currentUser?.phone || savedMemo?.phone || '');
-    setLookupRef(savedMemo?.ref || '');
     setWaitingPhone(savedMemo?.phone || '');
     setWaitingRef(savedMemo?.ref || '');
     setApprovedUser(null);
-    setCopiedCode(false);
     setCopiedRef(false);
-    setCheckingNow(false);
     setPesapalSubmitting(false);
     setGosentePaySubmitting(false);
     setErrorMsg(null);
@@ -550,7 +516,7 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
         minute: '2-digit',
         second: '2-digit',
       });
-      setLastCheckText(`Checked ${nowLabel}`);
+      setLastCheckText(`Waiting for confirmation (${nowLabel})`);
 
       if (res.ok && res.found && res.status === 'approved' && res.user) {
         clearPendingPaymentMemo();
@@ -574,19 +540,6 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
     };
   }, [open, viewMode, waitingPhone, waitingRef, onPaymentApproved, onNotify]);
 
-  const handleCopyCode = () => {
-    if (navigator.clipboard) {
-      navigator.clipboard
-        .writeText(MOMO_MERCHANT_CODE)
-        .then(() => {
-          setCopiedCode(true);
-          onNotify('Merchant Code 68724749 copied!');
-          window.setTimeout(() => setCopiedCode(false), 2000);
-        })
-        .catch(() => undefined);
-    }
-  };
-
   const handleCopyRef = () => {
     if (!waitingRef || !navigator.clipboard) return;
     navigator.clipboard
@@ -597,64 +550,6 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
         window.setTimeout(() => setCopiedRef(false), 2000);
       })
       .catch(() => undefined);
-  };
-
-  const handleManualStatusCheck = async (targetPhone: string, targetRef: string) => {
-    const cleanPhone = targetPhone.trim();
-    const cleanRef = targetRef.trim();
-    if (!cleanPhone || cleanPhone.replace(/\D+/g, '').length < 7) {
-      setErrorMsg('Enter your valid phone number.');
-      return;
-    }
-    if (!cleanRef) {
-      setErrorMsg('Enter your Ref code.');
-      return;
-    }
-
-    setCheckingNow(true);
-    setErrorMsg(null);
-    try {
-      const res = await checkPaymentStatusByPhoneAndRef(cleanPhone, cleanRef);
-      if (!res.ok) {
-        setErrorMsg(res.error || 'Could not check payment status.');
-        return;
-      }
-      if (!res.found) {
-        setErrorMsg(res.error || 'No payment found matching that Phone Number and Ref.');
-        return;
-      }
-      if (res.status === 'approved' && res.user) {
-        clearPendingPaymentMemo();
-        setApprovedUser(res.user);
-        setViewMode('approved');
-        onPaymentApproved(res.user);
-        onNotify('APPROVED! Your subscription is now active.');
-        return;
-      }
-      if (res.status === 'blocked') {
-        clearPendingPaymentMemo();
-        setViewMode('blocked');
-        return;
-      }
-      if (res.status === 'expired') {
-        setErrorMsg('This subscription has expired. Please choose a new plan.');
-        return;
-      }
-      setWaitingPhone(cleanPhone);
-      setWaitingRef(cleanRef);
-      savePendingPaymentMemo({
-        phone: cleanPhone,
-        ref: cleanRef,
-        planName: res.user?.pendingPlan || plan?.planName || 'Subscription',
-        amount: Number(res.user?.pendingAmount || plan?.amount || 0),
-        days: Number(res.user?.pendingDays || plan?.days || 1),
-        createdAt: Date.now(),
-      });
-      setViewMode('waiting');
-      setLastCheckText('Still pending approval — checking every 5 seconds...');
-    } finally {
-      setCheckingNow(false);
-    }
   };
 
   const handlePesapalSubmit = async (e: React.FormEvent) => {
@@ -745,10 +640,10 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
       setWaitingPhone(cleanPhone);
       setWaitingRef(res.ref);
       setLastCheckText(
-        res.message || 'Check your phone and enter your MoMo PIN. Auto-checking every 5 seconds...'
+        res.message || 'Check your phone and enter your PIN to confirm. Auto-unlocking shortly...'
       );
       setViewMode('waiting');
-      onNotify('STK Push sent to your phone! Enter MoMo PIN to confirm.');
+      onNotify('Payment prompt sent to your phone! Enter your PIN to confirm.');
     } finally {
       setGosentePaySubmitting(false);
     }
@@ -758,16 +653,12 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
     viewMode === 'approved'
       ? 'APPROVED — Full Access Unlocked'
       : viewMode === 'waiting'
-        ? 'Waiting for Approval'
+        ? 'Confirm Payment on Your Phone'
         : viewMode === 'blocked'
           ? 'Payment Not Approved'
-          : viewMode === 'lookup'
-            ? 'Check Payment Status'
-            : selectedMethod === 'gosentepay'
-              ? 'Pay with GosentePay (MoMo STK Push)'
-              : selectedMethod === 'pesapal'
-                ? 'Pay with Pesapal (Auto Unlock)'
-                : 'Pay with MTN MoMo Pay';
+          : selectedMethod === 'gosentepay'
+            ? 'Pay with GosentePay'
+            : 'Pay with Pesapal (Auto Unlock)';
 
   return (
     <ModalShell open={open} onClose={onClose} title={modalTitle} maxWidthClass="max-w-[540px]">
@@ -778,13 +669,13 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
               <Loader2 className="h-6 w-6 animate-spin" />
             </div>
             <h4 className="font-display text-lg font-black text-[#f0cf65]">
-              Waiting for Approval...
+              Waiting for GosentePay Confirmation...
             </h4>
             <p className="mt-1.5 text-sm font-bold text-white">
-              Please keep this page open. Do not close.
+              Please enter your PIN on your phone and keep this page open.
             </p>
             <p className="mt-2 text-xs leading-relaxed text-white/75">
-              Checking server automatically every 5 seconds. Once Admin approves your payment, this screen changes to APPROVED automatically and opens your Video Player and Download Button.
+              Once GosentePay confirms your payment, this screen unlocks automatically and opens your Video Player and Download Button.
             </p>
 
             <div className="mt-4 w-full space-y-2 rounded-lg border border-white/15 bg-black/50 p-3.5 text-left text-xs">
@@ -816,12 +707,8 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
               )}
             </div>
 
-            <div className="mt-3 text-[11px] font-semibold text-amber-200/90">
-              Save your Ref (<span className="font-black text-[#ffcc00]">{waitingRef}</span>). If you close this page, enter your Phone + Ref to check status anytime.
-            </div>
-
             {lastCheckText && (
-              <div className="mt-2 text-[11px] text-white/60">{lastCheckText}</div>
+              <div className="mt-3 text-[11px] text-white/60">{lastCheckText}</div>
             )}
           </div>
 
@@ -830,20 +717,6 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
               {errorMsg}
             </div>
           )}
-
-          <button
-            type="button"
-            disabled={checkingNow}
-            onClick={() => handleManualStatusCheck(waitingPhone, waitingRef)}
-            className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-lg border border-[#d4af37] bg-[#6a0dad] px-4 py-2.5 text-xs font-extrabold uppercase tracking-wide text-white disabled:opacity-60"
-          >
-            {checkingNow ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <RefreshCw className="h-4 w-4" />
-            )}
-            <span>{checkingNow ? 'Checking...' : 'Check Status Now'}</span>
-          </button>
         </div>
       )}
 
@@ -926,100 +799,23 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
         </div>
       )}
 
-      {viewMode === 'lookup' && (
-        <div className="space-y-3">
-          <p className="text-xs leading-relaxed text-white/80">
-            Closed the page while waiting? Enter the <span className="font-bold text-[#f0cf65]">Phone Number</span> and{' '}
-            <span className="font-bold text-[#ffcc00]">Ref</span> you used to pay. If Admin approved your payment, the site unlocks immediately.
-          </p>
-
-          {errorMsg && (
-            <div className="rounded-lg border border-rose-500/60 bg-rose-950/60 px-3 py-2 text-xs font-semibold text-rose-200">
-              {errorMsg}
-            </div>
-          )}
-
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              handleManualStatusCheck(lookupPhone, lookupRef);
-            }}
-            className="space-y-3"
-          >
-            <div>
-              <label className="mb-1.5 block text-xs font-bold text-[#f0cf65]">
-                Phone Number
-              </label>
-              <input
-                type="tel"
-                value={lookupPhone}
-                onChange={(e) => setLookupPhone(e.target.value)}
-                placeholder="0776XXXXXX"
-                required
-                className="w-full min-h-[46px] rounded-lg border border-[#6a0dad]/60 bg-[#08070c] px-3 py-2.5 text-base font-semibold text-white placeholder-white/40 focus:border-[#ffcc00] focus:outline-none"
-              />
-            </div>
-
-            <div>
-              <label className="mb-1.5 block text-xs font-bold text-[#f0cf65]">
-                Payment Ref
-              </label>
-              <input
-                type="text"
-                value={lookupRef}
-                onChange={(e) => setLookupRef(e.target.value)}
-                placeholder="e.g. 482910"
-                required
-                className="w-full min-h-[46px] rounded-lg border border-[#6a0dad]/60 bg-[#08070c] px-3 py-2.5 font-mono text-base font-bold uppercase text-white placeholder-white/40 focus:border-[#ffcc00] focus:outline-none"
-              />
-            </div>
-
-            <button
-              type="submit"
-              disabled={checkingNow}
-              className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-[#d4af37] to-[#f0cf65] px-4 py-2.5 text-xs font-black uppercase tracking-wide text-black shadow disabled:opacity-65"
-            >
-              {checkingNow ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <CheckCircle2 className="h-4 w-4" />
-              )}
-              <span>{checkingNow ? 'Checking Server...' : 'Check Status & Open Site'}</span>
-            </button>
-
-            {plan && (
-              <button
-                type="button"
-                onClick={() => {
-                  setErrorMsg(null);
-                  setViewMode('pay');
-                }}
-                className="flex min-h-[40px] w-full items-center justify-center rounded-lg border border-white/15 bg-white/5 px-4 py-2 text-xs font-bold text-white/80 hover:text-white"
-              >
-                Back to Payment Form
-              </button>
-            )}
-          </form>
-        </div>
-      )}
-
       {viewMode === 'pay' && (
         <>
-          <div className="mb-4 grid grid-cols-1 gap-2 sm:grid-cols-3">
+          <div className="mb-4 grid grid-cols-1 gap-2 sm:grid-cols-2">
             <button
               type="button"
               onClick={() => {
                 setSelectedMethod('gosentepay');
                 setErrorMsg(null);
               }}
-              className={`flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl border-2 px-2.5 py-2 text-center text-[11px] font-black uppercase leading-tight tracking-wide transition-all ${
+              className={`flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl border-2 px-3 py-2 text-center text-xs font-black uppercase leading-tight tracking-wide transition-all ${
                 selectedMethod === 'gosentepay'
                   ? 'border-teal-300 bg-gradient-to-r from-emerald-500 to-teal-400 text-black shadow-lg'
                   : 'border-emerald-500/45 bg-[#081a17] text-emerald-300 hover:border-teal-400'
               }`}
             >
               <Phone className="h-4 w-4 shrink-0" />
-              <span>GosentePay (MoMo STK Push)</span>
+              <span>GosentePay</span>
             </button>
 
             <button
@@ -1028,7 +824,7 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
                 setSelectedMethod('pesapal');
                 setErrorMsg(null);
               }}
-              className={`flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl border-2 px-2.5 py-2 text-center text-[11px] font-black uppercase leading-tight tracking-wide transition-all ${
+              className={`flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl border-2 px-3 py-2 text-center text-xs font-black uppercase leading-tight tracking-wide transition-all ${
                 selectedMethod === 'pesapal'
                   ? 'border-emerald-400 bg-emerald-500 text-black shadow-lg'
                   : 'border-emerald-500/45 bg-[#091c15] text-emerald-300 hover:border-emerald-400'
@@ -1037,29 +833,13 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
               <CreditCard className="h-4 w-4 shrink-0" />
               <span>Pesapal (Card / Airtel / MTN)</span>
             </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedMethod('momo');
-                setErrorMsg(null);
-              }}
-              className={`flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl border-2 px-2.5 py-2 text-center text-[11px] font-black uppercase leading-tight tracking-wide transition-all ${
-                selectedMethod === 'momo'
-                  ? 'border-[#ffcc00] bg-[#ffcc00] text-black shadow-lg'
-                  : 'border-[#ffcc00]/45 bg-[#191408] text-[#ffcc00] hover:border-[#ffcc00]'
-              }`}
-            >
-              <Phone className="h-4 w-4 shrink-0" />
-              <span>MTN MoMo Code</span>
-            </button>
           </div>
 
           {plan && selectedMethod === 'gosentepay' && (
             <div className="mb-3.5 rounded-xl border-2 border-teal-400/75 bg-gradient-to-br from-[#06221e] via-[#0e1521] to-[#0b0912] p-4">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-extrabold uppercase tracking-wider text-teal-300">
-                  GosentePay · MoMo STK Push (UGX)
+                  GosentePay · Instant Mobile Money (UGX)
                 </span>
                 <span className="rounded bg-teal-500/25 px-2 py-0.5 text-[11px] font-bold text-teal-200">
                   {plan.planName} ({plan.days} {plan.days === 1 ? 'Day' : 'Days'})
@@ -1074,55 +854,6 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
               <p className="mt-2 text-xs leading-relaxed text-teal-100/85">
                 Enter your MTN or Airtel phone number and tap PAY WITH GOSENTEPAY. You will receive an instant PIN prompt on your phone and unlock automatically for {plan.days} {plan.days === 1 ? 'day' : 'days'} as soon as you confirm.
               </p>
-            </div>
-          )}
-
-          {plan && selectedMethod === 'momo' && (
-            <div className="mb-3.5 rounded-xl border-2 border-[#ffcc00]/70 bg-gradient-to-br from-[#1d1404] via-[#140e21] to-[#0b0912] p-4">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-extrabold uppercase tracking-wider text-[#ffcc00]">
-                  MTN MoMo Pay · Full Site Access
-                </span>
-                <span className="rounded bg-[#6a0dad]/70 px-2 py-0.5 text-[11px] font-bold text-[#f0cf65]">
-                  {plan.planName} ({plan.days} {plan.days === 1 ? 'Day' : 'Days'})
-                </span>
-              </div>
-
-              <div className="mt-3 space-y-1.5 text-sm">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-white/75">Merchant Code:</span>
-                  <span className="flex items-center gap-2 font-black text-lg tracking-wider text-[#ffcc00] tabular-nums">
-                    {MOMO_MERCHANT_CODE}
-                    <button
-                      type="button"
-                      onClick={handleCopyCode}
-                      aria-label="Copy Merchant Code"
-                      className="inline-flex items-center gap-1 rounded border border-[#ffcc00]/50 bg-black/40 px-2 py-0.5 text-[11px] font-bold text-[#ffcc00] hover:bg-black/70"
-                    >
-                      {copiedCode ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-                      <span>{copiedCode ? 'Copied' : 'Copy'}</span>
-                    </button>
-                  </span>
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-white/75">Business Name:</span>
-                  <span className="font-extrabold text-white">{MOMO_BUSINESS_NAME}</span>
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-white/75">Amount:</span>
-                  <span className="font-black text-lg text-[#f0cf65] tabular-nums">
-                    UGX {Number(plan.amount).toLocaleString()}
-                  </span>
-                </div>
-              </div>
-
-              <a
-                href={MOMO_USSD_HREF}
-                className="mt-3.5 flex min-h-[46px] w-full items-center justify-center gap-2 rounded-lg bg-[#ffcc00] px-4 py-2.5 text-sm font-black uppercase tracking-wide text-black shadow-lg transition-transform active:scale-[0.98]"
-              >
-                <Phone className="h-4 w-4" />
-                <span>Pay Now (*165*3#)</span>
-              </a>
             </div>
           )}
 
@@ -1159,7 +890,7 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label className="mb-1.5 block text-xs font-bold text-teal-300">
-                    MoMo Phone Number (Required)
+                    Mobile Money Number (Required)
                   </label>
                   <input
                     type="tel"
@@ -1222,7 +953,7 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
                 {gosentePaySubmitting ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
-                    <span>Sending MoMo STK Push...</span>
+                    <span>Sending Payment Prompt...</span>
                   </>
                 ) : (
                   <>
@@ -1232,32 +963,6 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
                 )}
               </button>
             </form>
-          ) : selectedMethod === 'momo' ? (
-            <div className="space-y-3">
-              <div className="rounded-xl border border-amber-400/50 bg-amber-950/35 p-3.5 text-xs leading-relaxed text-amber-100">
-                <div className="font-extrabold text-[#ffcc00]">
-                  Admin Verification Required for Merchant Code
-                </div>
-                <p className="mt-1 text-white/85">
-                  After sending MTN MoMo to <span className="font-bold text-white">68724749 (VJ EMMA)</span>, call or wait for Admin ({SUPPORT_PHONE}) to confirm your receipt and activate your account with your Ref code.
-                </p>
-                <p className="mt-1.5 font-semibold text-teal-300">
-                  Want instant STK push auto-unlock right now without waiting? Tap GosentePay or Pesapal above.
-                </p>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedMethod('gosentepay');
-                  setErrorMsg(null);
-                }}
-                className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-emerald-500 to-teal-400 px-4 py-2.5 text-xs font-black uppercase tracking-wide text-black shadow-lg transition-transform active:scale-[0.98]"
-              >
-                <Phone className="h-4 w-4 shrink-0" />
-                <span>PAY WITH GOSENTEPAY INSTEAD (Instant STK Push)</span>
-              </button>
-            </div>
           ) : (
             <form onSubmit={handlePesapalSubmit} className="space-y-3">
               <div>
@@ -1319,19 +1024,6 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
               </button>
             </form>
           )}
-
-          <div className="mt-3 border-t border-white/10 pt-3 text-center">
-            <button
-              type="button"
-              onClick={() => {
-                setErrorMsg(null);
-                setViewMode('lookup');
-              }}
-              className="min-h-[40px] w-full rounded-lg border border-[#d4af37]/40 bg-[#140e22] px-3 py-2 text-xs font-bold text-[#f0cf65] hover:border-[#d4af37]"
-            >
-              Already paid? Enter Phone + Ref to Check Status
-            </button>
-          </div>
         </>
       )}
     </ModalShell>
@@ -1344,10 +1036,8 @@ interface VipPaymentPopupModalProps {
   plans: PaymentPlan[];
   requiresVvip?: boolean;
   onClose: () => void;
-  onSelectPlanForMomo: (plan: PendingPlan) => void;
-  onSelectPlanForPesapal?: (plan: PendingPlan) => void;
-  onSelectPlanForGosentePay?: (plan: PendingPlan) => void;
-  onOpenCheckStatus?: () => void;
+  onSelectPlanForPesapal: (plan: PendingPlan) => void;
+  onSelectPlanForGosentePay: (plan: PendingPlan) => void;
 }
 
 export const VipPaymentPopupModal: React.FC<VipPaymentPopupModalProps> = ({
@@ -1356,10 +1046,8 @@ export const VipPaymentPopupModal: React.FC<VipPaymentPopupModalProps> = ({
   plans,
   requiresVvip = false,
   onClose,
-  onSelectPlanForMomo,
   onSelectPlanForPesapal,
   onSelectPlanForGosentePay,
-  onOpenCheckStatus,
 }) => {
   const [selectedPlanId, setSelectedPlanId] = useState<string>('');
 
@@ -1417,7 +1105,7 @@ export const VipPaymentPopupModal: React.FC<VipPaymentPopupModalProps> = ({
             <p className="mt-1 text-xs font-medium text-white/85">
               {requiresVvip
                 ? 'VVIP Only & VVIP Exclusive movies are reserved for VVIP members. Choose the VVIP plan below to unlock immediately.'
-                : 'One plan gives you unlimited access to all movies, series & Live TV. Pay fast with MTN MoMo Pay (68724749) or Pesapal (auto-unlock 24/7).'}
+                : 'One plan gives you unlimited access to all movies, series & Live TV. Pay fast with GosentePay or Pesapal (auto-unlock 24/7).'}
             </p>
           </div>
         </div>
@@ -1479,16 +1167,12 @@ export const VipPaymentPopupModal: React.FC<VipPaymentPopupModalProps> = ({
             onClick={() => {
               if (!pendingSelected) return;
               onClose();
-              if (onSelectPlanForGosentePay) {
-                onSelectPlanForGosentePay(pendingSelected);
-              } else {
-                onSelectPlanForMomo(pendingSelected);
-              }
+              onSelectPlanForGosentePay(pendingSelected);
             }}
             className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-emerald-500 to-teal-400 px-4 py-2.5 text-xs font-black uppercase tracking-wide text-black shadow transition-transform active:scale-[0.98] disabled:opacity-65"
           >
             <Phone className="h-4 w-4 shrink-0" />
-            <span>PAY WITH GOSENTEPAY (MoMo STK Push)</span>
+            <span>PAY WITH GOSENTEPAY</span>
           </button>
 
           <button
@@ -1497,44 +1181,13 @@ export const VipPaymentPopupModal: React.FC<VipPaymentPopupModalProps> = ({
             onClick={() => {
               if (!pendingSelected) return;
               onClose();
-              onSelectPlanForMomo(pendingSelected);
-            }}
-            className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-[#d4af37] to-[#f0cf65] px-4 py-2.5 text-sm font-black uppercase tracking-wide text-black shadow transition-transform active:scale-[0.98] disabled:opacity-65"
-          >
-            <Phone className="h-4 w-4 shrink-0" />
-            <span>PAY WITH MTN MoMo</span>
-          </button>
-
-          <button
-            type="button"
-            disabled={!pendingSelected}
-            onClick={() => {
-              if (!pendingSelected) return;
-              onClose();
-              if (onSelectPlanForPesapal) {
-                onSelectPlanForPesapal(pendingSelected);
-              } else {
-                onSelectPlanForMomo(pendingSelected);
-              }
+              onSelectPlanForPesapal(pendingSelected);
             }}
             className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-lg border-2 border-emerald-400/80 bg-emerald-600 px-4 py-2.5 text-xs font-black uppercase tracking-wide text-white shadow transition-transform active:scale-[0.98] disabled:opacity-65"
           >
             <CreditCard className="h-4 w-4 shrink-0" />
             <span>PAY WITH PESAPAL (Card / Visa / Mastercard / Airtel Money)</span>
           </button>
-
-          {onOpenCheckStatus && (
-            <button
-              type="button"
-              onClick={() => {
-                onClose();
-                onOpenCheckStatus();
-              }}
-              className="flex min-h-[42px] w-full items-center justify-center rounded-lg border border-[#d4af37]/45 bg-[#140e22] px-4 py-2 text-xs font-bold text-[#f0cf65] hover:border-[#d4af37]"
-            >
-              Already paid? Check Status with Phone + Ref
-            </button>
-          )}
         </div>
       </div>
     </ModalShell>
