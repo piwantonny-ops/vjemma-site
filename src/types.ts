@@ -62,6 +62,7 @@ export interface Movie {
   description: string;
   poster: string;
   video: string;
+  dataSaverVideo?: string;
   createdAt: number;
 }
 
@@ -95,6 +96,7 @@ export interface Episode {
   episodeNumber: string;
   title: string;
   video: string;
+  dataSaverVideo?: string;
 }
 
 export interface Category {
@@ -294,6 +296,7 @@ export interface PendingPlan {
 export interface PlayerMedia {
   title: string;
   videoUrl: string;
+  dataSaverVideoUrl?: string;
   description: string;
   fileName: string;
   isLive?: boolean;

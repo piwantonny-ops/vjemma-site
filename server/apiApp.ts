@@ -1,3 +1,4 @@
+import { execFileSync, spawn } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
@@ -123,6 +124,16 @@ const ALLOWED_UPLOAD_EXTENSIONS = new Set([
   '.avi',
   '.mov',
   '.webm',
+  '.m4v',
+  '.flv',
+  '.wmv',
+  '.3gp',
+  '.ts',
+  '.ogg',
+  '.ogv',
+  '.mpeg',
+  '.mpg',
+  '.m3u8',
   '.mp3',
   '.jpg',
   '.jpeg',
@@ -885,6 +896,7 @@ function normalizeMovieItem(d: Record<string, unknown>): Record<string, unknown>
     return p;
   })();
   const cleanVideo = sanitizeAssetUrlServer(d.video || d.videoUrl || d.downloadUrl);
+  const cleanDataSaverVideo = sanitizeAssetUrlServer(d.dataSaverVideo || d.dataSaverVideoUrl);
 
   return {
     id,
@@ -904,6 +916,7 @@ function normalizeMovieItem(d: Record<string, unknown>): Record<string, unknown>
     posterUrl: cleanPoster,
     video: cleanVideo,
     videoUrl: cleanVideo,
+    ...(cleanDataSaverVideo ? { dataSaverVideo: cleanDataSaverVideo } : {}),
     createdAt: createdMs,
   };
 }
@@ -1191,7 +1204,7 @@ function validateUploadRequestParams(fileName: string, fileSize?: unknown): stri
     .match(/\.[a-z0-9]+$/);
   const ext = extMatch ? extMatch[0] : '';
   if (!ext || !ALLOWED_UPLOAD_EXTENSIONS.has(ext)) {
-    return `Unsupported file extension "${ext || 'unknown'}". Allowed: .mp4, .mkv, .avi, .mov, .webm, .mp3, .jpg, .png, .webp.`;
+    return `Unsupported file extension "${ext || 'unknown'}". Allowed: .mp4, .mkv, .avi, .mov, .webm, .flv, .wmv, .3gp, .ts, .mp3, .jpg, .png, .webp.`;
   }
   if (fileSize !== undefined && fileSize !== null && fileSize !== '') {
     const sizeNum = Number(fileSize);
@@ -3313,10 +3326,14 @@ export function createApiRouter(): express.Router {
               const epId = String(rawEp.id || '').trim();
               if (!epId) continue;
               const videoClean = sanitizeAssetUrlServer(rawEp.video);
+              const dsVideoClean = sanitizeAssetUrlServer(
+                rawEp.dataSaverVideo || rawEp.dataSaverVideoUrl
+              );
               episodeMap.set(epId, {
                 ...rawEp,
                 id: epId,
                 video: videoClean || String(rawEp.video || ''),
+                ...(dsVideoClean ? { dataSaverVideo: dsVideoClean } : {}),
               });
               deletedEpisodesSet.delete(epId);
             }
@@ -3497,14 +3514,19 @@ export function createApiRouter(): express.Router {
         }
         if (!matchedCatalogItem && rawUrl) {
           matchedCatalogItem =
-            catalog.movies.find((m) => String(m.video || m.videoUrl || '').trim() === rawUrl) || null;
+            catalog.movies.find((m) =>
+              ['video', 'videoUrl', 'dataSaverVideo', 'dataSaverVideoUrl'].some(
+                (k) => String(m[k] || '').trim() === rawUrl
+              )
+            ) || null;
           if (!matchedCatalogItem) {
-            const matchedEp = catalog.episodes.find(
-              (ep) =>
-                ep &&
-                typeof ep === 'object' &&
-                String((ep as Record<string, unknown>).video || '').trim() === rawUrl
-            ) as Record<string, unknown> | undefined;
+            const matchedEp = catalog.episodes.find((ep) => {
+              if (!ep || typeof ep !== 'object') return false;
+              const rec = ep as Record<string, unknown>;
+              return ['video', 'videoUrl', 'dataSaverVideo', 'dataSaverVideoUrl'].some(
+                (k) => String(rec[k] || '').trim() === rawUrl
+              );
+            }) as Record<string, unknown> | undefined;
             if (matchedEp?.seasonId) {
               matchedCatalogItem =
                 (catalog.seasons.find(
@@ -3711,12 +3733,14 @@ export function createApiRouter(): express.Router {
       const catalog = await loadCatalogAll();
       const targetStr = parsedTarget.toString();
       const inMovies = catalog.movies.some((m) =>
-        ['video', 'videoUrl', 'downloadUrl'].some((k) => String(m[k] || '').trim() === targetStr)
+        ['video', 'videoUrl', 'downloadUrl', 'dataSaverVideo', 'dataSaverVideoUrl'].some(
+          (k) => String(m[k] || '').trim() === targetStr
+        )
       );
       const inEpisodes = catalog.episodes.some((ep) => {
         if (!ep || typeof ep !== 'object') return false;
         const rec = ep as Record<string, unknown>;
-        return ['video', 'videoUrl', 'downloadUrl'].some(
+        return ['video', 'videoUrl', 'downloadUrl', 'dataSaverVideo', 'dataSaverVideoUrl'].some(
           (k) => String(rec[k] || '').trim() === targetStr
         );
       });
@@ -3834,6 +3858,256 @@ export function createApiRouter(): express.Router {
         );
       }
     }
+  });
+
+  // =========================================================================
+  // ALL-FORMAT IN-SITE VIDEO TRANSCODE STREAM (FFMPEG -> FRAGMENTED MP4)
+  // =========================================================================
+  let cachedServerFfmpegAvailable: boolean | null = null;
+  const hasServerFfmpeg = (): boolean => {
+    if (cachedServerFfmpegAvailable !== null) return cachedServerFfmpegAvailable;
+    try {
+      execFileSync('ffmpeg', ['-version'], { stdio: 'ignore', timeout: 1500 });
+      cachedServerFfmpegAvailable = true;
+    } catch {
+      cachedServerFfmpegAvailable = false;
+    }
+    return cachedServerFfmpegAvailable;
+  };
+
+  const validateSafeVideoStreamTarget = async (rawTarget: string): Promise<URL | null> => {
+    let parsed: URL | null = null;
+    try {
+      const candidate = new URL(rawTarget);
+      const host = candidate.hostname.trim().toLowerCase();
+      const disallowed =
+        !host ||
+        host === 'localhost' ||
+        host.endsWith('.localhost') ||
+        host.endsWith('.local') ||
+        host.endsWith('.internal') ||
+        host.endsWith('.arpa') ||
+        /^\d{1,3}(\.\d{1,3}){3}$/.test(host) ||
+        host.includes(':');
+      if (candidate.protocol === 'https:' && !candidate.username && !candidate.password && !disallowed) {
+        parsed = candidate;
+      }
+    } catch {
+      parsed = null;
+    }
+    if (!parsed) return null;
+
+    const hostLower = parsed.hostname.trim().toLowerCase();
+    let customR2PublicHost = '';
+    try {
+      const cfg = await readIntegrationsConfig();
+      if (cfg.r2.publicUrl) {
+        customR2PublicHost = new URL(cfg.r2.publicUrl).hostname.trim().toLowerCase();
+      }
+    } catch {
+      customR2PublicHost = '';
+    }
+    const trustedR2 =
+      hostLower === 'vjemma-upload.piwantonny.workers.dev' ||
+      hostLower.endsWith('.r2.dev') ||
+      hostLower.endsWith('.r2.cloudflarestorage.com') ||
+      Boolean(customR2PublicHost && hostLower === customR2PublicHost);
+
+    if (trustedR2) return parsed;
+
+    const catalog = await loadCatalogAll().catch(() => null);
+    if (!catalog) return null;
+    const targetStr = parsed.toString();
+    const inMovies = catalog.movies.some((m) =>
+      ['video', 'videoUrl', 'downloadUrl', 'dataSaverVideo', 'dataSaverVideoUrl'].some(
+        (k) => String(m[k] || '').trim() === targetStr
+      )
+    );
+    const inEpisodes = catalog.episodes.some((ep) => {
+      if (!ep || typeof ep !== 'object') return false;
+      const rec = ep as Record<string, unknown>;
+      return ['video', 'videoUrl', 'downloadUrl', 'dataSaverVideo', 'dataSaverVideoUrl'].some(
+        (k) => String(rec[k] || '').trim() === targetStr
+      );
+    });
+    return inMovies || inEpisodes ? parsed : null;
+  };
+
+  router.get('/video/stream-check', async (req: ExpressRequest, res: ExpressResponse) => {
+    try {
+      if (!hasServerFfmpeg()) {
+        sendJson(req, res, { ok: true, available: false });
+        return;
+      }
+      const rawUrl = String(req.query.url || '').trim();
+      const rawItemId = String(req.query.itemId || '').trim();
+      if (!rawUrl || !/^https:\/\//i.test(rawUrl)) {
+        sendJson(req, res, { ok: true, available: false });
+        return;
+      }
+
+      const catalog = await loadCatalogAll(false).catch(() => null);
+      let matchedCatalogItem: Record<string, unknown> | null = null;
+      if (catalog && rawItemId) {
+        matchedCatalogItem =
+          catalog.movies.find((m) => String(m.id) === rawItemId) ||
+          (catalog.seasons.find(
+            (s) => s && typeof s === 'object' && String((s as Record<string, unknown>).id) === rawItemId
+          ) as Record<string, unknown> | undefined) ||
+          null;
+      }
+      const isItemFree = itemHasFreeTag(matchedCatalogItem);
+      const auth = await verifyAnyUserToken(req);
+      if (!auth.ok && !isItemFree) {
+        sendJson(req, res, { ok: false, available: false, error: 'Authentication required.' }, 401);
+        return;
+      }
+
+      const safeUrl = await validateSafeVideoStreamTarget(rawUrl);
+      if (!safeUrl) {
+        sendJson(req, res, { ok: true, available: false });
+        return;
+      }
+
+      const exp = Date.now() + 2 * 60 * 60 * 1000;
+      const secret = await getSharedSessionSecretBytes();
+      const sig = crypto
+        .createHmac('sha256', secret)
+        .update(`${safeUrl.toString()}|${exp}`)
+        .digest('hex');
+
+      const streamUrl = `/api/video/stream?url=${encodeURIComponent(safeUrl.toString())}&exp=${exp}&sig=${sig}`;
+      sendJson(req, res, { ok: true, available: true, streamUrl });
+    } catch {
+      sendJson(req, res, { ok: true, available: false });
+    }
+  });
+
+  router.get('/video/stream', async (req: ExpressRequest, res: ExpressResponse) => {
+    if (!hasServerFfmpeg()) {
+      sendJson(req, res, { ok: false, fallback: 'browser' }, 501);
+      return;
+    }
+
+    const rawUrl = String(req.query.url || '').trim();
+    const exp = Number(req.query.exp || 0);
+    const sig = String(req.query.sig || '').trim();
+    if (!rawUrl || !exp || Date.now() > exp || !sig) {
+      sendJson(req, res, { ok: false, error: 'Expired or invalid video stream token.' }, 403);
+      return;
+    }
+
+    const secret = await getSharedSessionSecretBytes();
+    const expectedSig = crypto
+      .createHmac('sha256', secret)
+      .update(`${rawUrl}|${exp}`)
+      .digest('hex');
+    const sigBuf = Buffer.from(sig, 'utf8');
+    const expBuf = Buffer.from(expectedSig, 'utf8');
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+      sendJson(req, res, { ok: false, error: 'Invalid video stream signature.' }, 403);
+      return;
+    }
+
+    const safeUrl = await validateSafeVideoStreamTarget(rawUrl);
+    if (!safeUrl) {
+      sendJson(req, res, { ok: false, error: 'Video source not authorized.' }, 403);
+      return;
+    }
+
+    const ffmpegProc = spawn(
+      'ffmpeg',
+      [
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-reconnect',
+        '1',
+        '-reconnect_streamed',
+        '1',
+        '-reconnect_delay_max',
+        '4',
+        '-i',
+        safeUrl.toString(),
+        '-map',
+        '0:v:0',
+        '-map',
+        '0:a:0?',
+        '-c:v',
+        'libx264',
+        '-preset',
+        'ultrafast',
+        '-tune',
+        'zerolatency',
+        '-crf',
+        '25',
+        '-pix_fmt',
+        'yuv420p',
+        '-c:a',
+        'aac',
+        '-b:a',
+        '128k',
+        '-ac',
+        '2',
+        '-f',
+        'mp4',
+        '-movflags',
+        'frag_keyframe+empty_moov+default_base_moof',
+        'pipe:1',
+      ],
+      { stdio: ['ignore', 'pipe', 'pipe'] }
+    );
+
+    let streamStarted = false;
+    let closed = false;
+    const cleanupProc = () => {
+      if (closed) return;
+      closed = true;
+      try {
+        ffmpegProc.kill('SIGKILL');
+      } catch {
+        // Ignore
+      }
+    };
+
+    res.on('close', cleanupProc);
+    ffmpegProc.stdout.on('data', (chunk: Buffer) => {
+      if (closed) return;
+      if (!streamStarted) {
+        streamStarted = true;
+        res.status(200);
+        res.setHeader('Content-Type', 'video/mp4');
+        res.setHeader('Cache-Control', 'private, no-store');
+      }
+      if (!res.write(chunk)) {
+        ffmpegProc.stdout.pause();
+      }
+    });
+    res.on('drain', () => {
+      if (!closed) {
+        ffmpegProc.stdout.resume();
+      }
+    });
+    ffmpegProc.stdout.on('end', () => {
+      if (!closed && !res.writableEnded) {
+        res.end();
+      }
+    });
+    ffmpegProc.on('error', () => {
+      cleanupProc();
+      if (!res.headersSent) {
+        sendJson(req, res, { ok: false, error: 'Video transcode failed.' }, 502);
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    });
+    ffmpegProc.on('close', (code) => {
+      if (!streamStarted && code !== 0 && !res.headersSent) {
+        sendJson(req, res, { ok: false, error: 'Unsupported or unreadable video stream.' }, 502);
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    });
   });
 
   // =========================================================================
@@ -4205,9 +4479,9 @@ export function createApiRouter(): express.Router {
   });
 
   // =========================================================================
-  // DIRECT BROWSER -> R2 PRESIGNED & 10MB MULTIPART CHUNKED UPLOAD ROUTES
+  // DIRECT BROWSER -> R2 PRESIGNED & 5MB MULTIPART CHUNKED UPLOAD ROUTES
   // =========================================================================
-  const MULTIPART_CHUNK_SIZE = 10 * 1024 * 1024; // 10 MiB per chunk (5GB = 500 parts)
+  const MULTIPART_CHUNK_SIZE = 5 * 1024 * 1024; // 5 MiB per chunk (S3/R2 minimum — fast low-internet resume)
 
   router.post('/upload/single-url', async (req: ExpressRequest, res: ExpressResponse) => {
     const auth = await verifyAdminToken(req);

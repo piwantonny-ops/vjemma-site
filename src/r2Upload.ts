@@ -11,8 +11,51 @@ const rawEnvBucket = (import.meta.env.VITE_R2_BUCKET || '').trim();
 export const R2_BUCKET_NAME =
   !rawEnvBucket || rawEnvBucket === 'vj-emma-movies' ? 'vjemma-movies' : rawEnvBucket;
 
-export const R2_CHUNK_SIZE = 10 * 1024 * 1024; // 10 MiB chunks (5GB = 500 parts)
+export const R2_CHUNK_SIZE = 5 * 1024 * 1024; // 5 MiB chunks (R2 S3 multipart minimum — faster resume on slow internet)
 export const R2_MAX_FILE_BYTES = 10 * 1024 * 1024 * 1024; // 10 GB max
+
+interface NetworkInformationLike {
+  saveData?: boolean;
+  effectiveType?: string;
+  downlink?: number;
+}
+
+export function getNetworkSaverHint(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const conn = (navigator as Navigator & { connection?: NetworkInformationLike }).connection;
+  if (!conn) return false;
+  if (conn.saveData) return true;
+  if (conn.effectiveType === 'slow-2g' || conn.effectiveType === '2g' || conn.effectiveType === '3g') {
+    return true;
+  }
+  if (typeof conn.downlink === 'number' && conn.downlink > 0 && conn.downlink < 1.5) {
+    return true;
+  }
+  return false;
+}
+
+function resolveAdaptiveUploadWorkers(remainingParts: number): number {
+  if (remainingParts <= 1) return 1;
+  if (typeof navigator === 'undefined') return Math.min(3, remainingParts);
+  const conn = (navigator as Navigator & { connection?: NetworkInformationLike }).connection;
+  if (conn) {
+    if (
+      conn.saveData ||
+      conn.effectiveType === 'slow-2g' ||
+      conn.effectiveType === '2g' ||
+      (typeof conn.downlink === 'number' && conn.downlink > 0 && conn.downlink < 1.5)
+    ) {
+      return Math.min(2, remainingParts);
+    }
+    if (conn.effectiveType === '3g' || (typeof conn.downlink === 'number' && conn.downlink < 5)) {
+      return Math.min(3, remainingParts);
+    }
+    if (conn.effectiveType === '4g' && typeof conn.downlink === 'number' && conn.downlink >= 8) {
+      return Math.min(4, remainingParts);
+    }
+  }
+  return Math.min(3, remainingParts);
+}
 
 const ALLOWED_EXTENSIONS = new Set([
   '.mp4',
@@ -20,6 +63,16 @@ const ALLOWED_EXTENSIONS = new Set([
   '.avi',
   '.mov',
   '.webm',
+  '.m4v',
+  '.flv',
+  '.wmv',
+  '.3gp',
+  '.ts',
+  '.ogg',
+  '.ogv',
+  '.mpeg',
+  '.mpg',
+  '.m3u8',
   '.mp3',
   '.jpg',
   '.jpeg',
@@ -87,7 +140,7 @@ export function validateUploadFile(file: File): string | null {
   const match = (file.name || '').trim().toLowerCase().match(/\.[a-z0-9]+$/);
   const ext = match ? match[0] : '';
   if (!ext || !ALLOWED_EXTENSIONS.has(ext)) {
-    return `Unsupported file format "${ext || 'unknown'}". Supported: .mp4, .mkv, .avi, .mov, .webm, .mp3, .jpg, .png, .webp.`;
+    return `Unsupported file format "${ext || 'unknown'}". Supported: .mp4, .mkv, .avi, .mov, .webm, .flv, .wmv, .3gp, .ts, .mp3, .jpg, .png, .webp.`;
   }
   return null;
 }
@@ -308,7 +361,7 @@ function putBlobViaXhr(
 
     const xhr = new XMLHttpRequest();
     xhr.open('PUT', url, true);
-    xhr.timeout = opts.timeoutMs ?? 180000;
+    xhr.timeout = opts.timeoutMs ?? 300000;
 
     if (opts.headers) {
       for (const [k, v] of Object.entries(opts.headers)) {
@@ -633,37 +686,79 @@ export async function uploadLargeFile(
     if (!completedMap.has(p)) missingParts.push(p);
   }
 
+  // Batch presign missing part URLs upfront (cuts hundreds of extra slow-network requests)
+  const presignedPartUrls = new Map<number, string>();
+  const prefetchPartUrls = async (partNums: number[]): Promise<void> => {
+    const needed = partNums.filter((n) => !presignedPartUrls.has(n));
+    for (let i = 0; i < needed.length; i += 60) {
+      if (options?.signal?.aborted) break;
+      const batch = needed.slice(i, i + 60);
+      try {
+        const res = await apiJsonPost<{ urls?: Record<string, string> }>(
+          '/api/r2/multipart/sign-parts',
+          { key, uploadId, partNumbers: batch },
+          options?.signal
+        );
+        if (res.urls) {
+          for (const [k, v] of Object.entries(res.urls)) {
+            const pNum = Number(k);
+            if (pNum > 0 && typeof v === 'string' && v) {
+              presignedPartUrls.set(pNum, v);
+            }
+          }
+        }
+      } catch {
+        // Non-fatal: single-part URL endpoint acts as automatic fallback
+        break;
+      }
+    }
+  };
+
+  if (missingParts.length > 0) {
+    await prefetchPartUrls(missingParts.slice(0, 120));
+  }
+
   let nextIdx = 0;
   let fatalError: unknown = null;
+
+  const getPartUploadUrl = async (partNumber: number, forceFresh: boolean): Promise<string> => {
+    if (!forceFresh) {
+      const cached = presignedPartUrls.get(partNumber);
+      if (cached) return cached;
+    }
+    const partTicket = await apiJsonPost<{ url: string }>(
+      '/api/upload/part-url',
+      { key, uploadId, partNumber },
+      options?.signal
+    );
+    if (!partTicket.url) {
+      throw new Error(`Missing presigned URL for part #${partNumber}`);
+    }
+    presignedPartUrls.set(partNumber, partTicket.url);
+    return partTicket.url;
+  };
 
   const uploadSinglePartWithRetry = async (partNumber: number): Promise<void> => {
     const start = (partNumber - 1) * effectiveChunk;
     const end = Math.min(file.size, start + effectiveChunk);
     const chunkBlob = file.slice(start, end);
 
-    // Initial attempt + 3 retries = up to 4 tries total
-    for (let attempt = 0; attempt <= 3; attempt++) {
+    // Initial attempt + 4 retries = up to 5 tries per 5MB chunk for unstable networks
+    for (let attempt = 0; attempt <= 4; attempt++) {
       if (options?.signal?.aborted) throw makeAbortError(options?.shouldPause?.());
       try {
-        const partTicket = await apiJsonPost<{ url: string }>(
-          '/api/upload/part-url',
-          { key, uploadId, partNumber },
-          options?.signal
-        );
-        if (!partTicket.url) {
-          throw new Error(`Missing presigned URL for part #${partNumber}`);
-        }
-
-        const res = await putBlobViaXhr(partTicket.url, chunkBlob, {
+        const uploadUrl = await getPartUploadUrl(partNumber, attempt > 0);
+        const res = await putBlobViaXhr(uploadUrl, chunkBlob, {
           signal: options?.signal,
           shouldPause: options?.shouldPause,
-          timeoutMs: 180000,
+          timeoutMs: 300000,
           onProgress: (loaded) => {
             inFlightLoaded.set(partNumber, loaded);
             emitProgress(partNumber);
           },
         });
         inFlightLoaded.delete(partNumber);
+        presignedPartUrls.delete(partNumber);
         completedMap.set(partNumber, {
           etag: res.etag,
           size: end - start,
@@ -673,17 +768,18 @@ export async function uploadLargeFile(
         return;
       } catch (err) {
         inFlightLoaded.delete(partNumber);
+        presignedPartUrls.delete(partNumber);
         if ((err as Error)?.name === 'AbortError' || (err as Error)?.name === 'PausedError') {
           throw err;
         }
-        if (attempt === 3) throw err;
-        await sleepWithSignal(1500 * (attempt + 1), options?.signal, options?.shouldPause);
+        if (attempt === 4) throw err;
+        await sleepWithSignal(Math.min(8000, 1400 * (attempt + 1)), options?.signal, options?.shouldPause);
       }
     }
   };
 
-  // Upload 3 parts in parallel
-  const workerCount = Math.min(3, missingParts.length);
+  // Adaptive concurrency (2 workers on slow/mobile networks, up to 4 on fast broadband)
+  const workerCount = resolveAdaptiveUploadWorkers(missingParts.length);
   const runners = Array.from({ length: workerCount }, async () => {
     while (!fatalError) {
       if (options?.signal?.aborted) throw makeAbortError(options?.shouldPause?.());

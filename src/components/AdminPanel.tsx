@@ -164,6 +164,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [posterRemoved, setPosterRemoved] = useState(false);
   const [uploadedPosterRef, setUploadedPosterRef] = useState('');
   const [uploadedVideoRef, setUploadedVideoRef] = useState('');
+  const [movieDataSaverLink, setMovieDataSaverLink] = useState('');
+  const [movieDataSaverUploading, setMovieDataSaverUploading] = useState(false);
+  const [movieDataSaverPct, setMovieDataSaverPct] = useState(0);
+  const [movieDataSaverStatus, setMovieDataSaverStatus] = useState('');
   const [uploadPct, setUploadPct] = useState(0);
   const [uploadStatus, setUploadStatus] = useState('Ready');
   const [uploadInProgress, setUploadInProgress] = useState(false);
@@ -176,6 +180,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [selectedVideoFile, setSelectedVideoFile] = useState<File | null>(null);
   const posterFileRef = useRef<HTMLInputElement | null>(null);
   const videoFileRef = useRef<HTMLInputElement | null>(null);
+  const movieDataSaverFileRef = useRef<HTMLInputElement | null>(null);
   const movieVideoLinkRef = useRef<HTMLInputElement | null>(null);
   const movieUploadAbortRef = useRef<AbortController | null>(null);
   const movieUploadPauseRef = useRef(false);
@@ -219,6 +224,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [episodeTitle, setEpisodeTitle] = useState('');
   const [episodeVideoLink, setEpisodeVideoLink] = useState('');
   const [uploadedEpisodeVideoRef, setUploadedEpisodeVideoRef] = useState('');
+  const [episodeDataSaverLink, setEpisodeDataSaverLink] = useState('');
+  const [episodeDataSaverUploading, setEpisodeDataSaverUploading] = useState(false);
+  const [episodeDataSaverPct, setEpisodeDataSaverPct] = useState(0);
+  const [episodeDataSaverStatus, setEpisodeDataSaverStatus] = useState('');
   const [selectedEpisodeFile, setSelectedEpisodeFile] = useState<File | null>(null);
   const [episodeFileName, setEpisodeFileName] = useState('');
   const [episodeUploadPct, setEpisodeUploadPct] = useState(0);
@@ -229,6 +238,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [episodeUploadTransferText, setEpisodeUploadTransferText] = useState('');
   const [episodeUploadError, setEpisodeUploadError] = useState('');
   const episodeVideoFileRef = useRef<HTMLInputElement | null>(null);
+  const episodeDataSaverFileRef = useRef<HTMLInputElement | null>(null);
   const episodeVideoLinkRef = useRef<HTMLInputElement | null>(null);
   const episodeUploadAbortRef = useRef<AbortController | null>(null);
   const episodeUploadPauseRef = useRef(false);
@@ -1020,6 +1030,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setMovieDescription('');
     setMoviePosterLink('');
     setMovieVideoLink('');
+    setMovieDataSaverLink('');
+    setMovieDataSaverUploading(false);
+    setMovieDataSaverPct(0);
+    setMovieDataSaverStatus('');
     setMoviePosterPreview('');
     setPosterRemoved(false);
     setUploadedPosterRef('');
@@ -1035,8 +1049,37 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setUploadFileNameText('No file selected');
     if (posterFileRef.current) posterFileRef.current.value = '';
     if (videoFileRef.current) videoFileRef.current.value = '';
+    if (movieDataSaverFileRef.current) movieDataSaverFileRef.current.value = '';
     if (settingsPosterFileRef.current) settingsPosterFileRef.current.value = '';
     if (settingsVideoFileRef.current) settingsVideoFileRef.current.value = '';
+  };
+
+  const handleMovieDataSaverFileUpload = async (file?: File | null) => {
+    if (!file || movieDataSaverUploading) return;
+    if (!state.isAdminLoggedIn) {
+      onNotify('Admin login required.');
+      return;
+    }
+    setMovieDataSaverUploading(true);
+    setMovieDataSaverPct(1);
+    setMovieDataSaverStatus(`Uploading Data Saver (${file.name})...`);
+    try {
+      const uploadedUrl = await uploadLargeFile(file, 'movies', (pct, _loaded, _total, meta) => {
+        setMovieDataSaverPct(pct);
+        setMovieDataSaverStatus(meta?.bannerText || `Uploading Data Saver: ${pct}%`);
+      });
+      setMovieDataSaverLink(uploadedUrl);
+      setMovieDataSaverPct(100);
+      setMovieDataSaverStatus('Data Saver 360p file ready! Click SAVE MOVIE.');
+      onNotify('Data Saver video uploaded! Click SAVE MOVIE.');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Data Saver upload failed.';
+      setMovieDataSaverStatus(`Error: ${msg}`);
+      onNotify(msg);
+    } finally {
+      setMovieDataSaverUploading(false);
+      if (movieDataSaverFileRef.current) movieDataSaverFileRef.current.value = '';
+    }
   };
 
   const commitMovieToState = async (posterUrl: string, videoUrl: string) => {
@@ -1049,6 +1092,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const cleanLabel = movieLabel.trim();
     const cleanPosterInput = sanitizeAssetUrl(posterUrl) || sanitizeAssetUrl(moviePosterLink.trim()) || uploadedPosterRef;
     const cleanVideoInput = sanitizeAssetUrl(videoUrl) || sanitizeAssetUrl(movieVideoLink.trim()) || uploadedVideoRef;
+    const cleanDataSaverInput = sanitizeAssetUrl(movieDataSaverLink.trim());
 
     const syncRes = await updateState((prev) => {
       if (editMovieId) {
@@ -1072,6 +1116,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   description: movieDescription.trim(),
                   poster: posterRemoved ? '' : cleanPosterInput || m.poster || '',
                   video: cleanVideoInput || m.video || '',
+                  dataSaverVideo: cleanDataSaverInput,
                 }
               : m
           ),
@@ -1096,6 +1141,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             description: movieDescription.trim(),
             poster: posterRemoved ? '' : posterUrl || '',
             video: videoUrl || '',
+            ...(cleanDataSaverInput ? { dataSaverVideo: cleanDataSaverInput } : {}),
             createdAt: Date.now(),
           },
           ...prev.movies,
@@ -1221,6 +1267,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setMovieDescription(m.description || '');
     setMoviePosterLink(m.poster || '');
     setMovieVideoLink(m.video || '');
+    setMovieDataSaverLink(m.dataSaverVideo || '');
+    setMovieDataSaverStatus(m.dataSaverVideo ? 'Data Saver 360p video attached' : '');
     setPosterRemoved(false);
     setUploadedPosterRef(m.poster || '');
     setUploadedVideoRef(m.video || '');
@@ -1516,6 +1564,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setEpisodeTitle('');
     setEpisodeVideoLink('');
     setUploadedEpisodeVideoRef('');
+    setEpisodeDataSaverLink('');
+    setEpisodeDataSaverUploading(false);
+    setEpisodeDataSaverPct(0);
+    setEpisodeDataSaverStatus('');
     setSelectedEpisodeFile(null);
     setEpisodeFileName('');
     setEpisodeUploadPct(0);
@@ -1526,6 +1578,35 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setEpisodeUploadTransferText('');
     setEpisodeUploadError('');
     if (episodeVideoFileRef.current) episodeVideoFileRef.current.value = '';
+    if (episodeDataSaverFileRef.current) episodeDataSaverFileRef.current.value = '';
+  };
+
+  const handleEpisodeDataSaverFileUpload = async (file?: File | null) => {
+    if (!file || episodeDataSaverUploading) return;
+    if (!state.isAdminLoggedIn) {
+      onNotify('Admin login required.');
+      return;
+    }
+    setEpisodeDataSaverUploading(true);
+    setEpisodeDataSaverPct(1);
+    setEpisodeDataSaverStatus(`Uploading Data Saver (${file.name})...`);
+    try {
+      const uploadedUrl = await uploadLargeFile(file, 'episodes', (pct, _loaded, _total, meta) => {
+        setEpisodeDataSaverPct(pct);
+        setEpisodeDataSaverStatus(meta?.bannerText || `Uploading Data Saver: ${pct}%`);
+      });
+      setEpisodeDataSaverLink(uploadedUrl);
+      setEpisodeDataSaverPct(100);
+      setEpisodeDataSaverStatus('Data Saver 360p episode ready! Click SAVE EPISODE.');
+      onNotify('Episode Data Saver video uploaded! Click SAVE EPISODE.');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Episode Data Saver upload failed.';
+      setEpisodeDataSaverStatus(`Error: ${msg}`);
+      onNotify(msg);
+    } finally {
+      setEpisodeDataSaverUploading(false);
+      if (episodeDataSaverFileRef.current) episodeDataSaverFileRef.current.value = '';
+    }
   };
 
   const handleEpisodeVideoFileChange = (fileOverride?: File | null) => {
@@ -1572,6 +1653,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const commitEpisodeToState = async (videoRef: string): Promise<boolean> => {
     const epNum = episodeNumber.trim();
     const title = episodeTitle.trim();
+    const cleanDataSaverEp = sanitizeAssetUrl(episodeDataSaverLink.trim());
     const syncRes = await updateState((prev) => {
       if (editEpisodeId) {
         return {
@@ -1584,6 +1666,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   episodeNumber: epNum,
                   title,
                   video: videoRef || ep.video,
+                  dataSaverVideo: cleanDataSaverEp,
                 }
               : ep
           ),
@@ -1599,6 +1682,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             episodeNumber: epNum,
             title,
             video: videoRef || '',
+            ...(cleanDataSaverEp ? { dataSaverVideo: cleanDataSaverEp } : {}),
           },
         ],
       };
@@ -3861,6 +3945,44 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   />
                 </div>
 
+                {/* OPTIONAL DATA SAVER / 360P LOW-INTERNET VIDEO */}
+                <div className="rounded-lg border border-emerald-500/35 bg-[#091214] p-2.5">
+                  <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-extrabold uppercase tracking-wide text-emerald-300">
+                      Data Saver / 360p Video (Optional · Fast Low-Internet)
+                    </span>
+                    <button
+                      type="button"
+                      disabled={movieDataSaverUploading || uploadInProgress}
+                      onClick={() => movieDataSaverFileRef.current?.click()}
+                      className="rounded-md border border-emerald-400/70 bg-emerald-700/80 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-600 disabled:opacity-60"
+                    >
+                      {movieDataSaverUploading
+                        ? `Uploading ${movieDataSaverPct}%...`
+                        : 'Upload 360p / Low-Data File'}
+                    </button>
+                    <input
+                      ref={movieDataSaverFileRef}
+                      type="file"
+                      accept="video/*,audio/*,.mp4,.mkv,.avi,.mov,.webm,.mp3,.m4v,.flv,.wmv,.3gp,.ts,.ogg,.ogv,.mpeg,.mpg"
+                      onChange={(e) => void handleMovieDataSaverFileUpload(e.target.files?.[0] || null)}
+                      className="hidden"
+                    />
+                  </div>
+                  <input
+                    type="url"
+                    value={movieDataSaverLink}
+                    onChange={(e) => setMovieDataSaverLink(e.target.value)}
+                    placeholder="Optional low-MB 360p R2 URL for 2G/3G users..."
+                    className={inputCls}
+                  />
+                  {movieDataSaverStatus && (
+                    <div className="mt-1 text-[11px] font-semibold text-emerald-300">
+                      {movieDataSaverStatus}
+                    </div>
+                  )}
+                </div>
+
                 {/* UPLOAD PROGRESS BAR */}
                 <div
                   className={`rounded-xl border p-3 transition-colors ${
@@ -3899,7 +4021,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                               ? 'R2 UPLOAD FAILED'
                               : movieUploadReady
                                 ? 'VIDEO READY IN R2 — CLICK SAVE MOVIE'
-                                : 'DIRECT 10MB CHUNKED R2 UPLOADER (UP TO 10GB)'}
+                                : 'SMART 5MB ADAPTIVE R2 UPLOADER (LOW-INTERNET READY)'}
                       </span>
                     </div>
                     {uploadInProgress ? (
@@ -4679,6 +4801,44 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   />
                 </div>
 
+                {/* OPTIONAL EPISODE DATA SAVER / 360P VIDEO */}
+                <div className="rounded-lg border border-emerald-500/35 bg-[#091214] p-2.5">
+                  <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-extrabold uppercase tracking-wide text-emerald-300">
+                      Episode Data Saver / 360p Video (Optional)
+                    </span>
+                    <button
+                      type="button"
+                      disabled={episodeDataSaverUploading || episodeUploadInProgress}
+                      onClick={() => episodeDataSaverFileRef.current?.click()}
+                      className="rounded-md border border-emerald-400/70 bg-emerald-700/80 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-600 disabled:opacity-60"
+                    >
+                      {episodeDataSaverUploading
+                        ? `Uploading ${episodeDataSaverPct}%...`
+                        : 'Upload 360p / Low-Data File'}
+                    </button>
+                    <input
+                      ref={episodeDataSaverFileRef}
+                      type="file"
+                      accept="video/*,audio/*,.mp4,.mkv,.avi,.mov,.webm,.mp3,.m4v,.flv,.wmv,.3gp,.ts,.ogg,.ogv,.mpeg,.mpg"
+                      onChange={(e) => void handleEpisodeDataSaverFileUpload(e.target.files?.[0] || null)}
+                      className="hidden"
+                    />
+                  </div>
+                  <input
+                    type="url"
+                    value={episodeDataSaverLink}
+                    onChange={(e) => setEpisodeDataSaverLink(e.target.value)}
+                    placeholder="Optional low-MB 360p R2 URL for slow connections..."
+                    className={inputCls}
+                  />
+                  {episodeDataSaverStatus && (
+                    <div className="mt-1 text-[11px] font-semibold text-emerald-300">
+                      {episodeDataSaverStatus}
+                    </div>
+                  )}
+                </div>
+
                 {/* EPISODE R2 UPLOAD PROGRESS BAR */}
                 <div
                   className={`rounded-xl border p-3 transition-colors ${
@@ -4717,7 +4877,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                               ? 'R2 UPLOAD FAILED'
                               : episodeUploadReady
                                 ? 'EPISODE READY IN R2 — CLICK SAVE EPISODE'
-                                : 'SERIES EPISODE DIRECT 10MB R2 UPLOADER (UP TO 10GB)'}
+                                : 'SERIES EPISODE SMART 5MB ADAPTIVE R2 UPLOADER'}
                       </span>
                     </div>
                     {episodeUploadInProgress ? (
@@ -4851,6 +5011,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             setEpisodeTitle(ep.title);
                             setEpisodeVideoLink(ep.video || '');
                             setUploadedEpisodeVideoRef(ep.video || '');
+                            setEpisodeDataSaverLink(ep.dataSaverVideo || '');
+                            setEpisodeDataSaverStatus(ep.dataSaverVideo ? 'Data Saver 360p episode attached' : '');
                             setSelectedEpisodeFile(null);
                             setEpisodeUploadPct(ep.video ? 100 : 0);
                             setEpisodeUploadReady(Boolean(ep.video));

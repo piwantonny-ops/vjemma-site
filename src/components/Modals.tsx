@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import Plyr from 'plyr';
 import 'plyr/dist/plyr.css';
 import Hls from 'hls.js';
+import mpegts from 'mpegts.js';
 import {
   X,
   Play,
@@ -36,6 +37,8 @@ import {
   Bookmark,
   ThumbsUp,
   Trophy,
+  Mail,
+  Send,
 } from 'lucide-react';
 import {
   checkAdminServerStatus,
@@ -59,6 +62,7 @@ import {
   triggerUrlDownloadOnly,
   useResolvedMedia,
 } from '../storage';
+import { getNetworkSaverHint } from '../r2Upload';
 import type {
   AppNotification,
   AppSettings,
@@ -1268,6 +1272,7 @@ export const MovieDetailsModal: React.FC<MovieDetailsModalProps> = ({
   onLike,
   onToggleMyList,
   onToggleComingSoonNotify,
+  onShare,
   onOpenComments,
   onRequireVvipUpgrade,
   onNotify,
@@ -1278,12 +1283,18 @@ export const MovieDetailsModal: React.FC<MovieDetailsModalProps> = ({
   const [selectedQuality, setSelectedQuality] = useState<string>('720p');
   const [downloadingSelected, setDownloadingSelected] = useState(false);
 
+  const hasLowDataSource = Boolean(
+    movie?.dataSaverVideo ||
+      (season && episodes.some((ep) => ep.seasonId === season.id && Boolean(ep.dataSaverVideo)))
+  );
+
   useEffect(() => {
     setActiveSeasonId(season?.id || '');
     setEpisodeMode('download');
     setSelectedEpIds([]);
     setDownloadingSelected(false);
-  }, [season?.id, movie?.id]);
+    setSelectedQuality(hasLowDataSource && getNetworkSaverHint() ? 'Data Saver' : '720p');
+  }, [season?.id, movie?.id, hasLowDataSource]);
 
   const seriesKey = (season?.seriesTitle || '').trim().toLowerCase();
   const matchingSeasons = season
@@ -1325,10 +1336,6 @@ export const MovieDetailsModal: React.FC<MovieDetailsModalProps> = ({
   const duration = movie ? movie.duration : currentSeason?.duration;
   const actors = movie ? movie.actors : currentSeason?.actors;
   const description = movie ? movie.description : currentSeason?.description;
-
-  const whatsappShareUrl = `https://wa.me/?text=${encodeURIComponent(
-    `Watch "${displayTitle}" on VJ Emma (${typeof window !== 'undefined' ? window.location.origin : 'https://vjemma.site'})`
-  )}`;
 
   const seasonEpisodes = currentSeason
     ? episodes
@@ -1477,15 +1484,14 @@ export const MovieDetailsModal: React.FC<MovieDetailsModalProps> = ({
               <Bookmark className={`h-3.5 w-3.5 ${isInMyList ? 'fill-rose-400' : ''}`} />
               <span>{isInMyList ? 'Saved' : 'My List'}</span>
             </button>
-            <a
-              href={whatsappShareUrl}
-              target="_blank"
-              rel="noopener noreferrer"
+            <button
+              type="button"
+              onClick={() => onShare(activeItem.id)}
               className="flex min-h-[38px] items-center justify-center gap-1 text-xs font-bold text-emerald-300 hover:text-emerald-200"
             >
               <Share2 className="h-3.5 w-3.5" />
-              <span>WhatsApp</span>
-            </a>
+              <span>Share</span>
+            </button>
             <button
               type="button"
               onClick={() => onOpenComments(activeItem.id)}
@@ -1514,7 +1520,14 @@ export const MovieDetailsModal: React.FC<MovieDetailsModalProps> = ({
           {movie && (
             <div className="space-y-3 pt-1">
               <div>
-                <div className="mb-1.5 text-xs font-bold text-white/85">Select Quality</div>
+                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-white/85">
+                  <span>Select Quality</span>
+                  {hasLowDataSource && (
+                    <span className="text-[11px] font-extrabold text-emerald-300">
+                      360p / Data Saver file ready
+                    </span>
+                  )}
+                </div>
                 <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-5">
                   {QUALITY_OPTIONS.map((q) => {
                     const active = selectedQuality === q;
@@ -1824,12 +1837,44 @@ function isDirectVideoFile(url: string): boolean {
   return /\.(mp4|mkv|avi|mov|webm|m4v|flv|wmv|3gp|ts|ogg|ogv|mpeg|mpg|m3u8)(\?|#|$)/i.test(url);
 }
 
-function isMkvOrAviUrl(url: string): boolean {
-  return /\.(mkv|avi)(\?|#|$)/i.test((url || '').trim());
-}
-
 function isHlsStreamUrl(url: string): boolean {
   return /\.m3u8(\?|#|$)/i.test((url || '').trim());
+}
+
+function isMpegTsOrFlvUrl(url: string): boolean {
+  return /\.(flv|ts|m2ts)(\?|#|$)/i.test((url || '').trim());
+}
+
+function extractVideoExtForConverter(url: string): string {
+  const clean = (url || '').split(/[?#]/)[0].trim().toLowerCase();
+  const match = clean.match(/\.(mp4|mkv|avi|mov|webm|m4v|flv|wmv|3gp|ts|m2ts|ogg|ogv|mpeg|mpg)$/);
+  return match ? match[0] : '.mkv';
+}
+
+function probeBrowserVideoCanPlay(blobUrl: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const probe = document.createElement('video');
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      probe.removeAttribute('src');
+      probe.load();
+      resolve(ok);
+    };
+    const timer = window.setTimeout(() => finish(false), 6000);
+    probe.muted = true;
+    probe.preload = 'metadata';
+    probe.onloadedmetadata = () => {
+      window.clearTimeout(timer);
+      finish(probe.videoWidth > 0 || probe.duration > 0);
+    };
+    probe.onerror = () => {
+      window.clearTimeout(timer);
+      finish(false);
+    };
+    probe.src = blobUrl;
+  });
 }
 
 export const PlayerModal: React.FC<PlayerModalProps> = ({
@@ -1843,26 +1888,39 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const plyrRef = useRef<Plyr | null>(null);
   const hlsRef = useRef<Hls | null>(null);
+  const mpegtsRef = useRef<ReturnType<typeof mpegts.createPlayer> | null>(null);
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const subInputRef = useRef<HTMLInputElement | null>(null);
+
+  const triedServerStreamRef = useRef(false);
+  const triedWasmRef = useRef(false);
+  const convertingRef = useRef(false);
 
   const [enlarged, setEnlarged] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
   const [playbackSpeed, setPlaybackSpeed] = useState(1);
+  const [preferDataSaver, setPreferDataSaver] = useState(false);
   const [videoPlaybackError, setVideoPlaybackError] = useState(false);
-  const [isMkvCompatFormat, setIsMkvCompatFormat] = useState(false);
+  const [serverTranscodeUrl, setServerTranscodeUrl] = useState<string | null>(null);
   const [transmuxedUrl, setTransmuxedUrl] = useState<string | null>(null);
   const [transmuxBusy, setTransmuxBusy] = useState(false);
+  const [transmuxPct, setTransmuxPct] = useState(0);
   const [transmuxStatus, setTransmuxStatus] = useState('');
   const [resumedBanner, setResumedBanner] = useState('');
   const [subtitleBlobUrl, setSubtitleBlobUrl] = useState<string>('');
   const [subtitleLabel, setSubtitleLabel] = useState<string>('');
   const [downloadingNow, setDownloadingNow] = useState(false);
 
-  const ytEmbed = media ? getYouTubeEmbedUrl(media.videoUrl) : null;
-  const useIframe = Boolean(media && (ytEmbed || (media.isLive && !isDirectVideoFile(media.videoUrl))));
-  const iframeSrc = ytEmbed || media?.videoUrl || '';
-  const activeVideoSrc = transmuxedUrl || media?.videoUrl || '';
+  const hasDataSaverUrl = Boolean(media?.dataSaverVideoUrl);
+  const chosenBaseUrl =
+    preferDataSaver && media?.dataSaverVideoUrl ? media.dataSaverVideoUrl : media?.videoUrl || '';
+
+  const ytEmbed = chosenBaseUrl ? getYouTubeEmbedUrl(chosenBaseUrl) : null;
+  const useIframe = Boolean(
+    media && (ytEmbed || (media.isLive && !isDirectVideoFile(chosenBaseUrl)))
+  );
+  const iframeSrc = ytEmbed || chosenBaseUrl || '';
+  const activeVideoSrc = serverTranscodeUrl || transmuxedUrl || chosenBaseUrl || '';
 
   useEffect(() => {
     return () => {
@@ -1876,11 +1934,17 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   }, [transmuxedUrl, subtitleBlobUrl]);
 
   useEffect(() => {
+    triedServerStreamRef.current = false;
+    triedWasmRef.current = false;
+    convertingRef.current = false;
+
     setVideoPlaybackError(false);
     setResumedBanner('');
     setTransmuxStatus('');
     setTransmuxBusy(false);
+    setTransmuxPct(0);
     setPlaybackSpeed(1);
+    setServerTranscodeUrl(null);
     setTransmuxedUrl((prev) => {
       if (prev && prev.startsWith('blob:')) URL.revokeObjectURL(prev);
       return null;
@@ -1894,12 +1958,244 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
     if (!media) {
       setEnlarged(false);
       setIsPlaying(false);
-      setIsMkvCompatFormat(false);
+      setPreferDataSaver(false);
       return;
     }
 
-    setIsMkvCompatFormat(isMkvOrAviUrl(media.videoUrl));
+    setPreferDataSaver(Boolean(media.dataSaverVideoUrl && getNetworkSaverHint()));
   }, [media]);
+
+  const runBrowserFfmpegConvert = async (targetUrl: string) => {
+    if (convertingRef.current || !targetUrl) return;
+    convertingRef.current = true;
+    triedWasmRef.current = true;
+    setTransmuxBusy(true);
+    setVideoPlaybackError(false);
+    setTransmuxPct(4);
+    setTransmuxStatus('Preparing video format for direct in-site playback...');
+
+    try {
+      const [{ FFmpeg }, { fetchFile, toBlobURL }] = await Promise.all([
+        import('@ffmpeg/ffmpeg'),
+        import('@ffmpeg/util'),
+      ]);
+      const ffmpeg = new FFmpeg();
+      let passMode: 'copy' | 'transcode' = 'copy';
+
+      ffmpeg.on('progress', ({ progress }) => {
+        const raw = Math.min(0.99, Math.max(0.02, progress || 0));
+        const mapped =
+          passMode === 'copy'
+            ? Math.round(25 + raw * 35)
+            : Math.round(35 + raw * 62);
+        setTransmuxPct(mapped);
+        setTransmuxStatus(
+          passMode === 'copy'
+            ? `Optimizing video container for browser (${mapped}%)...`
+            : `Converting video codec for browser (${mapped}%)...`
+        );
+      });
+
+      setTransmuxPct(10);
+      setTransmuxStatus('Loading in-site video decoder...');
+      const cdns = [
+        'https://unpkg.com/@ffmpeg/core@0.12.6/dist/esm',
+        'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.6/dist/esm',
+      ];
+      let coreLoaded = false;
+      for (const baseURL of cdns) {
+        try {
+          await ffmpeg.load({
+            coreURL: await toBlobURL(`${baseURL}/ffmpeg-core.js`, 'text/javascript'),
+            wasmURL: await toBlobURL(`${baseURL}/ffmpeg-core.wasm`, 'application/wasm'),
+          });
+          coreLoaded = true;
+          break;
+        } catch {
+          // Try next CDN
+        }
+      }
+      if (!coreLoaded) {
+        throw new Error('Could not initialize browser video decoder.');
+      }
+
+      setTransmuxPct(18);
+      setTransmuxStatus('Fetching video stream for in-site playback...');
+      let inputBytes: Uint8Array;
+      try {
+        inputBytes = await fetchFile(targetUrl);
+      } catch {
+        const proxyUrl = `/api/download?url=${encodeURIComponent(targetUrl)}&filename=stream${extractVideoExtForConverter(targetUrl)}`;
+        inputBytes = await fetchFile(proxyUrl);
+      }
+
+      const inExt = extractVideoExtForConverter(targetUrl);
+      const inName = `input${inExt}`;
+      await ffmpeg.writeFile(inName, inputBytes);
+
+      const toMp4BlobUrl = (data: Uint8Array | string): string => {
+        if (data instanceof Uint8Array) {
+          const ab = new ArrayBuffer(data.byteLength);
+          new Uint8Array(ab).set(data);
+          return URL.createObjectURL(new Blob([ab], { type: 'video/mp4' }));
+        }
+        return URL.createObjectURL(new Blob([String(data)], { type: 'video/mp4' }));
+      };
+
+      // Pass 1: Fast remux when video/audio codecs are already H.264/AAC
+      let playableBlobUrl: string | null = null;
+      passMode = 'copy';
+      setTransmuxPct(26);
+      setTransmuxStatus('Optimizing video container for direct playback...');
+      try {
+        const copyCode = await ffmpeg.exec([
+          '-i',
+          inName,
+          '-map',
+          '0:v:0',
+          '-map',
+          '0:a:0?',
+          '-c',
+          'copy',
+          '-movflags',
+          '+faststart',
+          'out_copy.mp4',
+        ]);
+        if (copyCode === 0) {
+          const copyData = await ffmpeg.readFile('out_copy.mp4');
+          const candidateUrl = toMp4BlobUrl(copyData);
+          const ok = await probeBrowserVideoCanPlay(candidateUrl);
+          if (ok) {
+            playableBlobUrl = candidateUrl;
+          } else {
+            URL.revokeObjectURL(candidateUrl);
+          }
+        }
+      } catch {
+        // Proceed to full codec conversion
+      }
+
+      // Pass 2: Full H.264 + AAC browser transcode for AVI/WMV/FLV/DivX/AC3/DTS/3GP/MPEG
+      if (!playableBlobUrl) {
+        passMode = 'transcode';
+        setTransmuxPct(38);
+        setTransmuxStatus('Converting video codec for direct in-site playback...');
+        const transCode = await ffmpeg.exec([
+          '-i',
+          inName,
+          '-map',
+          '0:v:0',
+          '-map',
+          '0:a:0?',
+          '-c:v',
+          'libx264',
+          '-preset',
+          'ultrafast',
+          '-tune',
+          'zerolatency',
+          '-crf',
+          '28',
+          '-pix_fmt',
+          'yuv420p',
+          '-c:a',
+          'aac',
+          '-b:a',
+          '96k',
+          '-ac',
+          '2',
+          '-movflags',
+          '+faststart',
+          'output.mp4',
+        ]);
+        if (transCode !== 0) {
+          throw new Error('Could not decode this video format in browser.');
+        }
+        const outData = await ffmpeg.readFile('output.mp4');
+        playableBlobUrl = toMp4BlobUrl(outData);
+      }
+
+      setTransmuxedUrl((prev) => {
+        if (prev && prev.startsWith('blob:')) URL.revokeObjectURL(prev);
+        return playableBlobUrl;
+      });
+      setVideoPlaybackError(false);
+      setTransmuxStatus('');
+      setTransmuxPct(100);
+      onNotify('Video ready! Playing directly in site player.');
+    } catch {
+      setVideoPlaybackError(true);
+      setTransmuxStatus('Could not decode this video stream cleanly. Try Retry or Download below.');
+    } finally {
+      convertingRef.current = false;
+      setTransmuxBusy(false);
+    }
+  };
+
+  const triggerAutomaticInSiteFallback = async () => {
+    if (!media || !chosenBaseUrl || convertingRef.current) return;
+
+    // Tier 1: Server-side instant FFmpeg stream transcode (if host OS has ffmpeg)
+    if (
+      !triedServerStreamRef.current &&
+      !serverTranscodeUrl &&
+      !transmuxedUrl &&
+      /^https:\/\//i.test(chosenBaseUrl)
+    ) {
+      triedServerStreamRef.current = true;
+      convertingRef.current = true;
+      setTransmuxBusy(true);
+      setVideoPlaybackError(false);
+      setTransmuxPct(15);
+      setTransmuxStatus('Adapting video format for direct in-site playback...');
+      try {
+        let authTok = '';
+        try {
+          authTok =
+            window.localStorage.getItem('vjemma_token') ||
+            window.sessionStorage.getItem('vjemma_token') ||
+            '';
+        } catch {
+          authTok = '';
+        }
+        const checkRes = await fetch(
+          `/api/video/stream-check?url=${encodeURIComponent(chosenBaseUrl)}&itemId=${encodeURIComponent(
+            media.itemId || ''
+          )}`,
+          {
+            method: 'GET',
+            credentials: 'include',
+            cache: 'no-store',
+            headers: authTok ? { Authorization: `Bearer ${authTok}` } : undefined,
+          }
+        );
+        const checkJson = (await checkRes.json().catch(() => ({}))) as {
+          ok?: boolean;
+          available?: boolean;
+          streamUrl?: string;
+        };
+        if (checkJson.ok && checkJson.available && checkJson.streamUrl) {
+          convertingRef.current = false;
+          setTransmuxBusy(false);
+          setTransmuxStatus('');
+          setServerTranscodeUrl(checkJson.streamUrl);
+          return;
+        }
+      } catch {
+        // Proceed straight to browser converter
+      }
+      convertingRef.current = false;
+    }
+
+    // Tier 2: Browser WASM FFmpeg conversion (works on any host/serverless deployment)
+    if (!triedWasmRef.current && !transmuxedUrl) {
+      await runBrowserFfmpegConvert(chosenBaseUrl);
+      return;
+    }
+
+    setTransmuxBusy(false);
+    setVideoPlaybackError(true);
+    setIsPlaying(false);
+  };
 
   useEffect(() => {
     if (!media || useIframe || !canDownload) return;
@@ -1910,6 +2206,14 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
     if (hlsRef.current) {
       hlsRef.current.destroy();
       hlsRef.current = null;
+    }
+    if (mpegtsRef.current) {
+      try {
+        mpegtsRef.current.destroy();
+      } catch {
+        // Ignore
+      }
+      mpegtsRef.current = null;
     }
     if (plyrRef.current) {
       try {
@@ -1946,7 +2250,9 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
     });
     plyrRef.current = plyr;
 
-    if (isHlsStreamUrl(activeVideoSrc)) {
+    const isDirectConverted = Boolean(serverTranscodeUrl || transmuxedUrl);
+
+    if (!isDirectConverted && isHlsStreamUrl(activeVideoSrc)) {
       if (Hls.isSupported()) {
         const hls = new Hls({
           enableWorker: true,
@@ -1957,14 +2263,37 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
         hls.attachMedia(videoEl);
         hls.on(Hls.Events.ERROR, (_ev, data) => {
           if (data.fatal) {
-            setVideoPlaybackError(true);
             setIsPlaying(false);
+            void triggerAutomaticInSiteFallback();
           }
         });
       } else if (videoEl.canPlayType('application/vnd.apple.mpegurl')) {
         videoEl.src = activeVideoSrc;
       } else {
-        setVideoPlaybackError(true);
+        void triggerAutomaticInSiteFallback();
+      }
+    } else if (!isDirectConverted && isMpegTsOrFlvUrl(activeVideoSrc) && mpegts.isSupported()) {
+      try {
+        const tsType = /\.flv(\?|#|$)/i.test(activeVideoSrc) ? 'flv' : 'mpegts';
+        const player = mpegts.createPlayer(
+          { type: tsType, url: activeVideoSrc, isLive: Boolean(media.isLive) },
+          { enableWorker: true }
+        );
+        mpegtsRef.current = player;
+        player.attachMediaElement(videoEl);
+        player.load();
+        player.on(mpegts.Events.ERROR, () => {
+          try {
+            player.destroy();
+          } catch {
+            // Ignore
+          }
+          if (mpegtsRef.current === player) mpegtsRef.current = null;
+          setIsPlaying(false);
+          void triggerAutomaticInSiteFallback();
+        });
+      } catch {
+        videoEl.src = activeVideoSrc;
       }
     } else {
       videoEl.src = activeVideoSrc;
@@ -1973,17 +2302,24 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
     let cancelled = false;
     let restoredOnce = false;
     let lastSaveAt = 0;
-    const remoteSavedPromise = !media.isLive ? fetchWatchProgress(media.videoUrl) : Promise.resolve(0);
+    const progressKey = media.videoUrl;
+    const remoteSavedPromise = !media.isLive ? fetchWatchProgress(progressKey) : Promise.resolve(0);
 
     const onLoadedMetadata = async () => {
       setVideoPlaybackError(false);
-      setIsMkvCompatFormat(false);
+      setTransmuxBusy(false);
+      setTransmuxStatus('');
       if (!restoredOnce && !media.isLive) {
         restoredOnce = true;
         const savedPos = await remoteSavedPromise;
         if (cancelled) return;
         const dur = Number(videoEl.duration || 0);
-        if (videoEl.currentTime < 5 && savedPos > 5 && (!dur || savedPos < dur - 12)) {
+        if (
+          Number.isFinite(dur) &&
+          videoEl.currentTime < 5 &&
+          savedPos > 5 &&
+          (!dur || savedPos < dur - 12)
+        ) {
           try {
             videoEl.currentTime = savedPos;
             setResumedBanner(`Resumed from ${formatTimeShort(savedPos)}`);
@@ -2011,25 +2347,27 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
       const now = Date.now();
       if (now - lastSaveAt >= 5000 && videoEl.currentTime > 3) {
         lastSaveAt = now;
-        void saveWatchProgress(media.videoUrl, videoEl.currentTime, videoEl.duration || 0, progressMeta);
+        void saveWatchProgress(progressKey, videoEl.currentTime, videoEl.duration || 0, progressMeta);
       }
     };
 
     const onPlay = () => {
       setVideoPlaybackError(false);
+      setTransmuxBusy(false);
       setIsPlaying(true);
     };
 
     const onPause = () => {
       setIsPlaying(false);
       if (!media.isLive && videoEl.currentTime > 3) {
-        void saveWatchProgress(media.videoUrl, videoEl.currentTime, videoEl.duration || 0, progressMeta);
+        void saveWatchProgress(progressKey, videoEl.currentTime, videoEl.duration || 0, progressMeta);
       }
     };
 
     const onError = () => {
-      setVideoPlaybackError(true);
+      if (cancelled) return;
       setIsPlaying(false);
+      void triggerAutomaticInSiteFallback();
     };
 
     videoEl.addEventListener('loadedmetadata', onLoadedMetadata);
@@ -2041,7 +2379,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
     return () => {
       cancelled = true;
       if (!media.isLive && videoEl.currentTime > 3) {
-        void saveWatchProgress(media.videoUrl, videoEl.currentTime, videoEl.duration || 0, progressMeta);
+        void saveWatchProgress(progressKey, videoEl.currentTime, videoEl.duration || 0, progressMeta);
       }
       videoEl.removeEventListener('loadedmetadata', onLoadedMetadata);
       videoEl.removeEventListener('timeupdate', onTimeUpdate);
@@ -2052,6 +2390,14 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
         hlsRef.current.destroy();
         hlsRef.current = null;
       }
+      if (mpegtsRef.current) {
+        try {
+          mpegtsRef.current.destroy();
+        } catch {
+          // Ignore
+        }
+        mpegtsRef.current = null;
+      }
       if (plyrRef.current) {
         try {
           plyrRef.current.destroy();
@@ -2061,6 +2407,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
         plyrRef.current = null;
       }
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [media, useIframe, canDownload, activeVideoSrc]);
 
   const handleClose = () => {
@@ -2116,6 +2463,40 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
     if (plyrRef.current) plyrRef.current.speed = nextSpeed;
   };
 
+  const toggleQualityMode = () => {
+    if (!media?.dataSaverVideoUrl) return;
+    const nextSaver = !preferDataSaver;
+    triedServerStreamRef.current = false;
+    triedWasmRef.current = false;
+    convertingRef.current = false;
+    setVideoPlaybackError(false);
+    setTransmuxBusy(false);
+    setTransmuxStatus('');
+    setServerTranscodeUrl(null);
+    setTransmuxedUrl((prev) => {
+      if (prev && prev.startsWith('blob:')) URL.revokeObjectURL(prev);
+      return null;
+    });
+    setPreferDataSaver(nextSaver);
+    onNotify(nextSaver ? 'Switched to Data Saver (360p) mode' : 'Switched to HD video');
+  };
+
+  const retryInSitePlayback = () => {
+    triedServerStreamRef.current = false;
+    triedWasmRef.current = false;
+    convertingRef.current = false;
+    setVideoPlaybackError(false);
+    setTransmuxStatus('');
+    setServerTranscodeUrl(null);
+    setTransmuxedUrl((prev) => {
+      if (prev && prev.startsWith('blob:')) URL.revokeObjectURL(prev);
+      return null;
+    });
+    if (chosenBaseUrl) {
+      void runBrowserFfmpegConvert(chosenBaseUrl);
+    }
+  };
+
   const togglePictureInPicture = async () => {
     const videoEl = videoRef.current as (HTMLVideoElement & {
       requestPictureInPicture?: () => Promise<void>;
@@ -2161,81 +2542,30 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
     }
   };
 
-  const handleFfmpegTransmuxMkv = async () => {
-    if (!media?.videoUrl || transmuxBusy) return;
-    setTransmuxBusy(true);
-    setTransmuxStatus('Loading converter engine...');
-    try {
-      const [{ FFmpeg }, { fetchFile, toBlobURL }] = await Promise.all([
-        import('@ffmpeg/ffmpeg'),
-        import('@ffmpeg/util'),
-      ]);
-      const ffmpeg = new FFmpeg();
-      ffmpeg.on('progress', ({ progress }) => {
-        const pct = Math.min(99, Math.max(1, Math.round((progress || 0) * 100)));
-        setTransmuxStatus(`Converting MKV/AVI to MP4: ${pct}%`);
-      });
-
-      const baseURL = 'https://unpkg.com/@ffmpeg/core@0.12.6/dist/esm';
-      await ffmpeg.load({
-        coreURL: await toBlobURL(`${baseURL}/ffmpeg-core.js`, 'text/javascript'),
-        wasmURL: await toBlobURL(`${baseURL}/ffmpeg-core.wasm`, 'application/wasm'),
-      });
-
-      setTransmuxStatus('Fetching movie stream for browser conversion...');
-      const inExt = isMkvOrAviUrl(media.videoUrl)
-        ? media.videoUrl.match(/\.(mkv|avi)/i)?.[0]?.toLowerCase() || '.mkv'
-        : '.mkv';
-      const inName = `input${inExt}`;
-      await ffmpeg.writeFile(inName, await fetchFile(media.videoUrl));
-
-      setTransmuxStatus('Converting video container to MP4...');
-      await ffmpeg.exec(['-i', inName, '-c', 'copy', '-movflags', 'faststart', 'output.mp4']);
-      const data = await ffmpeg.readFile('output.mp4');
-      let mp4Blob: Blob;
-      if (data instanceof Uint8Array) {
-        const ab = new ArrayBuffer(data.byteLength);
-        new Uint8Array(ab).set(data);
-        mp4Blob = new Blob([ab], { type: 'video/mp4' });
-      } else {
-        mp4Blob = new Blob([String(data)], { type: 'video/mp4' });
-      }
-      const blobUrl = URL.createObjectURL(mp4Blob);
-      setTransmuxedUrl(blobUrl);
-      setIsMkvCompatFormat(false);
-      setVideoPlaybackError(false);
-      setTransmuxStatus('');
-      onNotify('Converted! Playing video now.');
-    } catch {
-      setTransmuxStatus('Browser conversion unavailable for this file size/codec. Use VLC / MX Player or Download below.');
-    } finally {
-      setTransmuxBusy(false);
-    }
-  };
-
   const handleDownload = async () => {
     if (!canDownload) {
       onNotify('Pay to Download: Subscribe to unlock downloads.');
       onRequireVipPay?.();
       return;
     }
-    if (!media?.videoUrl) {
+    const targetUrl = chosenBaseUrl || media?.videoUrl || '';
+    if (!targetUrl) {
       onNotify('Download unavailable.');
       return;
     }
-    if (getYouTubeEmbedUrl(media.videoUrl)) {
+    if (getYouTubeEmbedUrl(targetUrl)) {
       onNotify('Direct download is only available for uploaded video files.');
       return;
     }
-    if (onDownloadMedia) {
-      await onDownloadMedia(media);
+    if (onDownloadMedia && !preferDataSaver) {
+      await onDownloadMedia(media!);
       return;
     }
     if (downloadingNow) return;
     setDownloadingNow(true);
     try {
-      const safeFile = media.fileName || `${media.title || 'vj-emma-video'}.mp4`;
-      const res = await requestPresignedDownloadUrl(media.videoUrl, safeFile);
+      const safeFile = media?.fileName || `${media?.title || 'vj-emma-video'}.mp4`;
+      const res = await requestPresignedDownloadUrl(targetUrl, safeFile, media?.itemId);
       if (res.ok && res.downloadUrl) {
         triggerUrlDownloadOnly(res.downloadUrl, safeFile);
         onNotify('Starting direct download...');
@@ -2246,7 +2576,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
         onRequireVipPay?.();
         return;
       }
-      triggerDirectFileDownload(media.videoUrl, safeFile);
+      triggerDirectFileDownload(targetUrl, safeFile);
       onNotify('Starting download...');
     } finally {
       setDownloadingNow(false);
@@ -2294,18 +2624,6 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
     );
   }
 
-  const rawVideoUrl = media.videoUrl || '';
-  const urlWithoutScheme = rawVideoUrl.replace(/^https?:\/\//i, '');
-  const vlcLink = `vlc://${urlWithoutScheme || rawVideoUrl}`;
-  const mxIntentLink = `intent://${urlWithoutScheme}#Intent;scheme=${
-    rawVideoUrl.startsWith('http://') ? 'http' : 'https'
-  };package=com.mxtech.videoplayer.ad;type=video/*;S.title=${encodeURIComponent(media.title)};end`;
-  const androidGenericIntent = `intent://${urlWithoutScheme}#Intent;scheme=${
-    rawVideoUrl.startsWith('http://') ? 'http' : 'https'
-  };type=video/*;end`;
-
-  const showMkvFallbackCard = !useIframe && (videoPlaybackError || isMkvCompatFormat);
-
   return (
     <ModalShell open={Boolean(media)} onClose={handleClose} title={media.title} maxWidthClass="max-w-[820px]">
       <div
@@ -2320,7 +2638,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
           {media.isLive && (
             <span className="inline-block h-2 w-2 rounded-full bg-red-500 animate-pulse" />
           )}
-          <span>{media.isLive ? 'LIVE · VJ EMMA' : 'VJ EMMA'}</span>
+          <span>{media.isLive ? 'LIVE · VJ EMMA' : preferDataSaver ? 'VJ EMMA · DATA SAVER' : 'VJ EMMA'}</span>
         </div>
 
         {resumedBanner && (
@@ -2363,69 +2681,66 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
               )}
             </video>
 
-            {showMkvFallbackCard && (
+            {transmuxBusy && (
+              <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-[#090612]/90 p-5 text-center backdrop-blur-sm">
+                <Loader2 className="h-9 w-9 animate-spin text-[#d4af37]" />
+                <div className="font-display text-sm font-black text-[#f0cf65]">
+                  Preparing Video for Direct Playback
+                </div>
+                <p className="max-w-md text-xs text-white/85">
+                  {transmuxStatus || 'Adapting video format inside the player...'}
+                </p>
+                <div className="h-2 w-full max-w-xs overflow-hidden rounded-full bg-white/15">
+                  <div
+                    className="h-full bg-gradient-to-r from-[#6a0dad] to-[#d4af37] transition-all duration-300"
+                    style={{ width: `${Math.max(8, transmuxPct)}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {!transmuxBusy && videoPlaybackError && (
               <div className="border-t border-[#d4af37]/50 bg-gradient-to-br from-[#230b3f] via-[#120b1f] to-[#0a0811] p-4 text-white">
                 <div className="flex items-start gap-2.5">
                   <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-[#f0cf65]" />
                   <div className="min-w-0 flex-1">
                     <div className="font-display text-sm font-black text-[#f0cf65]">
-                      {isMkvCompatFormat
-                        ? 'MKV / AVI Video Detected — Extra Player Options Ready'
-                        : 'Video Format Needs External Player or Direct Download'}
+                      Video Playback Interrupted
                     </div>
                     <p className="mt-1 text-xs leading-relaxed text-white/85">
                       {transmuxStatus ||
-                        'Browsers play MP4/WEBM/HLS natively. For MKV/AVI or unsupported codecs, tap Open in VLC / MX Player, try browser conversion, or Download directly.'}
+                        'Could not decode this video stream cleanly on the first pass. Tap Retry In-Site Player or Download File below.'}
                     </p>
                   </div>
                 </div>
 
-                <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
-                  <a
-                    href={vlcLink}
-                    className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg bg-gradient-to-r from-[#d4af37] to-[#f0cf65] px-3 py-2 text-xs font-black text-black shadow"
-                  >
-                    <ExternalLink className="h-4 w-4 shrink-0" />
-                    <span>Open in VLC Player</span>
-                  </a>
-                  <a
-                    href={mxIntentLink}
-                    className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-[#d4af37] bg-[#6a0dad] px-3 py-2 text-xs font-extrabold text-white shadow"
-                  >
-                    <ExternalLink className="h-4 w-4 shrink-0" />
-                    <span>Open in MX Player</span>
-                  </a>
+                <div className="mt-3 flex flex-wrap gap-2">
                   <button
                     type="button"
-                    disabled={transmuxBusy}
-                    onClick={handleFfmpegTransmuxMkv}
-                    className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-emerald-400/70 bg-emerald-800/80 px-3 py-2 text-xs font-extrabold text-white disabled:opacity-60"
+                    onClick={retryInSitePlayback}
+                    className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-emerald-400/70 bg-emerald-700/85 px-3.5 py-2 text-xs font-extrabold text-white"
                   >
-                    {transmuxBusy ? (
-                      <Loader2 className="h-4 w-4 animate-spin shrink-0" />
-                    ) : (
-                      <Play className="h-4 w-4 shrink-0" />
-                    )}
-                    <span>{transmuxBusy ? 'Converting...' : 'Convert to MP4'}</span>
+                    <Play className="h-4 w-4 shrink-0" />
+                    <span>Retry In-Site Player</span>
                   </button>
+                  {hasDataSaverUrl && !preferDataSaver && (
+                    <button
+                      type="button"
+                      onClick={toggleQualityMode}
+                      className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-[#d4af37] bg-[#6a0dad] px-3.5 py-2 text-xs font-extrabold text-white"
+                    >
+                      <span>Switch to Data Saver (360p)</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={handleDownload}
                     disabled={downloadingNow}
-                    className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-white/30 bg-[#1a1326] px-3 py-2 text-xs font-extrabold text-[#f0cf65]"
+                    className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-white/30 bg-[#1a1326] px-3.5 py-2 text-xs font-extrabold text-[#f0cf65]"
                   >
                     <Download className="h-4 w-4 shrink-0" />
                     <span>{downloadingNow ? 'Preparing...' : 'Download File'}</span>
                   </button>
-                </div>
-
-                <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-white/75">
-                  <a
-                    href={androidGenericIntent}
-                    className="underline decoration-[#d4af37] hover:text-[#f0cf65]"
-                  >
-                    Android System Video Intent
-                  </a>
                 </div>
               </div>
             )}
@@ -2469,6 +2784,20 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
               >
                 {playbackSpeed}x
               </button>
+              {hasDataSaverUrl && (
+                <button
+                  type="button"
+                  onClick={toggleQualityMode}
+                  className={`flex min-h-[40px] items-center justify-center rounded-lg border px-2.5 py-1.5 text-xs font-extrabold whitespace-nowrap ${
+                    preferDataSaver
+                      ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300'
+                      : 'border-[#6a0dad] bg-[#160f24] text-[#f0cf65]'
+                  }`}
+                  title="Switch between HD and Data Saver (360p)"
+                >
+                  {preferDataSaver ? 'Data Saver' : 'HD'}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={togglePictureInPicture}
@@ -2813,3 +3142,184 @@ export const InfoModal: React.FC<InfoModalProps> = ({ type, settings, onNotify, 
     </ModalShell>
   );
 };
+
+export interface ShareTargetItem {
+  id: string;
+  title: string;
+  appName: string;
+  url: string;
+  text: string;
+}
+
+interface ShareModalProps {
+  target: ShareTargetItem | null;
+  onClose: () => void;
+  onNotify: (msg: string) => void;
+}
+
+export const ShareModal: React.FC<ShareModalProps> = ({ target, onClose, onNotify }) => {
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    setCopied(false);
+  }, [target?.id, target?.url]);
+
+  if (!target) return null;
+
+  const fullMessage = `${target.text} — ${target.url}`;
+  const encodedFull = encodeURIComponent(fullMessage);
+  const encodedUrl = encodeURIComponent(target.url);
+  const encodedTitle = encodeURIComponent(`Watch "${target.title}" on ${target.appName}`);
+  const encodedText = encodeURIComponent(target.text);
+  const supportsNativeShare =
+    typeof navigator !== 'undefined' && typeof navigator.share === 'function';
+
+  const handleNativeShare = async () => {
+    if (!supportsNativeShare) {
+      handleCopyLink();
+      return;
+    }
+    try {
+      await navigator.share({
+        title: target.title,
+        text: target.text,
+        url: target.url,
+      });
+      onClose();
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') return;
+      handleCopyLink();
+    }
+  };
+
+  const handleCopyLink = () => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      navigator.clipboard
+        .writeText(fullMessage)
+        .then(() => {
+          setCopied(true);
+          onNotify('Link copied! You can paste and share anywhere.');
+          window.setTimeout(() => setCopied(false), 2200);
+        })
+        .catch(() => onNotify('Could not copy link automatically.'));
+    } else {
+      onNotify(fullMessage);
+    }
+  };
+
+  const shareOptions = [
+    {
+      key: 'whatsapp-app',
+      label: 'WhatsApp Business / App',
+      href: `whatsapp://send?text=${encodedFull}`,
+      className: 'border-emerald-400/70 bg-emerald-950/60 text-emerald-200 hover:bg-emerald-900/70',
+      icon: <MessageCircle className="h-4 w-4 shrink-0" />,
+      sameTab: true,
+    },
+    {
+      key: 'whatsapp-web',
+      label: 'WhatsApp Web',
+      href: `https://api.whatsapp.com/send?text=${encodedFull}`,
+      className: 'border-green-400/60 bg-green-950/50 text-green-200 hover:bg-green-900/60',
+      icon: <MessageCircle className="h-4 w-4 shrink-0" />,
+      sameTab: false,
+    },
+    {
+      key: 'facebook',
+      label: 'Facebook',
+      href: `https://www.facebook.com/sharer/sharer.php?u=${encodedUrl}&quote=${encodedText}`,
+      className: 'border-blue-400/60 bg-blue-950/50 text-blue-200 hover:bg-blue-900/60',
+      icon: <Share2 className="h-4 w-4 shrink-0" />,
+      sameTab: false,
+    },
+    {
+      key: 'telegram',
+      label: 'Telegram',
+      href: `https://t.me/share/url?url=${encodedUrl}&text=${encodedText}`,
+      className: 'border-sky-400/60 bg-sky-950/50 text-sky-200 hover:bg-sky-900/60',
+      icon: <Send className="h-4 w-4 shrink-0" />,
+      sameTab: false,
+    },
+    {
+      key: 'x',
+      label: 'X / Twitter',
+      href: `https://twitter.com/intent/tweet?text=${encodedText}&url=${encodedUrl}`,
+      className: 'border-white/30 bg-white/10 text-white hover:bg-white/20',
+      icon: <ExternalLink className="h-4 w-4 shrink-0" />,
+      sameTab: false,
+    },
+    {
+      key: 'email',
+      label: 'Email',
+      href: `mailto:?subject=${encodedTitle}&body=${encodedFull}`,
+      className: 'border-amber-400/60 bg-amber-950/50 text-amber-200 hover:bg-amber-900/60',
+      icon: <Mail className="h-4 w-4 shrink-0" />,
+      sameTab: true,
+    },
+    {
+      key: 'sms',
+      label: 'SMS / Messages',
+      href: `sms:?body=${encodedFull}`,
+      className: 'border-purple-400/60 bg-purple-950/50 text-purple-200 hover:bg-purple-900/60',
+      icon: <MessageSquare className="h-4 w-4 shrink-0" />,
+      sameTab: true,
+    },
+  ];
+
+  return (
+    <ModalShell
+      open={Boolean(target)}
+      onClose={onClose}
+      title={`Share: ${target.title}`}
+      maxWidthClass="max-w-[480px]"
+    >
+      <div className="space-y-4">
+        <div className="rounded-xl border border-[#6a0dad]/60 bg-[#0b0814] p-3 text-xs text-white/85">
+          <div className="font-bold text-[#f0cf65]">{target.title}</div>
+          <div className="mt-1 break-all text-white/70">{fullMessage}</div>
+        </div>
+
+        {supportsNativeShare && (
+          <button
+            type="button"
+            onClick={handleNativeShare}
+            className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#d4af37] to-[#f0cf65] px-4 py-2.5 text-xs font-black uppercase tracking-wide text-black shadow-lg transition-transform active:scale-[0.98]"
+          >
+            <Share2 className="h-4 w-4 shrink-0" />
+            <span>Share via Phone Apps (WhatsApp Business &amp; More)</span>
+          </button>
+        )}
+
+        <div className="grid grid-cols-2 gap-2.5">
+          {shareOptions.map((opt) => (
+            <a
+              key={opt.key}
+              href={opt.href}
+              target={opt.sameTab ? undefined : '_blank'}
+              rel={opt.sameTab ? undefined : 'noopener noreferrer'}
+              onClick={() => {
+                if (!opt.sameTab) {
+                  window.setTimeout(onClose, 150);
+                }
+              }}
+              className={`flex min-h-[46px] items-center justify-center gap-2 rounded-xl border px-3 py-2 text-center text-xs font-extrabold transition-colors ${opt.className}`}
+            >
+              {opt.icon}
+              <span>{opt.label}</span>
+            </a>
+          ))}
+
+          <button
+            type="button"
+            onClick={handleCopyLink}
+            className="flex min-h-[46px] items-center justify-center gap-2 rounded-xl border border-[#d4af37]/70 bg-[#1a1326] px-3 py-2 text-xs font-extrabold text-[#f0cf65] hover:bg-[#261b38]"
+          >
+            {copied ? <Check className="h-4 w-4 shrink-0" /> : <Copy className="h-4 w-4 shrink-0" />}
+            <span>{copied ? 'Copied!' : 'Copy Link'}</span>
+          </button>
+        </div>
+      </div>
+    </ModalShell>
+  );
+};
+

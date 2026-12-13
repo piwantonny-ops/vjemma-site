@@ -21,6 +21,8 @@ import {
   PaymentCheckoutModal,
   PlansModal,
   PlayerModal,
+  ShareModal,
+  type ShareTargetItem,
   VipPaymentPopupModal,
 } from './components/Modals';
 import { OfflineIndicator } from './components/PWAInstallButton';
@@ -116,6 +118,7 @@ export default function App() {
   const [detailsSeasonId, setDetailsSeasonId] = useState<string | null>(null);
   const [activePlayerMedia, setActivePlayerMedia] = useState<PlayerMedia | null>(null);
   const [commentsMovieId, setCommentsMovieId] = useState<string | null>(null);
+  const [shareTarget, setShareTarget] = useState<ShareTargetItem | null>(null);
   const [notificationsModalOpen, setNotificationsModalOpen] = useState(false);
   const [hasUnreadNotifications, setHasUnreadNotifications] = useState(false);
   const [watchProgressEntries, setWatchProgressEntries] = useState<WatchProgressEntry[]>([]);
@@ -1588,14 +1591,17 @@ export default function App() {
       const ep = state.episodes.find((x) => x.id === target.id);
       if (ep) {
         const url = await resolveMediaUrl(ep.video);
-        if (url) {
+        const dsUrl = ep.dataSaverVideo ? await resolveMediaUrl(ep.dataSaverVideo) : '';
+        if (url || dsUrl) {
+          const finalUrl = url || dsUrl;
           const parentSeason = state.seasons.find((s) => s.id === ep.seasonId);
           setDetailsSeasonId(null);
           setActivePlayerMedia({
             title: `Ep ${ep.episodeNumber}: ${ep.title}`,
-            videoUrl: url,
+            videoUrl: finalUrl,
+            ...(dsUrl && dsUrl !== finalUrl ? { dataSaverVideoUrl: dsUrl } : {}),
             description: parentSeason?.description || '',
-            fileName: buildDownloadFileName(ep.title, url),
+            fileName: buildDownloadFileName(ep.title, finalUrl),
             itemId: ep.id,
             kind: 'episode',
             seasonId: ep.seasonId,
@@ -1625,22 +1631,25 @@ export default function App() {
     const chosenMovie =
       (target?.kind === 'movie'
         ? state.movies.find((x) => x.id === target.id)
-        : undefined) || state.movies.find((m) => Boolean((m.video || '').trim()));
+        : undefined) || state.movies.find((m) => Boolean((m.video || m.dataSaverVideo || '').trim()));
     if (!chosenMovie) {
       showToast('Full site unlocked! Pick any movie to watch.');
       return;
     }
     const url = await resolveMediaUrl(chosenMovie.video);
-    if (!url) {
+    const dsUrl = chosenMovie.dataSaverVideo ? await resolveMediaUrl(chosenMovie.dataSaverVideo) : '';
+    const finalUrl = url || dsUrl;
+    if (!finalUrl) {
       showToast('No video source attached to this title.');
       return;
     }
     setDetailsMovieId(null);
     setActivePlayerMedia({
       title: chosenMovie.title,
-      videoUrl: url,
+      videoUrl: finalUrl,
+      ...(dsUrl && dsUrl !== finalUrl ? { dataSaverVideoUrl: dsUrl } : {}),
       description: chosenMovie.description || '',
-      fileName: buildDownloadFileName(chosenMovie.title, url),
+      fileName: buildDownloadFileName(chosenMovie.title, finalUrl),
       itemId: chosenMovie.id,
       kind: 'movie',
       poster: chosenMovie.poster,
@@ -1698,16 +1707,19 @@ export default function App() {
       return;
     }
     const url = await resolveMediaUrl(m.video);
-    if (!url) {
+    const dsUrl = m.dataSaverVideo ? await resolveMediaUrl(m.dataSaverVideo) : '';
+    const finalUrl = url || dsUrl;
+    if (!finalUrl) {
       showToast('No video source attached to this title.');
       return;
     }
     setDetailsMovieId(null);
     setActivePlayerMedia({
       title: m.title,
-      videoUrl: url,
+      videoUrl: finalUrl,
+      ...(dsUrl && dsUrl !== finalUrl ? { dataSaverVideoUrl: dsUrl } : {}),
       description: m.description || '',
-      fileName: buildDownloadFileName(m.title, url),
+      fileName: buildDownloadFileName(m.title, finalUrl),
       itemId: m.id,
       kind: 'movie',
       poster: m.poster,
@@ -1732,7 +1744,8 @@ export default function App() {
     ) {
       return;
     }
-    const rawUrl = (m.video || '').trim();
+    const preferLowData = quality === 'Data Saver' || quality === '360p';
+    const rawUrl = (preferLowData && (m.dataSaverVideo || '').trim()) || (m.video || m.dataSaverVideo || '').trim();
     if (!rawUrl) {
       showToast('No downloadable video source attached to this title.');
       return;
@@ -1767,16 +1780,19 @@ export default function App() {
       return;
     }
     const url = await resolveMediaUrl(ep.video);
-    if (!url) {
+    const dsUrl = ep.dataSaverVideo ? await resolveMediaUrl(ep.dataSaverVideo) : '';
+    const finalUrl = url || dsUrl;
+    if (!finalUrl) {
       showToast('No video source attached to this episode.');
       return;
     }
     setDetailsSeasonId(null);
     setActivePlayerMedia({
       title: `Ep ${ep.episodeNumber}: ${ep.title}`,
-      videoUrl: url,
+      videoUrl: finalUrl,
+      ...(dsUrl && dsUrl !== finalUrl ? { dataSaverVideoUrl: dsUrl } : {}),
       description: season?.description || '',
-      fileName: buildDownloadFileName(ep.title, url),
+      fileName: buildDownloadFileName(ep.title, finalUrl),
       itemId: ep.id,
       kind: 'episode',
       seasonId: ep.seasonId,
@@ -1806,7 +1822,9 @@ export default function App() {
     ) {
       return;
     }
-    const rawUrl = (ep.video || '').trim();
+    const preferLowData = quality === 'Data Saver' || quality === '360p';
+    const rawUrl =
+      (preferLowData && (ep.dataSaverVideo || '').trim()) || (ep.video || ep.dataSaverVideo || '').trim();
     if (!rawUrl) {
       showToast('No downloadable video source attached to this episode.');
       return;
@@ -1854,7 +1872,8 @@ export default function App() {
       return;
     }
 
-    const downloadable = targets.filter((ep) => Boolean((ep.video || '').trim()));
+    const preferLowData = quality === 'Data Saver' || quality === '360p';
+    const downloadable = targets.filter((ep) => Boolean((ep.video || ep.dataSaverVideo || '').trim()));
     if (downloadable.length === 0) {
       showToast('No downloadable video sources attached to the selected episodes.');
       return;
@@ -1864,7 +1883,8 @@ export default function App() {
     const labelSuffix = quality ? `_${quality.replace(/\s+/g, '')}` : '';
     for (let i = 0; i < downloadable.length; i++) {
       const ep = downloadable[i];
-      const rawUrl = (ep.video || '').trim();
+      const rawUrl =
+        (preferLowData && (ep.dataSaverVideo || '').trim()) || (ep.video || ep.dataSaverVideo || '').trim();
       await triggerDirectDownload(
         rawUrl,
         buildDownloadFileName(`${ep.title}_Ep${ep.episodeNumber}${labelSuffix}`, rawUrl),
@@ -1964,17 +1984,18 @@ export default function App() {
       ? ch.name
       : '';
     if (!itemTitle) return;
+    const shareUrl =
+      typeof window !== 'undefined' && window.location.origin
+        ? `${window.location.origin}/`
+        : 'https://vjemma.site/';
     const shareText = `Watch "${itemTitle}" on ${state.settings.appName}`;
-    if (navigator.share) {
-      navigator.share({ title: itemTitle, text: shareText, url: window.location.href }).catch(() => {});
-    } else if (navigator.clipboard) {
-      navigator.clipboard
-        .writeText(`${shareText} - ${window.location.href}`)
-        .then(() => showToast('Link copied to share.'))
-        .catch(() => showToast('Ready to share!'));
-    } else {
-      showToast(shareText);
-    }
+    setShareTarget({
+      id: itemId,
+      title: itemTitle,
+      appName: state.settings.appName,
+      url: shareUrl,
+      text: shareText,
+    });
   };
 
   const handlePostComment = async (author: string, text: string): Promise<void> => {
@@ -2708,6 +2729,12 @@ export default function App() {
           setVipPopupTitle(title);
           setVipPopupOpen(true);
         }}
+      />
+
+      <ShareModal
+        target={shareTarget}
+        onClose={() => setShareTarget(null)}
+        onNotify={showToast}
       />
 
       <CommentsModal
