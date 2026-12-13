@@ -1474,7 +1474,7 @@ export async function checkPaymentStatusByPhoneAndRef(
 ): Promise<{
   ok: boolean;
   found: boolean;
-  status?: 'pending' | 'approved' | 'blocked' | 'expired';
+  status?: 'pending' | 'approved' | 'blocked' | 'expired' | 'failed';
   token?: string;
   user?: UserAccount;
   error?: string;
@@ -1497,7 +1497,7 @@ export async function checkPaymentStatusByPhoneAndRef(
 
   const res = await fetchPaymentApi<{
     found?: boolean;
-    status?: 'pending' | 'approved' | 'blocked' | 'expired';
+    status?: 'pending' | 'approved' | 'blocked' | 'expired' | 'failed';
     token?: string;
     user?: {
       id?: string;
@@ -1520,6 +1520,17 @@ export async function checkPaymentStatusByPhoneAndRef(
       ok: false,
       found: false,
       error: res.error || 'Could not check payment status.',
+    };
+  }
+
+  if (res.data.status === 'failed') {
+    return {
+      ok: true,
+      found: true,
+      status: 'failed',
+      error:
+        res.data.error ||
+        'Your GosentePay transaction was cancelled or failed on your phone. Please try again.',
     };
   }
 

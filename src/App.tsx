@@ -1167,7 +1167,7 @@ export default function App() {
 
     if (openPlansNow && !signedInRecordSubscribed) {
       if (signedInRecordPending) {
-        showToast('Your payment is pending approval.');
+        showToast('Your payment is awaiting automatic confirmation.');
         switchView('profile');
       } else if (queuedVipTitle) {
         setVipPopupTitle(queuedVipTitle);

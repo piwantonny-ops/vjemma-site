@@ -526,16 +526,27 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
         onNotify('APPROVED! Your subscription is now active.');
         return;
       }
+      if (res.ok && res.found && res.status === 'failed') {
+        clearPendingPaymentMemo();
+        const failMsg =
+          res.error || 'GosentePay payment was cancelled or failed on your phone. Please try again.';
+        setErrorMsg(failMsg);
+        setViewMode('pay');
+        onNotify(failMsg);
+        return;
+      }
       if (res.ok && res.found && res.status === 'blocked') {
         clearPendingPaymentMemo();
         setViewMode('blocked');
-        onNotify('Payment was not approved by Admin.');
+        onNotify('Payment was not approved.');
       }
     };
 
-    const intervalId = window.setInterval(runCheck, 5000);
+    const initialTimer = window.setTimeout(runCheck, 1500);
+    const intervalId = window.setInterval(runCheck, 3000);
     return () => {
       cancelled = true;
+      window.clearTimeout(initialTimer);
       window.clearInterval(intervalId);
     };
   }, [open, viewMode, waitingPhone, waitingRef, onPaymentApproved, onNotify]);
@@ -669,13 +680,13 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
               <Loader2 className="h-6 w-6 animate-spin" />
             </div>
             <h4 className="font-display text-lg font-black text-[#f0cf65]">
-              Waiting for GosentePay Confirmation...
+              Confirm on Your Phone (Auto-Unlock)
             </h4>
             <p className="mt-1.5 text-sm font-bold text-white">
-              Please enter your PIN on your phone and keep this page open.
+              Enter your Mobile Money PIN on the prompt sent to your phone.
             </p>
             <p className="mt-2 text-xs leading-relaxed text-white/75">
-              Once GosentePay confirms your payment, this screen unlocks automatically and opens your Video Player and Download Button.
+              Automatic transaction — no admin approval needed. Your account unlocks automatically in a few seconds as soon as you enter your PIN.
             </p>
 
             <div className="mt-4 w-full space-y-2 rounded-lg border border-white/15 bg-black/50 p-3.5 text-left text-xs">
@@ -717,6 +728,17 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
               {errorMsg}
             </div>
           )}
+
+          <button
+            type="button"
+            onClick={() => {
+              setErrorMsg(null);
+              setViewMode('pay');
+            }}
+            className="min-h-[42px] w-full rounded-lg border border-white/15 bg-white/5 px-4 py-2 text-xs font-bold text-white/80 hover:text-white"
+          >
+            Back / Try Another Method
+          </button>
         </div>
       )}
 

@@ -2494,7 +2494,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 <span className="font-bold text-rose-400">Blocked by Admin</span>
               ) : effectiveStatus === 'pending' && !isSubscribed ? (
                 <span className="font-bold text-amber-300">
-                  Waiting for Approval
+                  Awaiting Automatic Payment Confirmation
                   {liveAccount?.pendingPlan ? ` (${liveAccount.pendingPlan})` : ''}
                 </span>
               ) : isSubscribed ? (

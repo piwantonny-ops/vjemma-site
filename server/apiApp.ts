@@ -1883,8 +1883,23 @@ export function createApiRouter(): express.Router {
       }
 
       const now = Date.now();
-      const activePr = prRows.find((r) => r.status === 'approved' && r.expiry > now);
-      const pendingPr = prRows.find((r) => r.status === 'pending');
+      let activePr = prRows.find((r) => r.status === 'approved' && r.expiry > now);
+      let pendingPr = prRows.find((r) => r.status === 'pending');
+      if (
+        !activePr &&
+        pendingPr &&
+        (pendingPr.method === 'gosentepay' || Boolean(pendingPr.gosentePayRef))
+      ) {
+        const settled = await settleGosentePayTransaction(
+          pendingPr.gosentePayRef || pendingPr.id
+        ).catch(() => ({ ok: false, approved: false, failed: false, row: undefined }));
+        if (settled.approved && settled.row) {
+          activePr = settled.row;
+          pendingPr = undefined;
+        } else if (settled.failed) {
+          pendingPr = undefined;
+        }
+      }
       const status = activePr ? 'approved' : pendingPr ? 'pending' : 'approved';
 
       sendJson(req, res, {
@@ -2324,8 +2339,23 @@ export function createApiRouter(): express.Router {
         sendJson(req, res, { ok: false, error: 'Your account has been blocked by Admin.' }, 403);
         return;
       }
-      const activePr = prRows.find((r) => r.status === 'approved' && r.expiry > now);
-      const pendingPr = prRows.find((r) => r.status === 'pending');
+      let activePr = prRows.find((r) => r.status === 'approved' && r.expiry > now);
+      let pendingPr = prRows.find((r) => r.status === 'pending');
+      if (
+        !activePr &&
+        pendingPr &&
+        (pendingPr.method === 'gosentepay' || Boolean(pendingPr.gosentePayRef))
+      ) {
+        const settled = await settleGosentePayTransaction(
+          pendingPr.gosentePayRef || pendingPr.id
+        ).catch(() => ({ ok: false, approved: false, failed: false, row: undefined }));
+        if (settled.approved && settled.row) {
+          activePr = settled.row;
+          pendingPr = undefined;
+        } else if (settled.failed) {
+          pendingPr = undefined;
+        }
+      }
 
       const token = await issueCustomerToken({
         id: activeUser.id,
@@ -2569,7 +2599,7 @@ export function createApiRouter(): express.Router {
         const authEmail = String(userAuth.email || '').trim().toLowerCase();
         const authPhone = String(userAuth.phone || '').trim();
         const authPhoneKey = normalizePhoneKey(authPhone);
-        rows = rows.filter((r) => {
+        const matchesUser = (r: PaymentRow) => {
           const emailMatch = Boolean(authEmail && r.email.toLowerCase() === authEmail);
           if (emailMatch) return true;
           return Boolean(
@@ -2577,7 +2607,20 @@ export function createApiRouter(): express.Router {
               ((authPhone && r.client_phone === authPhone) ||
                 (authPhoneKey && normalizePhoneKey(r.client_phone) === authPhoneKey))
           );
-        });
+        };
+        const latestPendingGsp = rows.find(
+          (r) =>
+            matchesUser(r) &&
+            r.status === 'pending' &&
+            (r.method === 'gosentepay' || Boolean(r.gosentePayRef))
+        );
+        if (latestPendingGsp) {
+          await settleGosentePayTransaction(latestPendingGsp.gosentePayRef || latestPendingGsp.id).catch(
+            () => undefined
+          );
+          rows = await loadPaymentsList(true);
+        }
+        rows = rows.filter(matchesUser);
       }
 
       rows.sort((a, b) => {
@@ -2740,36 +2783,66 @@ export function createApiRouter(): express.Router {
         return;
       }
 
+      let resolvedMatch: PaymentRow = match;
+      if (
+        match.status === 'pending' &&
+        (match.method === 'gosentepay' || Boolean(match.gosentePayRef))
+      ) {
+        const settled = await settleGosentePayTransaction(match.gosentePayRef || match.id).catch(
+          () => ({
+            ok: false,
+            approved: false,
+            failed: false,
+            row: undefined as PaymentRow | undefined,
+            message: '',
+          })
+        );
+        if (settled.approved && settled.row) {
+          resolvedMatch = settled.row;
+        } else if (settled.failed) {
+          sendJson(req, res, {
+            ok: true,
+            found: true,
+            status: 'failed',
+            error:
+              settled.message ||
+              'Your GosentePay transaction was cancelled or failed on your phone. Please try again.',
+          });
+          return;
+        }
+      }
+
       const now = Date.now();
-      if (match.status === 'blocked') {
+      if (resolvedMatch.status === 'blocked') {
         sendJson(req, res, {
           ok: true,
           found: true,
           status: 'blocked',
-          payment: stripPublicPaymentFields(match),
+          payment: stripPublicPaymentFields(resolvedMatch),
         });
         return;
       }
 
-      if (match.status === 'approved') {
-        const isExpired = match.expiry <= 0 || match.expiry <= now;
+      if (resolvedMatch.status === 'approved') {
+        const isExpired = resolvedMatch.expiry <= 0 || resolvedMatch.expiry <= now;
         if (isExpired) {
           sendJson(req, res, {
             ok: true,
             found: true,
             status: 'expired',
-            payment: stripPublicPaymentFields(match),
+            payment: stripPublicPaymentFields(resolvedMatch),
           });
           return;
         }
 
-        const effectiveExpiry = match.expiry;
+        const effectiveExpiry = resolvedMatch.expiry;
         const effectiveEmail =
-          match.email || `${match.client_phone.replace(/[^a-zA-Z0-9]/g, '') || 'client'}@vjemma.site`;
+          resolvedMatch.email ||
+          `${resolvedMatch.client_phone.replace(/[^a-zA-Z0-9]/g, '') || 'client'}@vjemma.site`;
         const token = await issueCustomerToken({
-          id: match.id,
+          id: resolvedMatch.id,
           email: effectiveEmail,
-          phone: match.client_phone,
+          phone: resolvedMatch.client_phone,
         });
         res.append('Set-Cookie', buildCookieString(req, 'vjemma_session', token, 7 * 86400));
 
@@ -2779,17 +2852,17 @@ export function createApiRouter(): express.Router {
           status: 'approved',
           token,
           user: {
-            id: match.id,
-            name: match.client_name || undefined,
-            phone: match.client_phone,
+            id: resolvedMatch.id,
+            name: resolvedMatch.client_name || undefined,
+            phone: resolvedMatch.client_phone,
             email: effectiveEmail,
             role: 'customer',
             subscribed: true,
-            plan: match.plan,
+            plan: resolvedMatch.plan,
             status: 'approved',
             expiry: effectiveExpiry,
           },
-          payment: stripPublicPaymentFields({ ...match, expiry: effectiveExpiry }),
+          payment: stripPublicPaymentFields({ ...resolvedMatch, expiry: effectiveExpiry }),
         });
         return;
       }
@@ -2798,7 +2871,7 @@ export function createApiRouter(): express.Router {
         ok: true,
         found: true,
         status: 'pending',
-        payment: stripPublicPaymentFields(match),
+        payment: stripPublicPaymentFields(resolvedMatch),
       });
     } catch (err) {
       sendJson(
@@ -4769,7 +4842,7 @@ export function createApiRouter(): express.Router {
           res,
           {
             ok: false,
-            error: 'Pesapal is not configured yet in Admin Settings. Please pay with MTN MoMo or contact Admin.',
+            error: 'Pesapal is not configured yet in Admin Settings. Please pay with GosentePay or contact Admin.',
           },
           400
         );
@@ -4929,6 +5002,105 @@ export function createApiRouter(): express.Router {
   // =========================================================================
   // GOSENTEPAY STK PUSH DEPOSIT & AUTO-APPROVAL CALLBACK ROUTES
   // =========================================================================
+  async function settleGosentePayTransaction(refOrId: string): Promise<{
+    ok: boolean;
+    approved: boolean;
+    failed: boolean;
+    row?: PaymentRow;
+    message: string;
+  }> {
+    const key = String(refOrId || '').trim();
+    if (!key) {
+      return { ok: false, approved: false, failed: false, message: 'Missing transaction reference.' };
+    }
+
+    const rows = await loadPaymentsList(true);
+    const idx = rows.findIndex(
+      (r) =>
+        (r.gosentePayRef && r.gosentePayRef === key) ||
+        r.id === key ||
+        (r.ref && r.ref === key)
+    );
+    if (idx === -1) {
+      return { ok: false, approved: false, failed: false, message: 'Order not found.' };
+    }
+
+    const existing = rows[idx];
+    if (existing.status === 'approved' && existing.expiry > Date.now()) {
+      return { ok: true, approved: true, failed: false, row: existing, message: 'Approved.' };
+    }
+    if (existing.status === 'blocked') {
+      return { ok: true, approved: false, failed: false, row: existing, message: 'Blocked.' };
+    }
+
+    const cfg = await readIntegrationsConfig(true);
+    if (validateGosentePayConfig(cfg.gosentepay, { requireSecretKey: false })) {
+      return { ok: false, approved: false, failed: false, row: existing, message: 'GosentePay not configured.' };
+    }
+
+    const token = await requestGosentePayToken(cfg.gosentepay);
+    const lookupRef = existing.gosentePayRef || existing.ref || existing.id;
+    const check = await checkGosentePayTransactionStatus(cfg.gosentepay, token, lookupRef);
+
+    if (check.verified && check.completed) {
+      const effectiveAmount = check.amount > 0 ? check.amount : existing.amount;
+      const effectiveCurrency = check.currency || 'UGX';
+      if (
+        effectiveCurrency !== 'UGX' ||
+        effectiveAmount < 500 ||
+        effectiveAmount + 1 < Number(existing.amount || 0)
+      ) {
+        return {
+          ok: false,
+          approved: false,
+          failed: true,
+          row: existing,
+          message: 'Paid amount or currency did not match plan price.',
+        };
+      }
+
+      const days = Math.max(1, Number(existing.days || inferDaysFromPlan(existing.plan) || 30));
+      const nextExpiry = Math.max(Date.now() + days * 86400000, existing.expiry || 0);
+      const updatedRow: PaymentRow = {
+        ...existing,
+        status: 'approved',
+        days,
+        expiry: nextExpiry,
+        method: 'gosentepay',
+        payment_method: 'gosentepay',
+        gosentePayTransactionId: check.transactionId || existing.gosentePayTransactionId,
+      };
+      rows[idx] = updatedRow;
+      await savePaymentsList(rows);
+      await bumpAppVersion();
+      return {
+        ok: true,
+        approved: true,
+        failed: false,
+        row: updatedRow,
+        message: 'GosentePay payment confirmed automatically!',
+      };
+    }
+
+    if (check.verified && check.failed) {
+      await savePaymentsList(rows.filter((r) => r.id !== existing.id));
+      return {
+        ok: true,
+        approved: false,
+        failed: true,
+        message: 'Your GosentePay transaction was cancelled or failed on your phone. Please try again.',
+      };
+    }
+
+    return {
+      ok: true,
+      approved: false,
+      failed: false,
+      row: existing,
+      message: 'Waiting for phone PIN confirmation...',
+    };
+  }
+
   async function signGosentePayCallbackRef(secretKey: string, ref: string): Promise<string> {
     const serverSecret = await getSharedSessionSecretBytes();
     return crypto
@@ -5050,7 +5222,16 @@ export function createApiRouter(): express.Router {
         return;
       }
 
-      const existingRows = await loadPaymentsList(true);
+      const allRows = await loadPaymentsList(true);
+      const normalizedPhoneKey = normalizePhoneKey(rawPhone);
+      const existingRows = allRows.filter((r) => {
+        const isSamePhonePendingGsp =
+          r.status === 'pending' &&
+          (r.method === 'gosentepay' || Boolean(r.gosentePayRef)) &&
+          normalizedPhoneKey &&
+          normalizePhoneKey(r.client_phone) === normalizedPhoneKey;
+        return !isSamePhonePendingGsp;
+      });
       const shortRef = generateShortPaymentRef(existingRows);
       const rowId = crypto.randomUUID();
       const gosentePayRef = `GSP-${Date.now()}-${shortRef}`;
@@ -5058,7 +5239,12 @@ export function createApiRouter(): express.Router {
         cleanEmail || `${normalizedPhone.replace(/[^a-zA-Z0-9]/g, '') || 'fan'}@vjemma.site`;
 
       const sig = await signGosentePayCallbackRef(cfg.gosentepay.secretKey, gosentePayRef);
-      const callbackBase = normalizeGosentePayCallbackDisplay(cfg.gosentepay.callbackUrl);
+      const origin = getRequestOrigin(req);
+      const isLocalOrigin = /:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(origin);
+      const callbackBase =
+        origin && !isLocalOrigin
+          ? `${origin}/api/gosentepay/callback`
+          : normalizeGosentePayCallbackDisplay(cfg.gosentepay.callbackUrl);
       const sep = callbackBase.includes('?') ? '&' : '?';
       const signedCallbackUrl = `${callbackBase}${sep}sig=${encodeURIComponent(sig)}`;
 
@@ -5152,6 +5338,12 @@ export function createApiRouter(): express.Router {
       const ref = String(
         nestedData.ref ||
           rawBody.ref ||
+          nestedData.tx_ref ||
+          rawBody.tx_ref ||
+          nestedData.merchant_reference ||
+          rawBody.merchant_reference ||
+          nestedData.order_id ||
+          rawBody.order_id ||
           nestedData.reference ||
           rawBody.reference ||
           req.query.ref ||
@@ -5159,7 +5351,15 @@ export function createApiRouter(): express.Router {
       ).trim();
 
       const statusRaw = String(
-        nestedData.status || rawBody.status || rawBody.transaction_status || ''
+        nestedData.status ||
+          rawBody.status ||
+          nestedData.transaction_status ||
+          rawBody.transaction_status ||
+          nestedData.payment_status ||
+          rawBody.payment_status ||
+          nestedData.state ||
+          rawBody.state ||
+          ''
       )
         .trim()
         .toLowerCase();
@@ -5179,7 +5379,7 @@ export function createApiRouter(): express.Router {
         .trim()
         .toUpperCase();
 
-      if (!ref) {
+      if (!ref && !txId) {
         sendJson(req, res, { ok: false, error: 'Missing transaction ref.' }, 400);
         return;
       }
@@ -5187,9 +5387,11 @@ export function createApiRouter(): express.Router {
       const rows = await loadPaymentsList(true);
       const idx = rows.findIndex(
         (r) =>
-          (r.gosentePayRef && r.gosentePayRef === ref) ||
-          r.id === ref ||
-          (r.ref && r.ref === ref)
+          (ref &&
+            ((r.gosentePayRef && r.gosentePayRef === ref) ||
+              r.id === ref ||
+              (r.ref && r.ref === ref))) ||
+          (txId && r.gosentePayTransactionId && r.gosentePayTransactionId === txId)
       );
 
       if (idx === -1) {
