@@ -3149,6 +3149,8 @@ export interface ShareTargetItem {
   appName: string;
   url: string;
   text: string;
+  poster?: string;
+  description?: string;
 }
 
 interface ShareModalProps {
@@ -3159,6 +3161,7 @@ interface ShareModalProps {
 
 export const ShareModal: React.FC<ShareModalProps> = ({ target, onClose, onNotify }) => {
   const [copied, setCopied] = useState(false);
+  const resolvedPoster = useResolvedMedia(target?.poster);
 
   useEffect(() => {
     setCopied(false);
@@ -3274,9 +3277,21 @@ export const ShareModal: React.FC<ShareModalProps> = ({ target, onClose, onNotif
       maxWidthClass="max-w-[480px]"
     >
       <div className="space-y-4">
-        <div className="rounded-xl border border-[#6a0dad]/60 bg-[#0b0814] p-3 text-xs text-white/85">
-          <div className="font-bold text-[#f0cf65]">{target.title}</div>
-          <div className="mt-1 break-all text-white/70">{fullMessage}</div>
+        <div className="flex items-start gap-3 rounded-xl border border-[#6a0dad]/60 bg-[#0b0814] p-3 text-xs text-white/85">
+          {resolvedPoster && (
+            <img
+              src={resolvedPoster}
+              alt={target.title}
+              className="h-20 w-14 shrink-0 rounded-lg border border-[#d4af37]/60 object-cover"
+            />
+          )}
+          <div className="min-w-0 flex-1">
+            <div className="font-bold text-[#f0cf65]">{target.title}</div>
+            {target.description && (
+              <div className="mt-0.5 line-clamp-2 text-[11px] text-white/75">{target.description}</div>
+            )}
+            <div className="mt-1 break-all text-[11px] text-white/60">{fullMessage}</div>
+          </div>
         </div>
 
         {supportsNativeShare && (

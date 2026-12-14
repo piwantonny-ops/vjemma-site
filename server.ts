@@ -4,13 +4,33 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
-import { createApiRouter } from './server/apiApp.js';
+import {
+  buildShareBotHtml,
+  createApiRouter,
+  injectShareMetaIntoSpaHtml,
+  resolveShareItemMetadata,
+} from './server/apiApp.js';
 
 dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
+
+function getReqOrigin(req: ExpressRequest): string {
+  const host = String(req.get('x-forwarded-host') || req.get('host') || '').trim();
+  const protoRaw = String(req.get('x-forwarded-proto') || req.protocol || 'https')
+    .split(',')[0]
+    .trim();
+  const proto = protoRaw === 'http' || protoRaw === 'https' ? protoRaw : 'https';
+  return host ? `${proto}://${host}` : 'https://vjemma.site';
+}
+
+function getSharedIdFromQuery(req: ExpressRequest): string {
+  const raw =
+    req.query.open || req.query.movie || req.query.season || req.query.tv || '';
+  return String(Array.isArray(raw) ? raw[0] : raw).trim();
+}
 
 async function startServer() {
   const app = express();
@@ -23,6 +43,21 @@ async function startServer() {
     const qs = qIdx >= 0 ? req.url.slice(qIdx) : '';
     req.url = `/gosentepay/callback${qs}`;
     return apiRouter(req, res, next);
+  });
+
+  app.get('/share/:id', async (req: ExpressRequest, res: ExpressResponse) => {
+    try {
+      const rawId = decodeURIComponent(String(req.params.id || '').trim());
+      const origin = getReqOrigin(req);
+      const meta = await resolveShareItemMetadata(rawId, origin);
+      const html = buildShareBotHtml(meta, origin);
+      res.status(200);
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=180');
+      res.send(html);
+    } catch {
+      res.redirect(302, '/');
+    }
   });
 
   const isProd = process.env.NODE_ENV === 'production';
@@ -62,6 +97,24 @@ async function startServer() {
       ],
       appType: 'spa',
     });
+
+    app.get('/', async (req: ExpressRequest, res: ExpressResponse, next) => {
+      const sharedId = getSharedIdFromQuery(req);
+      if (!sharedId) return next();
+      try {
+        const rawTemplate = fs.readFileSync(path.resolve(__dirname, 'index.html'), 'utf8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, rawTemplate);
+        const withMeta = await injectShareMetaIntoSpaHtml(
+          transformed,
+          sharedId,
+          getReqOrigin(req)
+        );
+        res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').send(withMeta);
+      } catch {
+        next();
+      }
+    });
+
     app.use(vite.middlewares);
   } else if (fs.existsSync(distDir)) {
     const setNoCacheHtmlHeaders = (res: ExpressResponse) => {
@@ -74,6 +127,24 @@ async function startServer() {
       setNoCacheHtmlHeaders(res);
       res.sendFile(path.join(distDir, 'version.json'));
     });
+
+    app.get('/', async (req: ExpressRequest, res: ExpressResponse, next) => {
+      const sharedId = getSharedIdFromQuery(req);
+      if (!sharedId) return next();
+      try {
+        const rawHtml = fs.readFileSync(path.join(distDir, 'index.html'), 'utf8');
+        const withMeta = await injectShareMetaIntoSpaHtml(
+          rawHtml,
+          sharedId,
+          getReqOrigin(req)
+        );
+        setNoCacheHtmlHeaders(res);
+        res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').send(withMeta);
+      } catch {
+        next();
+      }
+    });
+
     app.use(
       express.static(distDir, {
         index: false,

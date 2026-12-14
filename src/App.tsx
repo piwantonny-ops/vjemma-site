@@ -119,6 +119,7 @@ export default function App() {
   const [activePlayerMedia, setActivePlayerMedia] = useState<PlayerMedia | null>(null);
   const [commentsMovieId, setCommentsMovieId] = useState<string | null>(null);
   const [shareTarget, setShareTarget] = useState<ShareTargetItem | null>(null);
+  const [pendingOpenSharedId, setPendingOpenSharedId] = useState<string | null>(null);
   const [notificationsModalOpen, setNotificationsModalOpen] = useState(false);
   const [hasUnreadNotifications, setHasUnreadNotifications] = useState(false);
   const [watchProgressEntries, setWatchProgressEntries] = useState<WatchProgressEntry[]>([]);
@@ -736,6 +737,67 @@ export default function App() {
       upsertPreload(`poster-${i}`, state.movies[i]?.poster);
     }
   }, [state.settings.logoUrl, state.movies]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const trackingId =
+      params.get('OrderTrackingId') ||
+      params.get('orderTrackingId') ||
+      '';
+    const isCallback = params.get('pesapal_callback') === '1' || Boolean(trackingId);
+    if (isCallback) return;
+
+    const pathMatch = window.location.pathname.match(/^\/share\/([^/]+)/i);
+    const rawFromQuery =
+      params.get('open') ||
+      params.get('movie') ||
+      params.get('season') ||
+      params.get('tv') ||
+      '';
+    const rawId = pathMatch ? decodeURIComponent(pathMatch[1]) : rawFromQuery.trim();
+    if (!rawId) return;
+
+    setPendingOpenSharedId(rawId);
+    try {
+      window.history.replaceState({}, '', '/');
+    } catch {
+      // Ignore history API errors
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!pendingOpenSharedId) return;
+    const matchedMovie = state.movies.find((m) => m.id === pendingOpenSharedId);
+    if (matchedMovie) {
+      setDetailsSeasonId(null);
+      setDetailsMovieId(matchedMovie.id);
+      setPendingOpenSharedId(null);
+      return;
+    }
+    const matchedSeason = state.seasons.find((s) => s.id === pendingOpenSharedId);
+    if (matchedSeason) {
+      setDetailsMovieId(null);
+      setDetailsSeasonId(matchedSeason.id);
+      setPendingOpenSharedId(null);
+      return;
+    }
+    const matchedChannel = (state.liveTvChannels || []).find((c) => c.id === pendingOpenSharedId);
+    if (matchedChannel) {
+      setCurrentView('livetv');
+      setPendingOpenSharedId(null);
+      return;
+    }
+    if (!isCatalogLoading) {
+      setPendingOpenSharedId(null);
+    }
+  }, [
+    pendingOpenSharedId,
+    isCatalogLoading,
+    state.movies,
+    state.seasons,
+    state.liveTvChannels,
+  ]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -1984,10 +2046,11 @@ export default function App() {
       ? ch.name
       : '';
     if (!itemTitle) return;
-    const shareUrl =
+    const baseOrigin =
       typeof window !== 'undefined' && window.location.origin
-        ? `${window.location.origin}/`
-        : 'https://vjemma.site/';
+        ? window.location.origin.replace(/\/+$/, '')
+        : 'https://vjemma.site';
+    const shareUrl = `${baseOrigin}/share/${encodeURIComponent(itemId)}`;
     const shareText = `Watch "${itemTitle}" on ${state.settings.appName}`;
     setShareTarget({
       id: itemId,
@@ -1995,6 +2058,8 @@ export default function App() {
       appName: state.settings.appName,
       url: shareUrl,
       text: shareText,
+      poster: m?.poster || s?.poster || ch?.poster || '',
+      description: m?.description || s?.description || '',
     });
   };
 

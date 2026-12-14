@@ -1627,6 +1627,274 @@ function buildCategoriesAndGenresFromSettings(settings: Record<string, unknown> 
   return { categories, genres };
 }
 
+export interface ResolvedShareMetadata {
+  found: boolean;
+  itemId: string;
+  title: string;
+  description: string;
+  posterUrl: string;
+  rawPosterUrl: string;
+  imageMime: string;
+  ogType: string;
+  appName: string;
+}
+
+function escapeHtmlAttr(val: string): string {
+  return String(val || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function resolveRequestOriginForShare(req: ExpressRequest): string {
+  const host = String(req.get('x-forwarded-host') || req.get('host') || '').trim();
+  const protoRaw = String(req.get('x-forwarded-proto') || req.protocol || 'https')
+    .split(',')[0]
+    .trim();
+  const proto = protoRaw === 'http' || protoRaw === 'https' ? protoRaw : 'https';
+  if (host) {
+    return `${proto}://${host}`;
+  }
+  return HARDCODED_APP_URL;
+}
+
+export async function resolveShareItemMetadata(
+  rawItemId: string,
+  originInput?: string
+): Promise<ResolvedShareMetadata> {
+  const origin = (originInput || HARDCODED_APP_URL).replace(/\/+$/, '');
+  const itemId = String(rawItemId || '').trim();
+  const defaultTitle = 'VJ Emma - True Light Production | The Pride of Luo';
+  const defaultDesc =
+    'Watch Indian, Asian, Christian, Comedy, Horror & Action movies dubbed in Luo. VJ Emma True Light Production - The Pride of Luo.';
+  const defaultLogo = `${origin}/pwa-512x512.png`;
+
+  try {
+    const catalog = await loadCatalogAll(false);
+    const appName = String(catalog.settings?.appName || 'VJ Emma - True Light Production').trim();
+    const fallbackLogoRaw = sanitizeAssetUrlServer(catalog.settings?.logoUrl);
+    const fallbackLogo = fallbackLogoRaw.startsWith('http')
+      ? fallbackLogoRaw
+      : defaultLogo;
+
+    if (!itemId) {
+      return {
+        found: false,
+        itemId: '',
+        title: defaultTitle,
+        description: defaultDesc,
+        posterUrl: fallbackLogo,
+        rawPosterUrl: fallbackLogo,
+        imageMime: 'image/webp',
+        ogType: 'website',
+        appName,
+      };
+    }
+
+    const movie = catalog.movies.find((m) => String(m.id || '').trim() === itemId);
+    const season = !movie
+      ? (catalog.seasons.find(
+          (s) => s && typeof s === 'object' && String((s as Record<string, unknown>).id || '').trim() === itemId
+        ) as Record<string, unknown> | undefined)
+      : undefined;
+    const channel =
+      !movie && !season
+        ? (catalog.liveTvChannels.find(
+            (c) => c && typeof c === 'object' && String((c as Record<string, unknown>).id || '').trim() === itemId
+          ) as Record<string, unknown> | undefined)
+        : undefined;
+
+    const matched = movie || season || channel;
+    if (!matched) {
+      return {
+        found: false,
+        itemId,
+        title: defaultTitle,
+        description: defaultDesc,
+        posterUrl: fallbackLogo,
+        rawPosterUrl: fallbackLogo,
+        imageMime: 'image/webp',
+        ogType: 'website',
+        appName,
+      };
+    }
+
+    const title = movie
+      ? `${String(movie.title || 'Movie')} — ${appName}`
+      : season
+        ? `${String(season.seriesTitle || 'Series')} (Season ${String(season.seasonNumber || '1')}) — ${appName}`
+        : `${String(channel?.name || 'Live TV')} (LIVE TV) — ${appName}`;
+
+    const rawDesc = movie
+      ? String(movie.description || '')
+      : season
+        ? String(season.description || '')
+        : String(channel?.category ? `Live Broadcast · ${channel.category}` : 'Watch Live TV');
+    const description =
+      rawDesc.trim().slice(0, 220) ||
+      `Watch & download "${movie ? String(movie.title) : season ? String(season.seriesTitle) : String(channel?.name)}" dubbed in Luo on ${appName}.`;
+
+    const rawPosterField = String(matched.poster || matched.posterUrl || '').trim();
+    let absRawPoster = fallbackLogo;
+    if (/^https?:\/\//i.test(rawPosterField)) {
+      absRawPoster = rawPosterField;
+    } else if (rawPosterField.startsWith('data:image/')) {
+      absRawPoster = rawPosterField;
+    } else if (rawPosterField.startsWith('/')) {
+      absRawPoster = `${origin}${rawPosterField}`;
+    } else if (rawPosterField) {
+      absRawPoster = `${origin}/${rawPosterField}`;
+    }
+
+    const hasOwnPoster = Boolean(rawPosterField);
+    const posterEndpointUrl = hasOwnPoster
+      ? `${origin}/api/share-poster/${encodeURIComponent(itemId)}.jpg`
+      : fallbackLogo;
+
+    return {
+      found: true,
+      itemId,
+      title,
+      description,
+      posterUrl: posterEndpointUrl,
+      rawPosterUrl: absRawPoster,
+      imageMime: hasOwnPoster ? 'image/jpeg' : 'image/png',
+      ogType: movie ? 'video.movie' : season ? 'video.tv_show' : 'website',
+      appName,
+    };
+  } catch {
+    return {
+      found: false,
+      itemId,
+      title: defaultTitle,
+      description: defaultDesc,
+      posterUrl: defaultLogo,
+      rawPosterUrl: defaultLogo,
+      imageMime: 'image/png',
+      ogType: 'website',
+      appName: 'VJ Emma - True Light Production',
+    };
+  }
+}
+
+export function buildShareBotHtml(
+  meta: ResolvedShareMetadata,
+  originInput?: string
+): string {
+  const origin = (originInput || HARDCODED_APP_URL).replace(/\/+$/, '');
+  const sharePageUrl = meta.itemId
+    ? `${origin}/share/${encodeURIComponent(meta.itemId)}`
+    : `${origin}/`;
+  const openAppUrl = meta.itemId
+    ? `${origin}/?open=${encodeURIComponent(meta.itemId)}`
+    : `${origin}/`;
+
+  return `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>${escapeHtmlAttr(meta.title)}</title>
+    <meta name="description" content="${escapeHtmlAttr(meta.description)}" />
+    <meta property="og:site_name" content="${escapeHtmlAttr(meta.appName)}" />
+    <meta property="og:type" content="${escapeHtmlAttr(meta.ogType)}" />
+    <meta property="og:url" content="${escapeHtmlAttr(sharePageUrl)}" />
+    <meta property="og:title" content="${escapeHtmlAttr(meta.title)}" />
+    <meta property="og:description" content="${escapeHtmlAttr(meta.description)}" />
+    <meta property="og:image" content="${escapeHtmlAttr(meta.posterUrl)}" />
+    <meta property="og:image:secure_url" content="${escapeHtmlAttr(meta.posterUrl)}" />
+    <meta property="og:image:type" content="${escapeHtmlAttr(meta.imageMime)}" />
+    <meta property="og:image:alt" content="${escapeHtmlAttr(meta.title)}" />
+    <meta property="og:image:width" content="800" />
+    <meta property="og:image:height" content="1200" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="${escapeHtmlAttr(meta.title)}" />
+    <meta name="twitter:description" content="${escapeHtmlAttr(meta.description)}" />
+    <meta name="twitter:image" content="${escapeHtmlAttr(meta.posterUrl)}" />
+    <link rel="canonical" href="${escapeHtmlAttr(sharePageUrl)}" />
+    <script>
+      if (typeof window !== 'undefined') {
+        window.location.replace(${JSON.stringify(openAppUrl)});
+      }
+    </script>
+  </head>
+  <body style="margin:0;min-height:100vh;background:#050507;color:#fff;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;padding:24px;text-align:center;">
+    <div style="max-width:420px;">
+      <img src="${escapeHtmlAttr(meta.posterUrl)}" alt="${escapeHtmlAttr(meta.title)}" style="max-width:240px;width:100%;border-radius:12px;border:1px solid #d4af37;margin-bottom:16px;" />
+      <h1 style="font-size:18px;margin:0 0 8px;color:#f0cf65;">${escapeHtmlAttr(meta.title)}</h1>
+      <p style="font-size:13px;line-height:1.5;color:#c7bfdc;margin:0 0 18px;">${escapeHtmlAttr(meta.description)}</p>
+      <a href="${escapeHtmlAttr(openAppUrl)}" style="display:inline-block;background:linear-gradient(135deg,#d4af37,#f0cf65);color:#000;text-decoration:none;font-weight:800;font-size:13px;padding:12px 24px;border-radius:10px;">Watch / Download Now</a>
+    </div>
+  </body>
+</html>`;
+}
+
+export async function injectShareMetaIntoSpaHtml(
+  baseHtml: string,
+  rawItemId: string,
+  originInput?: string
+): Promise<string> {
+  const meta = await resolveShareItemMetadata(rawItemId, originInput);
+  if (!meta.found) return baseHtml;
+  const origin = (originInput || HARDCODED_APP_URL).replace(/\/+$/, '');
+  const shareUrl = `${origin}/share/${encodeURIComponent(meta.itemId)}`;
+
+  let out = baseHtml;
+  const replaceTag = (pattern: RegExp, replacement: string) => {
+    if (pattern.test(out)) {
+      out = out.replace(pattern, replacement);
+    } else {
+      out = out.replace('</head>', `    ${replacement}\n  </head>`);
+    }
+  };
+
+  replaceTag(/<title>[\s\S]*?<\/title>/i, `<title>${escapeHtmlAttr(meta.title)}</title>`);
+  replaceTag(
+    /<meta\s+name=["']description["'][^>]*>/i,
+    `<meta name="description" content="${escapeHtmlAttr(meta.description)}" />`
+  );
+  replaceTag(
+    /<meta\s+property=["']og:title["'][^>]*>/i,
+    `<meta property="og:title" content="${escapeHtmlAttr(meta.title)}" />`
+  );
+  replaceTag(
+    /<meta\s+property=["']og:description["'][^>]*>/i,
+    `<meta property="og:description" content="${escapeHtmlAttr(meta.description)}" />`
+  );
+  replaceTag(
+    /<meta\s+property=["']og:type["'][^>]*>/i,
+    `<meta property="og:type" content="${escapeHtmlAttr(meta.ogType)}" />`
+  );
+  replaceTag(
+    /<meta\s+property=["']og:image["'][^>]*>/i,
+    `<meta property="og:image" content="${escapeHtmlAttr(meta.posterUrl)}" />`
+  );
+  replaceTag(
+    /<meta\s+property=["']og:image:secure_url["'][^>]*>/i,
+    `<meta property="og:image:secure_url" content="${escapeHtmlAttr(meta.posterUrl)}" />`
+  );
+  replaceTag(
+    /<meta\s+property=["']og:url["'][^>]*>/i,
+    `<meta property="og:url" content="${escapeHtmlAttr(shareUrl)}" />`
+  );
+  replaceTag(
+    /<meta\s+name=["']twitter:title["'][^>]*>/i,
+    `<meta name="twitter:title" content="${escapeHtmlAttr(meta.title)}" />`
+  );
+  replaceTag(
+    /<meta\s+name=["']twitter:description["'][^>]*>/i,
+    `<meta name="twitter:description" content="${escapeHtmlAttr(meta.description)}" />`
+  );
+  replaceTag(
+    /<meta\s+name=["']twitter:image["'][^>]*>/i,
+    `<meta name="twitter:image" content="${escapeHtmlAttr(meta.posterUrl)}" />`
+  );
+
+  return out;
+}
+
 export function createApiRouter(): express.Router {
   const router = express.Router();
 
@@ -6659,6 +6927,130 @@ export function createApiRouter(): express.Router {
       }
     }
     sendJson(req, res, { ok: true });
+  });
+
+  // =========================================================================
+  // SOCIAL SHARE OPENGRAPH PREVIEW & POSTER IMAGE ROUTES
+  // =========================================================================
+  const sharePosterCache = new Map<string, { buf: Buffer; mime: string; at: number }>();
+
+  router.get('/share/:id', async (req: ExpressRequest, res: ExpressResponse) => {
+    const rawId = decodeURIComponent(String(req.params.id || '').trim());
+    const origin = resolveRequestOriginForShare(req);
+    const meta = await resolveShareItemMetadata(rawId, origin);
+    const html = buildShareBotHtml(meta, origin);
+    res.status(200);
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=180');
+    res.send(html);
+  });
+
+  router.get('/share-poster/:file', async (req: ExpressRequest, res: ExpressResponse) => {
+    try {
+      const rawFile = decodeURIComponent(String(req.params.file || '').trim());
+      const itemId = rawFile.replace(/\.(jpe?g|png|webp)$/i, '');
+      const origin = resolveRequestOriginForShare(req);
+      const meta = await resolveShareItemMetadata(itemId, origin);
+      const src = meta.rawPosterUrl || `${origin}/pwa-512x512.png`;
+
+      const cached = sharePosterCache.get(src);
+      if (cached && Date.now() - cached.at < 30 * 60 * 1000) {
+        res.status(200);
+        res.setHeader('Content-Type', cached.mime);
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        res.send(cached.buf);
+        return;
+      }
+
+      let rawBuf: Buffer | null = null;
+      let rawMime = 'image/jpeg';
+
+      if (src.startsWith('data:image/')) {
+        const match = src.match(/^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i);
+        if (match) {
+          rawMime = match[1].toLowerCase();
+          rawBuf = Buffer.from(match[2], 'base64');
+        }
+      } else if (/^https?:\/\//i.test(src)) {
+        const imgResp = await fetch(src, {
+          headers: { Accept: 'image/*,*/*;q=0.8' },
+        });
+        if (imgResp.ok) {
+          rawMime = (imgResp.headers.get('content-type') || 'image/jpeg').split(';')[0].trim().toLowerCase();
+          rawBuf = Buffer.from(await imgResp.arrayBuffer());
+        }
+      }
+
+      if (!rawBuf || rawBuf.length === 0) {
+        res.redirect(302, `${origin}/pwa-512x512.png`);
+        return;
+      }
+
+      let outBuf = rawBuf;
+      let outMime = rawMime;
+
+      // Convert .webp posters to standard JPEG when ffmpeg is available so WhatsApp Business / iMessage / FB always preview it cleanly
+      if (rawMime.includes('webp') && hasServerFfmpeg()) {
+        try {
+          const converted = await new Promise<Buffer | null>((resolve) => {
+            const ff = spawn(
+              'ffmpeg',
+              ['-hide_banner', '-loglevel', 'error', '-f', 'webp_pipe', '-i', 'pipe:0', '-frames:v', '1', '-q:v', '3', '-f', 'image2', '-c:v', 'mjpeg', 'pipe:1'],
+              { stdio: ['pipe', 'pipe', 'ignore'] }
+            );
+            const chunks: Buffer[] = [];
+            let done = false;
+            const timer = setTimeout(() => {
+              if (!done) {
+                done = true;
+                try {
+                  ff.kill('SIGKILL');
+                } catch {
+                  // Ignore
+                }
+                resolve(null);
+              }
+            }, 4000);
+            ff.stdout.on('data', (c: Buffer) => chunks.push(c));
+            ff.on('error', () => {
+              if (!done) {
+                done = true;
+                clearTimeout(timer);
+                resolve(null);
+              }
+            });
+            ff.on('close', (code) => {
+              if (!done) {
+                done = true;
+                clearTimeout(timer);
+                resolve(code === 0 && chunks.length > 0 ? Buffer.concat(chunks) : null);
+              }
+            });
+            ff.stdin.write(rawBuf);
+            ff.stdin.end();
+          });
+          if (converted && converted.length > 0) {
+            outBuf = converted;
+            outMime = 'image/jpeg';
+          }
+        } catch {
+          // Keep original buffer if conversion fails
+        }
+      }
+
+      if (sharePosterCache.size > 80) {
+        const oldestKey = sharePosterCache.keys().next().value;
+        if (oldestKey) sharePosterCache.delete(oldestKey);
+      }
+      sharePosterCache.set(src, { buf: outBuf, mime: outMime, at: Date.now() });
+
+      res.status(200);
+      res.setHeader('Content-Type', outMime);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.send(outBuf);
+    } catch {
+      res.redirect(302, '/pwa-512x512.png');
+    }
   });
 
   router.use((req: ExpressRequest, res: ExpressResponse) => {
