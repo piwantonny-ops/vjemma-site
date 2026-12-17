@@ -50,10 +50,11 @@ async function startServer() {
       const rawId = decodeURIComponent(String(req.params.id || '').trim());
       const origin = getReqOrigin(req);
       const meta = await resolveShareItemMetadata(rawId, origin);
-      const html = buildShareBotHtml(meta, origin);
+      const html = buildShareBotHtml(meta, origin, String(req.get('user-agent') || ''));
       res.status(200);
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
-      res.setHeader('Cache-Control', 'public, max-age=180');
+      res.setHeader('Vary', 'User-Agent');
+      res.setHeader('Cache-Control', 'public, max-age=60');
       res.send(html);
     } catch {
       res.redirect(302, '/');

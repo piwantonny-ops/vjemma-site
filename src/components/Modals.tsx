@@ -3161,19 +3161,45 @@ interface ShareModalProps {
 
 export const ShareModal: React.FC<ShareModalProps> = ({ target, onClose, onNotify }) => {
   const [copied, setCopied] = useState(false);
+  const [posterFile, setPosterFile] = useState<File | null>(null);
   const resolvedPoster = useResolvedMedia(target?.poster);
 
   useEffect(() => {
     setCopied(false);
-  }, [target?.id, target?.url]);
+    setPosterFile(null);
+    if (!target?.id || !target?.poster) return;
+    let cancelled = false;
+    const posterApiUrl = `/api/share-poster/${encodeURIComponent(target.id)}.jpg`;
+    fetch(posterApiUrl)
+      .then(async (res) => {
+        if (!res.ok) return null;
+        const blob = await res.blob();
+        if (!blob || blob.size === 0) return null;
+        const mime = blob.type && blob.type.startsWith('image/') ? blob.type : 'image/jpeg';
+        const safeName = `${target.title.replace(/[^a-z0-9]+/gi, '_').replace(/^_+|_+$/g, '').slice(0, 40) || 'movie'}_poster.jpg`;
+        return new File([blob], safeName, { type: mime });
+      })
+      .then((file) => {
+        if (!cancelled && file) setPosterFile(file);
+      })
+      .catch(() => {
+        // Ignore prefetch error; URL preview still carries the poster
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [target?.id, target?.url, target?.poster, target?.title]);
 
   if (!target) return null;
 
-  const fullMessage = `${target.text} — ${target.url}`;
+  const contactNote =
+    'For VIP access, more movies & inquiries, WhatsApp or Call us on 0776043203 / 0779818746.';
+  const fullMessage = `${target.text}\n${target.url}\n\n${contactNote}`;
+  const socialQuote = `${target.text} ${contactNote}`;
   const encodedFull = encodeURIComponent(fullMessage);
   const encodedUrl = encodeURIComponent(target.url);
   const encodedTitle = encodeURIComponent(`Watch "${target.title}" on ${target.appName}`);
-  const encodedText = encodeURIComponent(target.text);
+  const encodedText = encodeURIComponent(socialQuote);
   const supportsNativeShare =
     typeof navigator !== 'undefined' && typeof navigator.share === 'function';
 
@@ -3182,10 +3208,27 @@ export const ShareModal: React.FC<ShareModalProps> = ({ target, onClose, onNotif
       handleCopyLink();
       return;
     }
+    if (
+      posterFile &&
+      typeof navigator.canShare === 'function' &&
+      navigator.canShare({ files: [posterFile] })
+    ) {
+      try {
+        await navigator.share({
+          title: target.title,
+          text: fullMessage,
+          files: [posterFile],
+        });
+        onClose();
+        return;
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') return;
+      }
+    }
     try {
       await navigator.share({
         title: target.title,
-        text: target.text,
+        text: socialQuote,
         url: target.url,
       });
       onClose();
@@ -3290,7 +3333,9 @@ export const ShareModal: React.FC<ShareModalProps> = ({ target, onClose, onNotif
             {target.description && (
               <div className="mt-0.5 line-clamp-2 text-[11px] text-white/75">{target.description}</div>
             )}
-            <div className="mt-1 break-all text-[11px] text-white/60">{fullMessage}</div>
+            <div className="mt-1.5 whitespace-pre-line break-words text-[11px] leading-relaxed text-white/70">
+              {fullMessage}
+            </div>
           </div>
         </div>
 

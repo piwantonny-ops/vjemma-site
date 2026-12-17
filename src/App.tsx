@@ -2046,10 +2046,12 @@ export default function App() {
       ? ch.name
       : '';
     if (!itemTitle) return;
-    const baseOrigin =
+    const rawOrigin =
       typeof window !== 'undefined' && window.location.origin
         ? window.location.origin.replace(/\/+$/, '')
-        : 'https://vjemma.site';
+        : 'https://www.vjemma.site';
+    const baseOrigin =
+      rawOrigin.toLowerCase() === 'https://vjemma.site' ? 'https://www.vjemma.site' : rawOrigin;
     const shareUrl = `${baseOrigin}/share/${encodeURIComponent(itemId)}`;
     const shareText = `Watch "${itemTitle}" on ${state.settings.appName}`;
     setShareTarget({

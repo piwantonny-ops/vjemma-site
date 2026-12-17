@@ -1639,6 +1639,23 @@ export interface ResolvedShareMetadata {
   appName: string;
 }
 
+function shortShareHash(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `2_${(hash >>> 0).toString(36)}`;
+}
+
+function isShareBotUserAgent(uaRaw?: string): boolean {
+  const ua = String(uaRaw || '').toLowerCase();
+  if (!ua) return false;
+  return /whatsapp|facebookexternalhit|facebot|meta-externalagent|twitterbot|telegrambot|slackbot|discordbot|linkedinbot|applebot|pinterest|skypeuripreview|googlebot|bingbot|embedly|redditbot|snapchat|viber|line-poker|vkshare|outbrain|quora|curl|wget|python-requests|go-http-client|bot\b|crawler|spider|preview/i.test(
+    ua
+  );
+}
+
 function escapeHtmlAttr(val: string): string {
   return String(val || '')
     .replace(/&/g, '&amp;')
@@ -1672,42 +1689,39 @@ export async function resolveShareItemMetadata(
   const defaultLogo = `${origin}/pwa-512x512.png`;
 
   try {
-    const catalog = await loadCatalogAll(false);
+    const findMatched = (cat: Awaited<ReturnType<typeof loadCatalogAll>>) => {
+      const movie = cat.movies.find((m) => String(m.id || '').trim() === itemId);
+      const season = !movie
+        ? (cat.seasons.find(
+            (s) => s && typeof s === 'object' && String((s as Record<string, unknown>).id || '').trim() === itemId
+          ) as Record<string, unknown> | undefined)
+        : undefined;
+      const channel =
+        !movie && !season
+          ? (cat.liveTvChannels.find(
+              (c) => c && typeof c === 'object' && String((c as Record<string, unknown>).id || '').trim() === itemId
+            ) as Record<string, unknown> | undefined)
+          : undefined;
+      return { movie, season, channel, matched: movie || season || channel };
+    };
+
+    let catalog = await loadCatalogAll(false);
+    let { movie, season, channel, matched } = itemId
+      ? findMatched(catalog)
+      : { movie: undefined, season: undefined, channel: undefined, matched: undefined };
+
+    if (itemId && !matched) {
+      catalog = await loadCatalogAll(true);
+      ({ movie, season, channel, matched } = findMatched(catalog));
+    }
+
     const appName = String(catalog.settings?.appName || 'VJ Emma - True Light Production').trim();
     const fallbackLogoRaw = sanitizeAssetUrlServer(catalog.settings?.logoUrl);
     const fallbackLogo = fallbackLogoRaw.startsWith('http')
       ? fallbackLogoRaw
       : defaultLogo;
 
-    if (!itemId) {
-      return {
-        found: false,
-        itemId: '',
-        title: defaultTitle,
-        description: defaultDesc,
-        posterUrl: fallbackLogo,
-        rawPosterUrl: fallbackLogo,
-        imageMime: 'image/webp',
-        ogType: 'website',
-        appName,
-      };
-    }
-
-    const movie = catalog.movies.find((m) => String(m.id || '').trim() === itemId);
-    const season = !movie
-      ? (catalog.seasons.find(
-          (s) => s && typeof s === 'object' && String((s as Record<string, unknown>).id || '').trim() === itemId
-        ) as Record<string, unknown> | undefined)
-      : undefined;
-    const channel =
-      !movie && !season
-        ? (catalog.liveTvChannels.find(
-            (c) => c && typeof c === 'object' && String((c as Record<string, unknown>).id || '').trim() === itemId
-          ) as Record<string, unknown> | undefined)
-        : undefined;
-
-    const matched = movie || season || channel;
-    if (!matched) {
+    if (!itemId || !matched) {
       return {
         found: false,
         itemId,
@@ -1715,7 +1729,7 @@ export async function resolveShareItemMetadata(
         description: defaultDesc,
         posterUrl: fallbackLogo,
         rawPosterUrl: fallbackLogo,
-        imageMime: 'image/webp',
+        imageMime: fallbackLogo.toLowerCase().endsWith('.webp') ? 'image/webp' : 'image/png',
         ogType: 'website',
         appName,
       };
@@ -1732,9 +1746,11 @@ export async function resolveShareItemMetadata(
       : season
         ? String(season.description || '')
         : String(channel?.category ? `Live Broadcast · ${channel.category}` : 'Watch Live TV');
-    const description =
-      rawDesc.trim().slice(0, 220) ||
+    const contactSuffix = 'WhatsApp or Call: 0776043203 / 0779818746.';
+    const baseDesc =
+      rawDesc.trim().slice(0, 165) ||
       `Watch & download "${movie ? String(movie.title) : season ? String(season.seriesTitle) : String(channel?.name)}" dubbed in Luo on ${appName}.`;
+    const description = `${baseDesc} ${contactSuffix}`.slice(0, 220);
 
     const rawPosterField = String(matched.poster || matched.posterUrl || '').trim();
     let absRawPoster = fallbackLogo;
@@ -1749,8 +1765,9 @@ export async function resolveShareItemMetadata(
     }
 
     const hasOwnPoster = Boolean(rawPosterField);
+    const posterVer = shortShareHash(absRawPoster);
     const posterEndpointUrl = hasOwnPoster
-      ? `${origin}/api/share-poster/${encodeURIComponent(itemId)}.jpg`
+      ? `${origin}/api/share-poster/${encodeURIComponent(itemId)}.jpg?v=${posterVer}`
       : fallbackLogo;
 
     return {
@@ -1781,7 +1798,8 @@ export async function resolveShareItemMetadata(
 
 export function buildShareBotHtml(
   meta: ResolvedShareMetadata,
-  originInput?: string
+  originInput?: string,
+  userAgentInput?: string
 ): string {
   const origin = (originInput || HARDCODED_APP_URL).replace(/\/+$/, '');
   const sharePageUrl = meta.itemId
@@ -1790,6 +1808,21 @@ export function buildShareBotHtml(
   const openAppUrl = meta.itemId
     ? `${origin}/?open=${encodeURIComponent(meta.itemId)}`
     : `${origin}/`;
+  const isBot = isShareBotUserAgent(userAgentInput);
+
+  const humanRedirectScript = isBot
+    ? ''
+    : `\n    <script>
+      (function () {
+        try {
+          var ua = (navigator && navigator.userAgent) || '';
+          if (/whatsapp|facebookexternalhit|facebot|meta-externalagent|twitterbot|telegrambot|slackbot|discordbot|linkedinbot|applebot|pinterest|googlebot|bingbot|bot\\b|crawler|spider|preview/i.test(ua)) return;
+          window.setTimeout(function () {
+            window.location.replace(${JSON.stringify(openAppUrl)});
+          }, 60);
+        } catch (e) {}
+      })();
+    </script>`;
 
   return `<!doctype html>
 <html lang="en">
@@ -1807,18 +1840,11 @@ export function buildShareBotHtml(
     <meta property="og:image:secure_url" content="${escapeHtmlAttr(meta.posterUrl)}" />
     <meta property="og:image:type" content="${escapeHtmlAttr(meta.imageMime)}" />
     <meta property="og:image:alt" content="${escapeHtmlAttr(meta.title)}" />
-    <meta property="og:image:width" content="800" />
-    <meta property="og:image:height" content="1200" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="${escapeHtmlAttr(meta.title)}" />
     <meta name="twitter:description" content="${escapeHtmlAttr(meta.description)}" />
     <meta name="twitter:image" content="${escapeHtmlAttr(meta.posterUrl)}" />
     <link rel="canonical" href="${escapeHtmlAttr(sharePageUrl)}" />
-    <script>
-      if (typeof window !== 'undefined') {
-        window.location.replace(${JSON.stringify(openAppUrl)});
-      }
-    </script>
   </head>
   <body style="margin:0;min-height:100vh;background:#050507;color:#fff;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;padding:24px;text-align:center;">
     <div style="max-width:420px;">
@@ -1826,7 +1852,7 @@ export function buildShareBotHtml(
       <h1 style="font-size:18px;margin:0 0 8px;color:#f0cf65;">${escapeHtmlAttr(meta.title)}</h1>
       <p style="font-size:13px;line-height:1.5;color:#c7bfdc;margin:0 0 18px;">${escapeHtmlAttr(meta.description)}</p>
       <a href="${escapeHtmlAttr(openAppUrl)}" style="display:inline-block;background:linear-gradient(135deg,#d4af37,#f0cf65);color:#000;text-decoration:none;font-weight:800;font-size:13px;padding:12px 24px;border-radius:10px;">Watch / Download Now</a>
-    </div>
+    </div>${humanRedirectScript}
   </body>
 </html>`;
 }
@@ -6938,10 +6964,12 @@ export function createApiRouter(): express.Router {
     const rawId = decodeURIComponent(String(req.params.id || '').trim());
     const origin = resolveRequestOriginForShare(req);
     const meta = await resolveShareItemMetadata(rawId, origin);
-    const html = buildShareBotHtml(meta, origin);
+    const userAgent = String(req.get('user-agent') || '');
+    const html = buildShareBotHtml(meta, origin, userAgent);
     res.status(200);
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.setHeader('Cache-Control', 'public, max-age=180');
+    res.setHeader('Vary', 'User-Agent');
+    res.setHeader('Cache-Control', 'public, max-age=60');
     res.send(html);
   });
 
@@ -6957,6 +6985,9 @@ export function createApiRouter(): express.Router {
       if (cached && Date.now() - cached.at < 30 * 60 * 1000) {
         res.status(200);
         res.setHeader('Content-Type', cached.mime);
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Content-Disposition', 'inline; filename="poster.jpg"');
+        res.setHeader('Access-Control-Allow-Origin', '*');
         res.setHeader('Cache-Control', 'public, max-age=86400');
         res.send(cached.buf);
         return;
@@ -6989,52 +7020,74 @@ export function createApiRouter(): express.Router {
       let outBuf = rawBuf;
       let outMime = rawMime;
 
-      // Convert .webp posters to standard JPEG when ffmpeg is available so WhatsApp Business / iMessage / FB always preview it cleanly
-      if (rawMime.includes('webp') && hasServerFfmpeg()) {
-        try {
-          const converted = await new Promise<Buffer | null>((resolve) => {
-            const ff = spawn(
-              'ffmpeg',
-              ['-hide_banner', '-loglevel', 'error', '-f', 'webp_pipe', '-i', 'pipe:0', '-frames:v', '1', '-q:v', '3', '-f', 'image2', '-c:v', 'mjpeg', 'pipe:1'],
-              { stdio: ['pipe', 'pipe', 'ignore'] }
-            );
-            const chunks: Buffer[] = [];
-            let done = false;
-            const timer = setTimeout(() => {
-              if (!done) {
-                done = true;
-                try {
-                  ff.kill('SIGKILL');
-                } catch {
-                  // Ignore
+      // Always normalize poster to lightweight baseline RGB JPEG via sharp (works on Vercel & Node without ffmpeg)
+      try {
+        const { default: sharp } = await import('sharp');
+        const imgMeta = await sharp(rawBuf).metadata();
+        const needsUpscale = Boolean(imgMeta.width && imgMeta.width < 360);
+        const jpegBuf = await sharp(rawBuf)
+          .rotate()
+          .resize({
+            width: needsUpscale ? 480 : 720,
+            height: 1080,
+            fit: 'inside',
+            withoutEnlargement: !needsUpscale,
+          })
+          .flatten({ background: '#050507' })
+          .jpeg({ quality: 84, progressive: false })
+          .toBuffer();
+        if (jpegBuf.length > 0) {
+          outBuf = jpegBuf;
+          outMime = 'image/jpeg';
+        }
+      } catch {
+        // Fallback to ffmpeg if sharp is unavailable in the runtime
+        if (rawMime.includes('webp') && hasServerFfmpeg()) {
+          try {
+            const converted = await new Promise<Buffer | null>((resolve) => {
+              const ff = spawn(
+                'ffmpeg',
+                ['-hide_banner', '-loglevel', 'error', '-f', 'webp_pipe', '-i', 'pipe:0', '-frames:v', '1', '-q:v', '3', '-f', 'image2', '-c:v', 'mjpeg', 'pipe:1'],
+                { stdio: ['pipe', 'pipe', 'ignore'] }
+              );
+              const chunks: Buffer[] = [];
+              let done = false;
+              const timer = setTimeout(() => {
+                if (!done) {
+                  done = true;
+                  try {
+                    ff.kill('SIGKILL');
+                  } catch {
+                    // Ignore
+                  }
+                  resolve(null);
                 }
-                resolve(null);
-              }
-            }, 4000);
-            ff.stdout.on('data', (c: Buffer) => chunks.push(c));
-            ff.on('error', () => {
-              if (!done) {
-                done = true;
-                clearTimeout(timer);
-                resolve(null);
-              }
+              }, 4000);
+              ff.stdout.on('data', (c: Buffer) => chunks.push(c));
+              ff.on('error', () => {
+                if (!done) {
+                  done = true;
+                  clearTimeout(timer);
+                  resolve(null);
+                }
+              });
+              ff.on('close', (code) => {
+                if (!done) {
+                  done = true;
+                  clearTimeout(timer);
+                  resolve(code === 0 && chunks.length > 0 ? Buffer.concat(chunks) : null);
+                }
+              });
+              ff.stdin.write(rawBuf);
+              ff.stdin.end();
             });
-            ff.on('close', (code) => {
-              if (!done) {
-                done = true;
-                clearTimeout(timer);
-                resolve(code === 0 && chunks.length > 0 ? Buffer.concat(chunks) : null);
-              }
-            });
-            ff.stdin.write(rawBuf);
-            ff.stdin.end();
-          });
-          if (converted && converted.length > 0) {
-            outBuf = converted;
-            outMime = 'image/jpeg';
+            if (converted && converted.length > 0) {
+              outBuf = converted;
+              outMime = 'image/jpeg';
+            }
+          } catch {
+            // Keep original buffer if conversion fails
           }
-        } catch {
-          // Keep original buffer if conversion fails
         }
       }
 
@@ -7046,6 +7099,9 @@ export function createApiRouter(): express.Router {
 
       res.status(200);
       res.setHeader('Content-Type', outMime);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Disposition', 'inline; filename="poster.jpg"');
+      res.setHeader('Access-Control-Allow-Origin', '*');
       res.setHeader('Cache-Control', 'public, max-age=86400');
       res.send(outBuf);
     } catch {
