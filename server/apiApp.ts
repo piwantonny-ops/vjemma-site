@@ -1635,8 +1635,173 @@ export interface ResolvedShareMetadata {
   posterUrl: string;
   rawPosterUrl: string;
   imageMime: string;
+  imageWidth?: number;
+  imageHeight?: number;
   ogType: string;
   appName: string;
+}
+
+const sharePosterGlobalCache = new Map<
+  string,
+  { buf: Buffer; mime: string; width?: number; height?: number; at: number }
+>();
+
+let globalFfmpegAvailable: boolean | null = null;
+function hasFfmpegBinary(): boolean {
+  if (globalFfmpegAvailable !== null) return globalFfmpegAvailable;
+  try {
+    execFileSync('ffmpeg', ['-version'], { stdio: 'ignore', timeout: 1500 });
+    globalFfmpegAvailable = true;
+  } catch {
+    globalFfmpegAvailable = false;
+  }
+  return globalFfmpegAvailable;
+}
+
+export async function getConvertedSharePoster(
+  src: string,
+  origin: string
+): Promise<{ buf: Buffer; mime: string; width?: number; height?: number } | null> {
+  const cached = sharePosterGlobalCache.get(src);
+  if (cached && Date.now() - cached.at < 30 * 60 * 1000) {
+    return cached;
+  }
+
+  let rawBuf: Buffer | null = null;
+  let rawMime = 'image/jpeg';
+
+  if (src.startsWith('data:image/')) {
+    const match = src.match(/^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i);
+    if (match) {
+      rawMime = match[1].toLowerCase();
+      rawBuf = Buffer.from(match[2], 'base64');
+    }
+  } else if (/^https?:\/\//i.test(src)) {
+    try {
+      const imgResp = await fetch(src, {
+        headers: { Accept: 'image/*,*/*;q=0.8' },
+      });
+      if (imgResp.ok) {
+        rawMime = (imgResp.headers.get('content-type') || 'image/jpeg')
+          .split(';')[0]
+          .trim()
+          .toLowerCase();
+        rawBuf = Buffer.from(await imgResp.arrayBuffer());
+      }
+    } catch {
+      rawBuf = null;
+    }
+  }
+
+  if (!rawBuf || rawBuf.length === 0) return null;
+
+  let outBuf = rawBuf;
+  let outMime = rawMime;
+  let outWidth: number | undefined;
+  let outHeight: number | undefined;
+
+  try {
+    const { default: sharp } = await import('sharp');
+    const imgMeta = await sharp(rawBuf).metadata();
+    const needsUpscale = Boolean(imgMeta.width && imgMeta.width < 360);
+    const converted = await sharp(rawBuf)
+      .rotate()
+      .resize({
+        width: needsUpscale ? 480 : 720,
+        height: 1080,
+        fit: 'inside',
+        withoutEnlargement: !needsUpscale,
+      })
+      .flatten({ background: '#050507' })
+      .jpeg({ quality: 84, progressive: false })
+      .toBuffer({ resolveWithObject: true });
+    if (converted.data.length > 0) {
+      outBuf = converted.data;
+      outMime = 'image/jpeg';
+      outWidth = converted.info.width;
+      outHeight = converted.info.height;
+    }
+  } catch {
+    if (rawMime.includes('webp') && hasFfmpegBinary()) {
+      try {
+        const converted = await new Promise<Buffer | null>((resolve) => {
+          const ff = spawn(
+            'ffmpeg',
+            [
+              '-hide_banner',
+              '-loglevel',
+              'error',
+              '-f',
+              'webp_pipe',
+              '-i',
+              'pipe:0',
+              '-frames:v',
+              '1',
+              '-q:v',
+              '3',
+              '-f',
+              'image2',
+              '-c:v',
+              'mjpeg',
+              'pipe:1',
+            ],
+            { stdio: ['pipe', 'pipe', 'ignore'] }
+          );
+          const chunks: Buffer[] = [];
+          let done = false;
+          const timer = setTimeout(() => {
+            if (!done) {
+              done = true;
+              try {
+                ff.kill('SIGKILL');
+              } catch {
+                // Ignore
+              }
+              resolve(null);
+            }
+          }, 4000);
+          ff.stdout.on('data', (c: Buffer) => chunks.push(c));
+          ff.on('error', () => {
+            if (!done) {
+              done = true;
+              clearTimeout(timer);
+              resolve(null);
+            }
+          });
+          ff.on('close', (code) => {
+            if (!done) {
+              done = true;
+              clearTimeout(timer);
+              resolve(code === 0 && chunks.length > 0 ? Buffer.concat(chunks) : null);
+            }
+          });
+          ff.stdin.write(rawBuf);
+          ff.stdin.end();
+        });
+        if (converted && converted.length > 0) {
+          outBuf = converted;
+          outMime = 'image/jpeg';
+        }
+      } catch {
+        // Keep original buffer if conversion fails
+      }
+    }
+  }
+
+  if (sharePosterGlobalCache.size > 80) {
+    const oldestKey = sharePosterGlobalCache.keys().next().value;
+    if (oldestKey) sharePosterGlobalCache.delete(oldestKey);
+  }
+  const entry = {
+    buf: outBuf,
+    mime: outMime,
+    width: outWidth,
+    height: outHeight,
+    at: Date.now(),
+  };
+  sharePosterGlobalCache.set(src, entry);
+  void origin;
+  return entry;
 }
 
 function shortShareHash(input: string): string {
@@ -1645,7 +1810,7 @@ function shortShareHash(input: string): string {
     hash ^= input.charCodeAt(i);
     hash = Math.imul(hash, 0x01000193);
   }
-  return `2_${(hash >>> 0).toString(36)}`;
+  return `3_${(hash >>> 0).toString(36)}`;
 }
 
 function isShareBotUserAgent(uaRaw?: string): boolean {
@@ -1679,7 +1844,8 @@ function resolveRequestOriginForShare(req: ExpressRequest): string {
 
 export async function resolveShareItemMetadata(
   rawItemId: string,
-  originInput?: string
+  originInput?: string,
+  warmPosterMeta = false
 ): Promise<ResolvedShareMetadata> {
   const origin = (originInput || HARDCODED_APP_URL).replace(/\/+$/, '');
   const itemId = String(rawItemId || '').trim();
@@ -1746,9 +1912,14 @@ export async function resolveShareItemMetadata(
       : season
         ? String(season.description || '')
         : String(channel?.category ? `Live Broadcast · ${channel.category}` : 'Watch Live TV');
+    const trimmedRaw = rawDesc.trim();
+    const clippedRaw =
+      trimmedRaw.length > 155
+        ? `${trimmedRaw.slice(0, 155).replace(/\s+\S*$/, '')}...`
+        : trimmedRaw;
     const contactSuffix = 'WhatsApp or Call: 0776043203 / 0779818746.';
     const baseDesc =
-      rawDesc.trim().slice(0, 165) ||
+      clippedRaw ||
       `Watch & download "${movie ? String(movie.title) : season ? String(season.seriesTitle) : String(channel?.name)}" dubbed in Luo on ${appName}.`;
     const description = `${baseDesc} ${contactSuffix}`.slice(0, 220);
 
@@ -1770,6 +1941,16 @@ export async function resolveShareItemMetadata(
       ? `${origin}/api/share-poster/${encodeURIComponent(itemId)}.jpg?v=${posterVer}`
       : fallbackLogo;
 
+    let imageWidth: number | undefined;
+    let imageHeight: number | undefined;
+    if (hasOwnPoster && warmPosterMeta) {
+      const converted = await getConvertedSharePoster(absRawPoster, origin).catch(() => null);
+      if (converted?.width && converted?.height) {
+        imageWidth = converted.width;
+        imageHeight = converted.height;
+      }
+    }
+
     return {
       found: true,
       itemId,
@@ -1778,7 +1959,9 @@ export async function resolveShareItemMetadata(
       posterUrl: posterEndpointUrl,
       rawPosterUrl: absRawPoster,
       imageMime: hasOwnPoster ? 'image/jpeg' : 'image/png',
-      ogType: movie ? 'video.movie' : season ? 'video.tv_show' : 'website',
+      imageWidth,
+      imageHeight,
+      ogType: 'website',
       appName,
     };
   } catch {
@@ -1810,6 +1993,11 @@ export function buildShareBotHtml(
     : `${origin}/`;
   const isBot = isShareBotUserAgent(userAgentInput);
 
+  const dimensionTags =
+    meta.imageWidth && meta.imageHeight
+      ? `\n    <meta property="og:image:width" content="${meta.imageWidth}" />\n    <meta property="og:image:height" content="${meta.imageHeight}" />`
+      : '';
+
   const humanRedirectScript = isBot
     ? ''
     : `\n    <script>
@@ -1838,7 +2026,7 @@ export function buildShareBotHtml(
     <meta property="og:description" content="${escapeHtmlAttr(meta.description)}" />
     <meta property="og:image" content="${escapeHtmlAttr(meta.posterUrl)}" />
     <meta property="og:image:secure_url" content="${escapeHtmlAttr(meta.posterUrl)}" />
-    <meta property="og:image:type" content="${escapeHtmlAttr(meta.imageMime)}" />
+    <meta property="og:image:type" content="${escapeHtmlAttr(meta.imageMime)}" />${dimensionTags}
     <meta property="og:image:alt" content="${escapeHtmlAttr(meta.title)}" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="${escapeHtmlAttr(meta.title)}" />
@@ -6958,13 +7146,11 @@ export function createApiRouter(): express.Router {
   // =========================================================================
   // SOCIAL SHARE OPENGRAPH PREVIEW & POSTER IMAGE ROUTES
   // =========================================================================
-  const sharePosterCache = new Map<string, { buf: Buffer; mime: string; at: number }>();
-
   router.get('/share/:id', async (req: ExpressRequest, res: ExpressResponse) => {
     const rawId = decodeURIComponent(String(req.params.id || '').trim());
     const origin = resolveRequestOriginForShare(req);
-    const meta = await resolveShareItemMetadata(rawId, origin);
     const userAgent = String(req.get('user-agent') || '');
+    const meta = await resolveShareItemMetadata(rawId, origin, isShareBotUserAgent(userAgent));
     const html = buildShareBotHtml(meta, origin, userAgent);
     res.status(200);
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
@@ -6978,132 +7164,23 @@ export function createApiRouter(): express.Router {
       const rawFile = decodeURIComponent(String(req.params.file || '').trim());
       const itemId = rawFile.replace(/\.(jpe?g|png|webp)$/i, '');
       const origin = resolveRequestOriginForShare(req);
-      const meta = await resolveShareItemMetadata(itemId, origin);
+      const meta = await resolveShareItemMetadata(itemId, origin, false);
       const src = meta.rawPosterUrl || `${origin}/pwa-512x512.png`;
 
-      const cached = sharePosterCache.get(src);
-      if (cached && Date.now() - cached.at < 30 * 60 * 1000) {
-        res.status(200);
-        res.setHeader('Content-Type', cached.mime);
-        res.setHeader('X-Content-Type-Options', 'nosniff');
-        res.setHeader('Content-Disposition', 'inline; filename="poster.jpg"');
-        res.setHeader('Access-Control-Allow-Origin', '*');
-        res.setHeader('Cache-Control', 'public, max-age=86400');
-        res.send(cached.buf);
-        return;
-      }
-
-      let rawBuf: Buffer | null = null;
-      let rawMime = 'image/jpeg';
-
-      if (src.startsWith('data:image/')) {
-        const match = src.match(/^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i);
-        if (match) {
-          rawMime = match[1].toLowerCase();
-          rawBuf = Buffer.from(match[2], 'base64');
-        }
-      } else if (/^https?:\/\//i.test(src)) {
-        const imgResp = await fetch(src, {
-          headers: { Accept: 'image/*,*/*;q=0.8' },
-        });
-        if (imgResp.ok) {
-          rawMime = (imgResp.headers.get('content-type') || 'image/jpeg').split(';')[0].trim().toLowerCase();
-          rawBuf = Buffer.from(await imgResp.arrayBuffer());
-        }
-      }
-
-      if (!rawBuf || rawBuf.length === 0) {
+      const converted = await getConvertedSharePoster(src, origin);
+      if (!converted || converted.buf.length === 0) {
         res.redirect(302, `${origin}/pwa-512x512.png`);
         return;
       }
 
-      let outBuf = rawBuf;
-      let outMime = rawMime;
-
-      // Always normalize poster to lightweight baseline RGB JPEG via sharp (works on Vercel & Node without ffmpeg)
-      try {
-        const { default: sharp } = await import('sharp');
-        const imgMeta = await sharp(rawBuf).metadata();
-        const needsUpscale = Boolean(imgMeta.width && imgMeta.width < 360);
-        const jpegBuf = await sharp(rawBuf)
-          .rotate()
-          .resize({
-            width: needsUpscale ? 480 : 720,
-            height: 1080,
-            fit: 'inside',
-            withoutEnlargement: !needsUpscale,
-          })
-          .flatten({ background: '#050507' })
-          .jpeg({ quality: 84, progressive: false })
-          .toBuffer();
-        if (jpegBuf.length > 0) {
-          outBuf = jpegBuf;
-          outMime = 'image/jpeg';
-        }
-      } catch {
-        // Fallback to ffmpeg if sharp is unavailable in the runtime
-        if (rawMime.includes('webp') && hasServerFfmpeg()) {
-          try {
-            const converted = await new Promise<Buffer | null>((resolve) => {
-              const ff = spawn(
-                'ffmpeg',
-                ['-hide_banner', '-loglevel', 'error', '-f', 'webp_pipe', '-i', 'pipe:0', '-frames:v', '1', '-q:v', '3', '-f', 'image2', '-c:v', 'mjpeg', 'pipe:1'],
-                { stdio: ['pipe', 'pipe', 'ignore'] }
-              );
-              const chunks: Buffer[] = [];
-              let done = false;
-              const timer = setTimeout(() => {
-                if (!done) {
-                  done = true;
-                  try {
-                    ff.kill('SIGKILL');
-                  } catch {
-                    // Ignore
-                  }
-                  resolve(null);
-                }
-              }, 4000);
-              ff.stdout.on('data', (c: Buffer) => chunks.push(c));
-              ff.on('error', () => {
-                if (!done) {
-                  done = true;
-                  clearTimeout(timer);
-                  resolve(null);
-                }
-              });
-              ff.on('close', (code) => {
-                if (!done) {
-                  done = true;
-                  clearTimeout(timer);
-                  resolve(code === 0 && chunks.length > 0 ? Buffer.concat(chunks) : null);
-                }
-              });
-              ff.stdin.write(rawBuf);
-              ff.stdin.end();
-            });
-            if (converted && converted.length > 0) {
-              outBuf = converted;
-              outMime = 'image/jpeg';
-            }
-          } catch {
-            // Keep original buffer if conversion fails
-          }
-        }
-      }
-
-      if (sharePosterCache.size > 80) {
-        const oldestKey = sharePosterCache.keys().next().value;
-        if (oldestKey) sharePosterCache.delete(oldestKey);
-      }
-      sharePosterCache.set(src, { buf: outBuf, mime: outMime, at: Date.now() });
-
       res.status(200);
-      res.setHeader('Content-Type', outMime);
+      res.setHeader('Content-Type', converted.mime);
+      res.setHeader('Content-Length', String(converted.buf.length));
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Content-Disposition', 'inline; filename="poster.jpg"');
       res.setHeader('Access-Control-Allow-Origin', '*');
       res.setHeader('Cache-Control', 'public, max-age=86400');
-      res.send(outBuf);
+      res.send(converted.buf);
     } catch {
       res.redirect(302, '/pwa-512x512.png');
     }

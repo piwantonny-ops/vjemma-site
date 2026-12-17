@@ -2050,8 +2050,12 @@ export default function App() {
       typeof window !== 'undefined' && window.location.origin
         ? window.location.origin.replace(/\/+$/, '')
         : 'https://www.vjemma.site';
+    const rawHost =
+      typeof window !== 'undefined' ? window.location.hostname.toLowerCase() : '';
     const baseOrigin =
-      rawOrigin.toLowerCase() === 'https://vjemma.site' ? 'https://www.vjemma.site' : rawOrigin;
+      rawOrigin.toLowerCase() === 'https://vjemma.site' || rawHost.endsWith('.run.app')
+        ? 'https://www.vjemma.site'
+        : rawOrigin;
     const shareUrl = `${baseOrigin}/share/${encodeURIComponent(itemId)}`;
     const shareText = `Watch "${itemTitle}" on ${state.settings.appName}`;
     setShareTarget({

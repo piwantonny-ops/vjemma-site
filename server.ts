@@ -49,8 +49,12 @@ async function startServer() {
     try {
       const rawId = decodeURIComponent(String(req.params.id || '').trim());
       const origin = getReqOrigin(req);
-      const meta = await resolveShareItemMetadata(rawId, origin);
-      const html = buildShareBotHtml(meta, origin, String(req.get('user-agent') || ''));
+      const ua = String(req.get('user-agent') || '');
+      const isBot = /whatsapp|facebookexternalhit|facebot|meta-externalagent|twitterbot|telegrambot|slackbot|discordbot|linkedinbot|applebot|pinterest|googlebot|bingbot|bot\b|crawler|spider|preview/i.test(
+        ua
+      );
+      const meta = await resolveShareItemMetadata(rawId, origin, isBot);
+      const html = buildShareBotHtml(meta, origin, ua);
       res.status(200);
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.setHeader('Vary', 'User-Agent');

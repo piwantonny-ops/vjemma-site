@@ -3162,13 +3162,18 @@ interface ShareModalProps {
 export const ShareModal: React.FC<ShareModalProps> = ({ target, onClose, onNotify }) => {
   const [copied, setCopied] = useState(false);
   const [posterFile, setPosterFile] = useState<File | null>(null);
+  const [isPreparingPoster, setIsPreparingPoster] = useState(false);
   const resolvedPoster = useResolvedMedia(target?.poster);
 
   useEffect(() => {
     setCopied(false);
     setPosterFile(null);
-    if (!target?.id || !target?.poster) return;
+    if (!target?.id || !target?.poster) {
+      setIsPreparingPoster(false);
+      return;
+    }
     let cancelled = false;
+    setIsPreparingPoster(true);
     const posterApiUrl = `/api/share-poster/${encodeURIComponent(target.id)}.jpg`;
     fetch(posterApiUrl)
       .then(async (res) => {
@@ -3180,10 +3185,13 @@ export const ShareModal: React.FC<ShareModalProps> = ({ target, onClose, onNotif
         return new File([blob], safeName, { type: mime });
       })
       .then((file) => {
-        if (!cancelled && file) setPosterFile(file);
+        if (!cancelled) {
+          if (file) setPosterFile(file);
+          setIsPreparingPoster(false);
+        }
       })
       .catch(() => {
-        // Ignore prefetch error; URL preview still carries the poster
+        if (!cancelled) setIsPreparingPoster(false);
       });
     return () => {
       cancelled = true;
@@ -3194,7 +3202,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({ target, onClose, onNotif
 
   const contactNote =
     'For VIP access, more movies & inquiries, WhatsApp or Call us on 0776043203 / 0779818746.';
-  const fullMessage = `${target.text}\n${target.url}\n\n${contactNote}`;
+  const fullMessage = `${target.text}\n\n${contactNote}\n\n${target.url}`;
   const socialQuote = `${target.text} ${contactNote}`;
   const encodedFull = encodeURIComponent(fullMessage);
   const encodedUrl = encodeURIComponent(target.url);
@@ -3208,21 +3216,29 @@ export const ShareModal: React.FC<ShareModalProps> = ({ target, onClose, onNotif
       handleCopyLink();
       return;
     }
-    if (
-      posterFile &&
-      typeof navigator.canShare === 'function' &&
-      navigator.canShare({ files: [posterFile] })
-    ) {
-      try {
-        await navigator.share({
-          title: target.title,
-          text: fullMessage,
-          files: [posterFile],
-        });
-        onClose();
-        return;
-      } catch (err) {
-        if (err instanceof Error && err.name === 'AbortError') return;
+    if (posterFile && typeof navigator.canShare === 'function') {
+      const payloadWithText = { files: [posterFile], text: fullMessage };
+      if (navigator.canShare(payloadWithText)) {
+        try {
+          await navigator.share(payloadWithText);
+          onClose();
+          return;
+        } catch (err) {
+          if (err instanceof Error && err.name === 'AbortError') return;
+        }
+      }
+      if (navigator.canShare({ files: [posterFile] })) {
+        try {
+          await navigator.share({
+            title: target.title,
+            text: fullMessage,
+            files: [posterFile],
+          });
+          onClose();
+          return;
+        } catch (err) {
+          if (err instanceof Error && err.name === 'AbortError') return;
+        }
       }
     }
     try {
@@ -3342,11 +3358,22 @@ export const ShareModal: React.FC<ShareModalProps> = ({ target, onClose, onNotif
         {supportsNativeShare && (
           <button
             type="button"
+            disabled={isPreparingPoster}
             onClick={handleNativeShare}
-            className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#d4af37] to-[#f0cf65] px-4 py-2.5 text-xs font-black uppercase tracking-wide text-black shadow-lg transition-transform active:scale-[0.98]"
+            className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#d4af37] to-[#f0cf65] px-4 py-2.5 text-xs font-black uppercase tracking-wide text-black shadow-lg transition-transform active:scale-[0.98] disabled:cursor-wait disabled:opacity-75"
           >
-            <Share2 className="h-4 w-4 shrink-0" />
-            <span>Share via Phone Apps (WhatsApp Business &amp; More)</span>
+            {isPreparingPoster ? (
+              <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+            ) : (
+              <Share2 className="h-4 w-4 shrink-0" />
+            )}
+            <span>
+              {isPreparingPoster
+                ? 'Preparing Poster Image...'
+                : posterFile
+                  ? 'Share With Poster Image (WhatsApp Business & More)'
+                  : 'Share via Phone Apps (WhatsApp Business & More)'}
+            </span>
           </button>
         )}
 
