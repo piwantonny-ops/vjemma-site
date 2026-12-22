@@ -1344,8 +1344,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   const saveBannerRecord = async () => {
-    if (!editBannerId && state.banners.length >= 5) {
-      onNotify('Maximum 5 banners allowed.');
+    if (!editBannerId && state.banners.length >= 10) {
+      onNotify('Maximum 10 banners allowed.');
       return;
     }
     const file = bannerFileRef.current?.files?.[0];
@@ -4190,7 +4190,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         <div className="space-y-4">
           <div className="rounded-xl border border-[#d4af37]/30 bg-[#111018] p-4">
             <h3 className="mb-1 font-display text-base font-extrabold text-[#d4af37]">
-              {editBannerId ? 'Edit Banner Settings' : 'Banner Settings (Max 5 · Auto-Flips Every 5 Seconds)'}
+              {editBannerId ? 'Edit Banner Settings' : 'Banner Settings (Max 10 · Auto-Flips Every 5 Seconds)'}
             </h3>
             <p className="mb-3 text-xs text-[#b0aab8]">
               Banners flip smoothly every 5 seconds. Optionally type Banner Text, Sub-Text, and Button Text below.
@@ -4299,10 +4299,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
           <div className="rounded-xl border border-[#d4af37]/30 bg-[#111018] p-4">
             <h3 className="mb-3 font-display text-base font-extrabold text-[#d4af37]">
-              Saved Banners ({state.banners.length}/5)
+              Saved Banners ({state.banners.length}/10)
             </h3>
             {state.banners.length === 0 ? (
-              <p className="text-xs text-[#b0aab8]">No banners added yet (0/5).</p>
+              <p className="text-xs text-[#b0aab8]">No banners added yet (0/10).</p>
             ) : (
               <div className="space-y-2.5">
                 {state.banners.map((b, idx) => (

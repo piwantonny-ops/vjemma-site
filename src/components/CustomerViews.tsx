@@ -97,7 +97,7 @@ const BannerCarousel: React.FC<{
   banners: Banner[];
   onBannerAction?: () => void;
 }> = ({ banners }) => {
-  const activeBanners = banners.slice(0, 5);
+  const activeBanners = banners.slice(0, 10);
   const [currentIdx, setCurrentIdx] = useState(0);
 
   useEffect(() => {
