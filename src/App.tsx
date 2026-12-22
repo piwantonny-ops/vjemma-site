@@ -2056,7 +2056,14 @@ export default function App() {
       rawOrigin.toLowerCase() === 'https://vjemma.site' || rawHost.endsWith('.run.app')
         ? 'https://www.vjemma.site'
         : rawOrigin;
-    const shareUrl = `${baseOrigin}/share/${encodeURIComponent(itemId)}`;
+    const posterRaw = m?.poster || s?.poster || ch?.poster || '';
+    let posterHash = 0x811c9dc5;
+    for (let i = 0; i < posterRaw.length; i++) {
+      posterHash ^= posterRaw.charCodeAt(i);
+      posterHash = Math.imul(posterHash, 0x01000193);
+    }
+    const shareTag = `v4_${(posterHash >>> 0).toString(36)}`;
+    const shareUrl = `${baseOrigin}/share/${encodeURIComponent(itemId)}/${shareTag}`;
     const shareText = `Watch "${itemTitle}" on ${state.settings.appName}`;
     setShareTarget({
       id: itemId,
@@ -2064,7 +2071,7 @@ export default function App() {
       appName: state.settings.appName,
       url: shareUrl,
       text: shareText,
-      poster: m?.poster || s?.poster || ch?.poster || '',
+      poster: posterRaw,
       description: m?.description || s?.description || '',
     });
   };

@@ -3162,41 +3162,116 @@ interface ShareModalProps {
 export const ShareModal: React.FC<ShareModalProps> = ({ target, onClose, onNotify }) => {
   const [copied, setCopied] = useState(false);
   const [posterFile, setPosterFile] = useState<File | null>(null);
+  const [posterObjectUrl, setPosterObjectUrl] = useState<string | null>(null);
   const [isPreparingPoster, setIsPreparingPoster] = useState(false);
   const resolvedPoster = useResolvedMedia(target?.poster);
 
   useEffect(() => {
     setCopied(false);
     setPosterFile(null);
+    setPosterObjectUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
     if (!target?.id || !target?.poster) {
       setIsPreparingPoster(false);
       return;
     }
     let cancelled = false;
     setIsPreparingPoster(true);
-    const posterApiUrl = `/api/share-poster/${encodeURIComponent(target.id)}.jpg`;
-    fetch(posterApiUrl)
-      .then(async (res) => {
-        if (!res.ok) return null;
-        const blob = await res.blob();
-        if (!blob || blob.size === 0) return null;
-        const mime = blob.type && blob.type.startsWith('image/') ? blob.type : 'image/jpeg';
-        const safeName = `${target.title.replace(/[^a-z0-9]+/gi, '_').replace(/^_+|_+$/g, '').slice(0, 40) || 'movie'}_poster.jpg`;
-        return new File([blob], safeName, { type: mime });
-      })
-      .then((file) => {
-        if (!cancelled) {
-          if (file) setPosterFile(file);
-          setIsPreparingPoster(false);
+    const safeName = `${target.title.replace(/[^a-z0-9]+/gi, '_').replace(/^_+|_+$/g, '').slice(0, 40) || 'movie'}_poster.jpg`;
+
+    const buildCanvasPosterFile = (imgSrc: string): Promise<File | null> =>
+      new Promise((resolve) => {
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        const timer = window.setTimeout(() => resolve(null), 6000);
+        img.onload = () => {
+          window.clearTimeout(timer);
+          try {
+            const natW = img.naturalWidth || img.width || 480;
+            const natH = img.naturalHeight || img.height || 720;
+            const scale = natW < 600 ? 640 / natW : Math.min(1, 900 / natW);
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.max(1, Math.round(natW * scale));
+            canvas.height = Math.max(1, Math.round(natH * scale));
+            const ctx = canvas.getContext('2d');
+            if (!ctx) {
+              resolve(null);
+              return;
+            }
+            ctx.fillStyle = '#050507';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = 'high';
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            canvas.toBlob(
+              (blob) => {
+                if (!blob || blob.size === 0) {
+                  resolve(null);
+                  return;
+                }
+                resolve(new File([blob], safeName, { type: 'image/jpeg' }));
+              },
+              'image/jpeg',
+              0.9
+            );
+          } catch {
+            resolve(null);
+          }
+        };
+        img.onerror = () => {
+          window.clearTimeout(timer);
+          resolve(null);
+        };
+        img.src = imgSrc;
+      });
+
+    const loadPosterFile = async () => {
+      try {
+        const posterApiUrl = `/share-poster/${encodeURIComponent(target.id)}.jpg?mode=poster`;
+        const res = await fetch(posterApiUrl);
+        const contentType = (res.headers.get('content-type') || '').toLowerCase();
+        if (res.ok && contentType.startsWith('image/')) {
+          const blob = await res.blob();
+          if (blob && blob.size > 0) {
+            return new File([blob], safeName, {
+              type: contentType.includes('jpeg') ? 'image/jpeg' : blob.type || 'image/jpeg',
+            });
+          }
         }
+      } catch {
+        // Fallback to direct client-side canvas JPEG conversion below
+      }
+      if (resolvedPoster) {
+        return await buildCanvasPosterFile(resolvedPoster);
+      }
+      return null;
+    };
+
+    loadPosterFile()
+      .then((file) => {
+        if (cancelled) return;
+        if (file) {
+          setPosterFile(file);
+          setPosterObjectUrl(URL.createObjectURL(file));
+        }
+        setIsPreparingPoster(false);
       })
       .catch(() => {
         if (!cancelled) setIsPreparingPoster(false);
       });
+
     return () => {
       cancelled = true;
     };
-  }, [target?.id, target?.url, target?.poster, target?.title]);
+  }, [target?.id, target?.url, target?.poster, target?.title, resolvedPoster]);
+
+  useEffect(() => {
+    return () => {
+      if (posterObjectUrl) URL.revokeObjectURL(posterObjectUrl);
+    };
+  }, [posterObjectUrl]);
 
   if (!target) return null;
 
@@ -3211,29 +3286,54 @@ export const ShareModal: React.FC<ShareModalProps> = ({ target, onClose, onNotif
   const supportsNativeShare =
     typeof navigator !== 'undefined' && typeof navigator.share === 'function';
 
+  const handleSavePoster = () => {
+    if (!posterFile || !posterObjectUrl) {
+      if (resolvedPoster) {
+        const a = document.createElement('a');
+        a.href = resolvedPoster;
+        a.download = `${target.title.replace(/[^a-z0-9]+/gi, '_').replace(/^_+|_+$/g, '').slice(0, 40) || 'movie'}_poster.jpg`;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        onNotify('Opening poster image to save.');
+      } else {
+        onNotify('Poster image is still loading. Please try again in a moment.');
+      }
+      return;
+    }
+    const a = document.createElement('a');
+    a.href = posterObjectUrl;
+    a.download = posterFile.name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      navigator.clipboard.writeText(fullMessage).catch(() => {});
+    }
+    onNotify('Poster saved and share message copied!');
+  };
+
   const handleNativeShare = async () => {
     if (!supportsNativeShare) {
       handleCopyLink();
       return;
     }
     if (posterFile && typeof navigator.canShare === 'function') {
-      const payloadWithText = { files: [posterFile], text: fullMessage };
-      if (navigator.canShare(payloadWithText)) {
+      const payloads: ShareData[] = [
+        { files: [posterFile], text: fullMessage },
+        { title: target.title, text: fullMessage, files: [posterFile] },
+        { files: [posterFile] },
+      ];
+      for (const payload of payloads) {
+        if (!navigator.canShare(payload)) continue;
         try {
-          await navigator.share(payloadWithText);
-          onClose();
-          return;
-        } catch (err) {
-          if (err instanceof Error && err.name === 'AbortError') return;
-        }
-      }
-      if (navigator.canShare({ files: [posterFile] })) {
-        try {
-          await navigator.share({
-            title: target.title,
-            text: fullMessage,
-            files: [posterFile],
-          });
+          await navigator.share(payload);
+          if (!payload.text && typeof navigator.clipboard !== 'undefined') {
+            navigator.clipboard.writeText(fullMessage).catch(() => {});
+            onNotify('Poster shared! Message copied to paste as caption.');
+          }
           onClose();
           return;
         } catch (err) {
@@ -3356,25 +3456,32 @@ export const ShareModal: React.FC<ShareModalProps> = ({ target, onClose, onNotif
         </div>
 
         {supportsNativeShare && (
-          <button
-            type="button"
-            disabled={isPreparingPoster}
-            onClick={handleNativeShare}
-            className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#d4af37] to-[#f0cf65] px-4 py-2.5 text-xs font-black uppercase tracking-wide text-black shadow-lg transition-transform active:scale-[0.98] disabled:cursor-wait disabled:opacity-75"
-          >
-            {isPreparingPoster ? (
-              <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
-            ) : (
-              <Share2 className="h-4 w-4 shrink-0" />
-            )}
-            <span>
-              {isPreparingPoster
-                ? 'Preparing Poster Image...'
-                : posterFile
-                  ? 'Share With Poster Image (WhatsApp Business & More)'
-                  : 'Share via Phone Apps (WhatsApp Business & More)'}
-            </span>
-          </button>
+          <div className="space-y-1.5">
+            <button
+              type="button"
+              disabled={isPreparingPoster}
+              onClick={handleNativeShare}
+              className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#d4af37] to-[#f0cf65] px-4 py-2.5 text-xs font-black uppercase tracking-wide text-black shadow-lg transition-transform active:scale-[0.98] disabled:cursor-wait disabled:opacity-75"
+            >
+              {isPreparingPoster ? (
+                <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+              ) : (
+                <Share2 className="h-4 w-4 shrink-0" />
+              )}
+              <span>
+                {isPreparingPoster
+                  ? 'Preparing Poster Image...'
+                  : posterFile
+                    ? 'Share With Poster Image (WhatsApp Business & More)'
+                    : 'Share via Phone Apps (WhatsApp Business & More)'}
+              </span>
+            </button>
+            <p className="text-center text-[10px] text-white/60">
+              {posterFile
+                ? 'Gold button attaches the poster photo directly. Buttons below share a link with poster preview.'
+                : 'Links below display a poster preview card automatically when sent.'}
+            </p>
+          </div>
         )}
 
         <div className="grid grid-cols-2 gap-2.5">
@@ -3403,6 +3510,16 @@ export const ShareModal: React.FC<ShareModalProps> = ({ target, onClose, onNotif
           >
             {copied ? <Check className="h-4 w-4 shrink-0" /> : <Copy className="h-4 w-4 shrink-0" />}
             <span>{copied ? 'Copied!' : 'Copy Link'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleSavePoster}
+            disabled={isPreparingPoster}
+            className="col-span-2 flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-[#d4af37]/50 bg-[#120d1d] px-3 py-2 text-xs font-extrabold text-[#f0cf65] hover:bg-[#1f1630] disabled:opacity-60"
+          >
+            <Download className="h-4 w-4 shrink-0" />
+            <span>{isPreparingPoster ? 'Preparing Poster...' : 'Save Poster Image & Copy Message'}</span>
           </button>
         </div>
       </div>

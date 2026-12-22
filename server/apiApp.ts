@@ -1660,9 +1660,11 @@ function hasFfmpegBinary(): boolean {
 
 export async function getConvertedSharePoster(
   src: string,
-  origin: string
+  origin: string,
+  mode: 'card' | 'poster' = 'card'
 ): Promise<{ buf: Buffer; mime: string; width?: number; height?: number } | null> {
-  const cached = sharePosterGlobalCache.get(src);
+  const cacheKey = `${mode}::${src}`;
+  const cached = sharePosterGlobalCache.get(cacheKey);
   if (cached && Date.now() - cached.at < 30 * 60 * 1000) {
     return cached;
   }
@@ -1702,24 +1704,74 @@ export async function getConvertedSharePoster(
 
   try {
     const { default: sharp } = await import('sharp');
-    const imgMeta = await sharp(rawBuf).metadata();
-    const needsUpscale = Boolean(imgMeta.width && imgMeta.width < 360);
-    const converted = await sharp(rawBuf)
-      .rotate()
-      .resize({
-        width: needsUpscale ? 480 : 720,
-        height: 1080,
-        fit: 'inside',
-        withoutEnlargement: !needsUpscale,
-      })
-      .flatten({ background: '#050507' })
-      .jpeg({ quality: 84, progressive: false })
-      .toBuffer({ resolveWithObject: true });
-    if (converted.data.length > 0) {
-      outBuf = converted.data;
-      outMime = 'image/jpeg';
-      outWidth = converted.info.width;
-      outHeight = converted.info.height;
+    const normalizedInput = await sharp(rawBuf).rotate().toBuffer();
+    const imgMeta = await sharp(normalizedInput).metadata();
+
+    if (mode === 'card') {
+      // Standard 1200x630 OpenGraph / WhatsApp / Facebook / X summary_large_image card:
+      // blurred dark poster backdrop + full uncropped sharp poster centered cleanly
+      const cardW = 1200;
+      const cardH = 630;
+      const fgBuf = await sharp(normalizedInput)
+        .resize({
+          width: 1120,
+          height: 590,
+          fit: 'inside',
+          withoutEnlargement: false,
+        })
+        .flatten({ background: '#050507' })
+        .png()
+        .toBuffer();
+
+      const fgMeta = await sharp(fgBuf).metadata();
+      const fgW = fgMeta.width || 400;
+      const fgH = fgMeta.height || 590;
+      const framePad = 4;
+      const frameSvg = Buffer.from(
+        `<svg width="${fgW + framePad * 2}" height="${fgH + framePad * 2}" xmlns="http://www.w3.org/2000/svg">` +
+          `<rect x="0" y="0" width="${fgW + framePad * 2}" height="${fgH + framePad * 2}" rx="12" fill="rgba(212,175,55,0.65)"/>` +
+          `</svg>`
+      );
+
+      const bgBuf = await sharp(normalizedInput)
+        .resize(cardW, cardH, { fit: 'cover', position: 'center' })
+        .blur(26)
+        .modulate({ brightness: 0.34, saturation: 1.15 })
+        .toBuffer();
+
+      const converted = await sharp(bgBuf)
+        .composite([
+          { input: frameSvg, gravity: 'center' },
+          { input: fgBuf, gravity: 'center' },
+        ])
+        .jpeg({ quality: 82, progressive: false, chromaSubsampling: '4:2:0' })
+        .toBuffer({ resolveWithObject: true });
+
+      if (converted.data.length > 0) {
+        outBuf = converted.data;
+        outMime = 'image/jpeg';
+        outWidth = converted.info.width;
+        outHeight = converted.info.height;
+      }
+    } else {
+      // Uncropped crisp poster JPEG for direct file attachment & download
+      const needsUpscale = Boolean(imgMeta.width && imgMeta.width < 600);
+      const converted = await sharp(normalizedInput)
+        .resize({
+          width: needsUpscale ? 640 : 900,
+          height: 1200,
+          fit: 'inside',
+          withoutEnlargement: !needsUpscale,
+        })
+        .flatten({ background: '#050507' })
+        .jpeg({ quality: 88, progressive: false, chromaSubsampling: '4:2:0' })
+        .toBuffer({ resolveWithObject: true });
+      if (converted.data.length > 0) {
+        outBuf = converted.data;
+        outMime = 'image/jpeg';
+        outWidth = converted.info.width;
+        outHeight = converted.info.height;
+      }
     }
   } catch {
     if (rawMime.includes('webp') && hasFfmpegBinary()) {
@@ -1799,7 +1851,7 @@ export async function getConvertedSharePoster(
     height: outHeight,
     at: Date.now(),
   };
-  sharePosterGlobalCache.set(src, entry);
+  sharePosterGlobalCache.set(cacheKey, entry);
   void origin;
   return entry;
 }
@@ -1810,7 +1862,7 @@ function shortShareHash(input: string): string {
     hash ^= input.charCodeAt(i);
     hash = Math.imul(hash, 0x01000193);
   }
-  return `3_${(hash >>> 0).toString(36)}`;
+  return `4_${(hash >>> 0).toString(36)}`;
 }
 
 function isShareBotUserAgent(uaRaw?: string): boolean {
@@ -1938,13 +1990,13 @@ export async function resolveShareItemMetadata(
     const hasOwnPoster = Boolean(rawPosterField);
     const posterVer = shortShareHash(absRawPoster);
     const posterEndpointUrl = hasOwnPoster
-      ? `${origin}/api/share-poster/${encodeURIComponent(itemId)}.jpg?v=${posterVer}`
+      ? `${origin}/share-poster/${encodeURIComponent(itemId)}__v${posterVer}.jpg`
       : fallbackLogo;
 
-    let imageWidth: number | undefined;
-    let imageHeight: number | undefined;
+    let imageWidth: number | undefined = hasOwnPoster ? 1200 : undefined;
+    let imageHeight: number | undefined = hasOwnPoster ? 630 : undefined;
     if (hasOwnPoster && warmPosterMeta) {
-      const converted = await getConvertedSharePoster(absRawPoster, origin).catch(() => null);
+      const converted = await getConvertedSharePoster(absRawPoster, origin, 'card').catch(() => null);
       if (converted?.width && converted?.height) {
         imageWidth = converted.width;
         imageHeight = converted.height;
@@ -1982,11 +2034,13 @@ export async function resolveShareItemMetadata(
 export function buildShareBotHtml(
   meta: ResolvedShareMetadata,
   originInput?: string,
-  userAgentInput?: string
+  userAgentInput?: string,
+  versionTag?: string
 ): string {
   const origin = (originInput || HARDCODED_APP_URL).replace(/\/+$/, '');
+  const cleanVer = String(versionTag || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
   const sharePageUrl = meta.itemId
-    ? `${origin}/share/${encodeURIComponent(meta.itemId)}`
+    ? `${origin}/share/${encodeURIComponent(meta.itemId)}${cleanVer ? `/${encodeURIComponent(cleanVer)}` : ''}`
     : `${origin}/`;
   const openAppUrl = meta.itemId
     ? `${origin}/?open=${encodeURIComponent(meta.itemId)}`
@@ -2036,7 +2090,7 @@ export function buildShareBotHtml(
   </head>
   <body style="margin:0;min-height:100vh;background:#050507;color:#fff;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;padding:24px;text-align:center;">
     <div style="max-width:420px;">
-      <img src="${escapeHtmlAttr(meta.posterUrl)}" alt="${escapeHtmlAttr(meta.title)}" style="max-width:240px;width:100%;border-radius:12px;border:1px solid #d4af37;margin-bottom:16px;" />
+      <img src="${escapeHtmlAttr(meta.posterUrl)}" alt="${escapeHtmlAttr(meta.title)}" style="max-width:360px;width:100%;border-radius:12px;border:1px solid #d4af37;margin-bottom:16px;" />
       <h1 style="font-size:18px;margin:0 0 8px;color:#f0cf65;">${escapeHtmlAttr(meta.title)}</h1>
       <p style="font-size:13px;line-height:1.5;color:#c7bfdc;margin:0 0 18px;">${escapeHtmlAttr(meta.description)}</p>
       <a href="${escapeHtmlAttr(openAppUrl)}" style="display:inline-block;background:linear-gradient(135deg,#d4af37,#f0cf65);color:#000;text-decoration:none;font-weight:800;font-size:13px;padding:12px 24px;border-radius:10px;">Watch / Download Now</a>
@@ -7146,28 +7200,36 @@ export function createApiRouter(): express.Router {
   // =========================================================================
   // SOCIAL SHARE OPENGRAPH PREVIEW & POSTER IMAGE ROUTES
   // =========================================================================
-  router.get('/share/:id', async (req: ExpressRequest, res: ExpressResponse) => {
+  const handleSharePageRoute = async (req: ExpressRequest, res: ExpressResponse) => {
     const rawId = decodeURIComponent(String(req.params.id || '').trim());
+    const rawVer = decodeURIComponent(String(req.params.ver || '').trim());
     const origin = resolveRequestOriginForShare(req);
     const userAgent = String(req.get('user-agent') || '');
     const meta = await resolveShareItemMetadata(rawId, origin, isShareBotUserAgent(userAgent));
-    const html = buildShareBotHtml(meta, origin, userAgent);
+    const html = buildShareBotHtml(meta, origin, userAgent, rawVer);
     res.status(200);
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.setHeader('Vary', 'User-Agent');
     res.setHeader('Cache-Control', 'public, max-age=60');
     res.send(html);
-  });
+  };
+
+  router.get('/share/:id', handleSharePageRoute);
+  router.get('/share/:id/:ver', handleSharePageRoute);
 
   router.get('/share-poster/:file', async (req: ExpressRequest, res: ExpressResponse) => {
     try {
       const rawFile = decodeURIComponent(String(req.params.file || '').trim());
-      const itemId = rawFile.replace(/\.(jpe?g|png|webp)$/i, '');
+      const withoutExt = rawFile.replace(/\.(jpe?g|png|webp)$/i, '');
+      const itemId = withoutExt.replace(/__v[a-z0-9_]+$/i, '');
+      const modeParam = String(req.query.mode || '').toLowerCase();
+      const mode: 'card' | 'poster' =
+        modeParam === 'poster' || modeParam === 'raw' ? 'poster' : 'card';
       const origin = resolveRequestOriginForShare(req);
       const meta = await resolveShareItemMetadata(itemId, origin, false);
       const src = meta.rawPosterUrl || `${origin}/pwa-512x512.png`;
 
-      const converted = await getConvertedSharePoster(src, origin);
+      const converted = await getConvertedSharePoster(src, origin, mode);
       if (!converted || converted.buf.length === 0) {
         res.redirect(302, `${origin}/pwa-512x512.png`);
         return;

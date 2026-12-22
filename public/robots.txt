@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+Allow: /share/
+Allow: /share-poster/

@@ -45,16 +45,17 @@ async function startServer() {
     return apiRouter(req, res, next);
   });
 
-  app.get('/share/:id', async (req: ExpressRequest, res: ExpressResponse) => {
+  const handleExpressShare = async (req: ExpressRequest, res: ExpressResponse) => {
     try {
       const rawId = decodeURIComponent(String(req.params.id || '').trim());
+      const rawVer = decodeURIComponent(String(req.params.ver || '').trim());
       const origin = getReqOrigin(req);
       const ua = String(req.get('user-agent') || '');
       const isBot = /whatsapp|facebookexternalhit|facebot|meta-externalagent|twitterbot|telegrambot|slackbot|discordbot|linkedinbot|applebot|pinterest|googlebot|bingbot|bot\b|crawler|spider|preview/i.test(
         ua
       );
       const meta = await resolveShareItemMetadata(rawId, origin, isBot);
-      const html = buildShareBotHtml(meta, origin, ua);
+      const html = buildShareBotHtml(meta, origin, ua, rawVer);
       res.status(200);
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.setHeader('Vary', 'User-Agent');
@@ -63,6 +64,15 @@ async function startServer() {
     } catch {
       res.redirect(302, '/');
     }
+  };
+
+  app.get('/share/:id', handleExpressShare);
+  app.get('/share/:id/:ver', handleExpressShare);
+  app.get('/share-poster/:file', (req, res, next) => {
+    const qIdx = req.url.indexOf('?');
+    const qs = qIdx >= 0 ? req.url.slice(qIdx) : '';
+    req.url = `/share-poster/${encodeURIComponent(String(req.params.file || ''))}${qs}`;
+    return apiRouter(req, res, next);
   });
 
   const isProd = process.env.NODE_ENV === 'production';

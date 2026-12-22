@@ -12,7 +12,11 @@
       "destination": "/api/index?__path=/share/$1"
     },
     {
-      "source": "/((?!api(?:/|$)|share(?:/|$)|assets/|posters/|version\\.json|manifest\\.webmanifest|sw\\.js|workbox-.*|apple-touch-icon\\.png|pwa-.*\\.png).*)",
+      "source": "/share-poster/(.*)",
+      "destination": "/api/index?__path=/share-poster/$1"
+    },
+    {
+      "source": "/((?!api(?:/|$)|share(?:/|$)|share-poster(?:/|$)|robots\\.txt$|assets/|posters/|version\\.json|manifest\\.webmanifest|sw\\.js|workbox-.*|apple-touch-icon\\.png|pwa-.*\\.png).*)",
       "destination": "/index.html"
     }
   ],
