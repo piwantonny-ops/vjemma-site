@@ -4772,6 +4772,7 @@ export function createApiRouter(): express.Router {
       ok: true,
       message: result.message,
       corsConfigured: Boolean(result.corsConfigured),
+      ...(result.corsError ? { corsError: result.corsError } : {}),
       ...buildSafeIntegrationsView(nextCfg),
     });
   });

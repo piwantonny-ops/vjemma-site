@@ -93,6 +93,8 @@ export function createR2S3Client(cfg: R2S3Config): S3Client {
       secretAccessKey: cfg.secretAccessKey.trim(),
     },
     forcePathStyle: true,
+    requestChecksumCalculation: 'WHEN_REQUIRED',
+    responseChecksumValidation: 'WHEN_REQUIRED',
   });
 }
 
@@ -136,7 +138,10 @@ export function extractR2KeyFromUrl(urlOrKey: string, configuredPublicUrl = ''):
   }
 }
 
-export async function applyR2BucketCors(cfg: R2S3Config): Promise<boolean> {
+export async function applyR2BucketCorsDetailed(cfg: R2S3Config): Promise<{
+  ok: boolean;
+  error?: string;
+}> {
   try {
     const client = createR2S3Client(cfg);
     await client.send(
@@ -155,16 +160,25 @@ export async function applyR2BucketCors(cfg: R2S3Config): Promise<boolean> {
         },
       })
     );
-    return true;
-  } catch {
-    return false;
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'PutBucketCors rejected by Cloudflare R2.',
+    };
   }
+}
+
+export async function applyR2BucketCors(cfg: R2S3Config): Promise<boolean> {
+  const res = await applyR2BucketCorsDetailed(cfg);
+  return res.ok;
 }
 
 export async function testR2S3Connection(cfg: R2S3Config): Promise<{
   ok: boolean;
   message: string;
   corsConfigured?: boolean;
+  corsError?: string;
 }> {
   const validationErr = validateR2Config(cfg);
   if (validationErr) {
@@ -179,11 +193,14 @@ export async function testR2S3Connection(cfg: R2S3Config): Promise<{
         MaxKeys: 1,
       })
     );
-    const corsOk = await applyR2BucketCors(cfg);
+    const corsRes = await applyR2BucketCorsDetailed(cfg);
     return {
       ok: true,
-      message: `Connected to bucket ${cfg.bucketName.trim()}`,
-      corsConfigured: corsOk,
+      message: corsRes.ok
+        ? `Connected to bucket ${cfg.bucketName.trim()} (CORS enabled)`
+        : `Connected to bucket ${cfg.bucketName.trim()}, but automatic CORS setup failed (${corsRes.error}). Add CORS manually in Cloudflare R2 Settings or use an Admin Read & Write R2 token.`,
+      corsConfigured: corsRes.ok,
+      ...(corsRes.ok ? {} : { corsError: corsRes.error }),
     };
   } catch (err) {
     return {

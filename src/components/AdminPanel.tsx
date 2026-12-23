@@ -2187,7 +2187,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         setR2SecretKey(res.data.r2.hasSecretKey ? SECRET_MASK : '');
       }
       const okMsg = res.message || `Connected to bucket ${r2BucketName || 'vjemma-movies'}`;
-      setR2StatusOk(true);
+      const corsFailed = res.corsConfigured === false;
+      setR2StatusOk(!corsFailed);
       setR2StatusMsg(okMsg);
       onNotify(okMsg);
     } finally {
