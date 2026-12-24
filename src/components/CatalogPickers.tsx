@@ -287,7 +287,7 @@ export const SearchableMultiSelect: React.FC<SearchableMultiSelectProps> = ({
   groups,
   selected,
   onToggle,
-  defaultOpen = true,
+  defaultOpen = false,
 }) => {
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState(defaultOpen);
@@ -334,7 +334,11 @@ export const SearchableMultiSelect: React.FC<SearchableMultiSelectProps> = ({
   return (
     <div className="rounded-lg border border-[#6a0dad]/60 bg-[#0a090f]">
       {/* Search + Collapse Header */}
-      <div className="flex items-center gap-2 border-b border-white/10 p-2">
+      <div
+        className={`flex items-center gap-2 p-2 ${
+          open || selected.length > 0 ? 'border-b border-white/10' : ''
+        }`}
+      >
         <Search className="h-4 w-4 shrink-0 text-[#f0cf65]" />
         <input
           type="text"

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Bell, Bookmark, Crown, Film, Home, Menu, MessageSquarePlus, Radio, Search, ShieldCheck, Tv, User, X } from 'lucide-react';
+import { Film, Home, Radio, Search, Tv, User } from 'lucide-react';
 import { AdminPanel } from './components/AdminPanel';
 import { FloatingCommunityPill } from './components/CommunityHub';
 import {
@@ -29,10 +29,7 @@ import {
 import { OfflineIndicator } from './components/PWAInstallButton';
 import {
   BRAND_LOGO_URL,
-  CATEGORY_GROUPS,
-  DEFAULT_GENRES_LIST,
   hasUserVvipAccess,
-  HOMEPAGE_SECTIONS_LIST,
   isFreeItem,
   isVipLabel,
   isVvipItem,
@@ -126,8 +123,6 @@ export default function App() {
   const [pendingOpenSharedId, setPendingOpenSharedId] = useState<string | null>(null);
   const [notificationsModalOpen, setNotificationsModalOpen] = useState(false);
   const [hasUnreadNotifications, setHasUnreadNotifications] = useState(false);
-  const [menuDrawerOpen, setMenuDrawerOpen] = useState(false);
-  const [drawerFilter, setDrawerFilter] = useState('');
   const [headerSearchQuery, setHeaderSearchQuery] = useState('');
   const [selectedHomeCategoryTag, setSelectedHomeCategoryTag] = useState('ALL');
   const [watchProgressEntries, setWatchProgressEntries] = useState<WatchProgressEntry[]>([]);
@@ -2266,13 +2261,12 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#050508] text-white">
-      {/* MINIMAL HEADER: LOGO, PROMINENT SEARCH BAR, CATEGORIES & GENRES DRAWER, VVIP BUTTON */}
+      {/* MINIMAL HEADER: LOGO, PROMINENT SEARCH BAR, DIRECT SIGN-IN BUTTON */}
       <header className="fixed inset-x-0 top-0 z-[900] flex h-16 items-center justify-between gap-2 sm:gap-3 border-b border-white/10 bg-[#08070d]/95 px-2.5 sm:px-5 backdrop-blur-md">
         <button
           type="button"
           onClick={() => {
             setSelectedHomeCategoryTag('ALL');
-            setMenuDrawerOpen(false);
             switchView('home');
           }}
           className="flex min-w-0 shrink-0 items-center gap-1.5 sm:gap-2.5 text-left"
@@ -2321,262 +2315,15 @@ export default function App() {
           />
         </form>
 
-        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-          <button
-            type="button"
-            onClick={() => setMenuDrawerOpen(true)}
-            aria-label="Open Categories and Genres menu"
-            className="relative flex h-9 items-center gap-1.5 rounded-full border border-white/15 bg-[#14111d] px-2.5 sm:px-3 text-xs font-bold text-white transition-colors hover:border-[#d4af37]/70 hover:text-[#facc15]"
-          >
-            <Menu className="h-4 w-4 shrink-0" />
-            <span className="hidden md:inline whitespace-nowrap">Categories</span>
-            {hasUnreadNotifications && !isAdminRoute && (
-              <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-red-500 ring-2 ring-[#14111d]" />
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              if (isAdminRoute && state.isAdminLoggedIn) {
-                switchView('admin');
-                return;
-              }
-              setPlansModalOpen(true);
-            }}
-            className="inline-flex h-9 shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-gradient-to-r from-[#f59e0b] to-[#facc15] px-3 sm:px-4 text-[11px] sm:text-xs font-black text-black shadow-[0_0_16px_rgba(250,204,21,0.28)] transition-transform hover:brightness-110 active:scale-95"
-          >
-            <Crown className="h-3.5 w-3.5 shrink-0" />
-            <span>VVIP</span>
-          </button>
-        </div>
-      </header>
-
-      {/* CATEGORIES & GENRES SLIDE-OUT MENU DRAWER */}
-      {menuDrawerOpen && (
-        <div
-          className="fixed inset-0 z-[1400] flex justify-end bg-black/75 backdrop-blur-xs"
-          onClick={() => setMenuDrawerOpen(false)}
+        <button
+          type="button"
+          onClick={handleHeaderAction}
+          className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-gradient-to-r from-[#f59e0b] to-[#facc15] px-3.5 sm:px-4 text-xs font-black text-black shadow-[0_0_16px_rgba(250,204,21,0.28)] transition-transform hover:brightness-110 active:scale-95"
         >
-          <aside
-            className="flex h-full w-full max-w-[330px] flex-col border-l border-[#d4af37]/30 bg-[#0b0a12] shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between border-b border-white/10 px-4 py-3.5">
-              <div>
-                <div className="font-display text-sm font-extrabold text-[#facc15]">
-                  Categories &amp; Genres
-                </div>
-                <div className="text-[11px] text-white/55">Browse vjemma.site</div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setMenuDrawerOpen(false)}
-                aria-label="Close menu drawer"
-                className="flex h-8 w-8 items-center justify-center rounded-full border border-white/15 bg-[#151320] text-white/80 hover:text-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="border-b border-white/10 px-3 py-2.5">
-              <div className="relative">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-white/45" />
-                <input
-                  type="text"
-                  value={drawerFilter}
-                  onChange={(e) => setDrawerFilter(e.target.value)}
-                  placeholder="Filter categories or genres..."
-                  className="h-9 w-full rounded-lg border border-white/15 bg-[#06050a] pl-8 pr-3 text-xs text-white placeholder-white/40 focus:border-[#d4af37]/70 focus:outline-none"
-                />
-              </div>
-            </div>
-
-            <div className="flex-1 overflow-y-auto px-3 py-3 space-y-5">
-              {/* QUICK ACCOUNT & SHORTCUTS */}
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMenuDrawerOpen(false);
-                    handleHeaderAction();
-                  }}
-                  className="flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-[#14111d] px-2.5 text-xs font-bold text-white hover:border-[#d4af37]/60"
-                >
-                  <User className="h-3.5 w-3.5 text-[#facc15]" />
-                  <span className="truncate">{state.currentUser ? 'Account' : 'Sign In'}</span>
-                </button>
-                {!isAdminRoute && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMenuDrawerOpen(false);
-                      openNotificationsDrawer();
-                    }}
-                    className="relative flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-[#14111d] px-2.5 text-xs font-bold text-white hover:border-[#d4af37]/60"
-                  >
-                    <Bell className="h-3.5 w-3.5 text-[#facc15]" />
-                    <span>Alerts</span>
-                    {hasUnreadNotifications && (
-                      <span className="h-2 w-2 rounded-full bg-red-500" />
-                    )}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMenuDrawerOpen(false);
-                    setPrefillRequestTitle('');
-                    switchView('requests');
-                  }}
-                  className="flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-emerald-500/35 bg-emerald-950/35 px-2.5 text-xs font-bold text-emerald-300 hover:border-emerald-400"
-                >
-                  <MessageSquarePlus className="h-3.5 w-3.5" />
-                  <span>Request</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMenuDrawerOpen(false);
-                    switchView('mylist');
-                  }}
-                  className="flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-rose-500/35 bg-rose-950/35 px-2.5 text-xs font-bold text-rose-200 hover:border-rose-400"
-                >
-                  <Bookmark className="h-3.5 w-3.5" />
-                  <span>My List ({(state.myListIds || []).length})</span>
-                </button>
-                {state.isAdminLoggedIn && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMenuDrawerOpen(false);
-                      switchView('admin');
-                    }}
-                    className="col-span-2 flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-[#d4af37]/60 bg-[#231438] px-2.5 text-xs font-extrabold text-[#facc15]"
-                  >
-                    <ShieldCheck className="h-3.5 w-3.5" />
-                    <span>Admin Dashboard</span>
-                  </button>
-                )}
-              </div>
-
-              {/* HOMEPAGE SECTIONS */}
-              {(() => {
-                const q = drawerFilter.trim().toLowerCase();
-                const selectTag = (tag: string) => {
-                  setSelectedHomeCategoryTag(tag);
-                  setMenuDrawerOpen(false);
-                  switchView('home');
-                  window.scrollTo({ top: 0, behavior: 'smooth' });
-                };
-                const secItems = HOMEPAGE_SECTIONS_LIST.filter(
-                  (s) => !q || s.toLowerCase().includes(q)
-                );
-                const genreItems = DEFAULT_GENRES_LIST.filter(
-                  (g) => !q || g.toLowerCase().includes(q)
-                );
-
-                return (
-                  <>
-                    <div>
-                      <button
-                        type="button"
-                        onClick={() => selectTag('ALL')}
-                        className={`mb-2 flex min-h-[36px] w-full items-center justify-between rounded-lg border px-3 text-xs font-extrabold ${
-                          selectedHomeCategoryTag === 'ALL'
-                            ? 'border-[#d4af37] bg-[#d4af37] text-black'
-                            : 'border-white/15 bg-[#14111d] text-white hover:border-[#d4af37]/60'
-                        }`}
-                      >
-                        <span>All Movies &amp; Series</span>
-                        <span>→</span>
-                      </button>
-                    </div>
-
-                    {secItems.length > 0 && (
-                      <div>
-                        <div className="mb-2 text-[10px] font-extrabold uppercase tracking-wider text-[#facc15]">
-                          Featured Sections
-                        </div>
-                        <div className="flex flex-wrap gap-1.5">
-                          {secItems.map((sec) => (
-                            <button
-                              key={`drw-sec-${sec}`}
-                              type="button"
-                              onClick={() => selectTag(sec)}
-                              className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-bold transition-colors ${
-                                selectedHomeCategoryTag === sec
-                                  ? 'border-[#d4af37] bg-[#d4af37] text-black'
-                                  : 'border-white/10 bg-[#14111d] text-white/85 hover:border-[#d4af37]/60 hover:text-white'
-                              }`}
-                            >
-                              {sec}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    {genreItems.length > 0 && (
-                      <div>
-                        <div className="mb-2 text-[10px] font-extrabold uppercase tracking-wider text-[#facc15]">
-                          Genres ({genreItems.length})
-                        </div>
-                        <div className="flex flex-wrap gap-1.5">
-                          {genreItems.map((g) => (
-                            <button
-                              key={`drw-gen-${g}`}
-                              type="button"
-                              onClick={() => selectTag(g)}
-                              className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition-colors ${
-                                selectedHomeCategoryTag === g
-                                  ? 'border-[#d4af37] bg-[#d4af37] text-black'
-                                  : 'border-white/10 bg-[#12101a] text-white/80 hover:border-[#6a0dad] hover:text-white'
-                              }`}
-                            >
-                              {g}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    {CATEGORY_GROUPS.map((grp) => {
-                      const items = grp.items.filter(
-                        (item) => !q || item.toLowerCase().includes(q) || grp.group.toLowerCase().includes(q)
-                      );
-                      if (items.length === 0) return null;
-                      return (
-                        <div key={`drw-grp-${grp.group}`}>
-                          <div className="mb-2 text-[10px] font-extrabold uppercase tracking-wider text-[#c4b5fd]">
-                            {grp.group}
-                          </div>
-                          <div className="flex flex-wrap gap-1.5">
-                            {items.map((item) => (
-                              <button
-                                key={`drw-cat-${item}`}
-                                type="button"
-                                onClick={() => selectTag(item)}
-                                className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition-colors ${
-                                  selectedHomeCategoryTag === item
-                                    ? 'border-[#d4af37] bg-[#d4af37] text-black'
-                                    : 'border-white/10 bg-[#12101a] text-white/80 hover:border-[#6a0dad] hover:text-white'
-                                }`}
-                              >
-                                {item}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </>
-                );
-              })()}
-            </div>
-          </aside>
-        </div>
-      )}
+          <User className="h-3.5 w-3.5 shrink-0" />
+          <span>{headerBtnLabel}</span>
+        </button>
+      </header>
 
       {/* GLOBAL AUTO-UPDATE COUNTDOWN BANNER */}
       {appUpdateCountdown !== null && (

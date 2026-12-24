@@ -42,6 +42,13 @@ import {
   uploadLargeFile,
 } from '../r2Upload';
 import {
+  compressVideoIfBeneficial,
+  getSavedCompressionPreset,
+  saveCompressionPreset,
+  VIDEO_COMPRESSION_PRESETS,
+  type VideoCompressionPreset,
+} from '../videoCompress';
+import {
   BRAND_LOGO_URL,
   CATEGORY_GROUPS,
   DEFAULT_CATEGORIES_LIST,
@@ -190,6 +197,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [uploadTransferText, setUploadTransferText] = useState('');
   const [uploadErrorText, setUploadErrorText] = useState('');
   const [uploadFileNameText, setUploadFileNameText] = useState('No file selected');
+  const [compressPreset, setCompressPreset] = useState<VideoCompressionPreset>(() =>
+    getSavedCompressionPreset()
+  );
+  const [isCompressingVideo, setIsCompressingVideo] = useState(false);
+  const compressAbortRef = useRef<AbortController | null>(null);
   const [selectedPosterFile, setSelectedPosterFile] = useState<File | null>(null);
   const [selectedVideoFile, setSelectedVideoFile] = useState<File | null>(null);
   const posterFileRef = useRef<HTMLInputElement | null>(null);
@@ -869,25 +881,63 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     movieUploadAbortRef.current = controller;
 
     const resumeInfo = await getResumableUploadInfo(fileToUpload, 'movies');
-    const initialPct = resumeInfo ? Math.max(1, resumeInfo.pct) : 1;
-    const initialLoaded = resumeInfo ? resumeInfo.uploadedBytes : 0;
+    let effectiveFile = fileToUpload;
 
     setUploadInProgress(true);
     setMovieUploadReady(false);
     setUploadErrorText('');
+
+    // Auto-compress only fresh uploads (skip compression when resuming an already-started upload)
+    if (!resumeInfo && compressPreset !== 'off') {
+      const compCtrl = new AbortController();
+      compressAbortRef.current = compCtrl;
+      setIsCompressingVideo(true);
+      setUploadPct(1);
+      setUploadTransferText('Preparing auto-compression...');
+      setUploadStatus('Optimizing video size before upload...');
+      try {
+        const compRes = await compressVideoIfBeneficial(fileToUpload, compressPreset, {
+          signal: compCtrl.signal,
+          onProgress: (p) => {
+            setUploadPct(p.pct);
+            setUploadTransferText(p.bannerText);
+            setUploadStatus(p.bannerText);
+          },
+        });
+        effectiveFile = compRes.file;
+        if (compRes.compressed) {
+          const msg = `Compressed ${formatBytesShort(compRes.originalBytes)} → ${formatBytesShort(
+            compRes.finalBytes
+          )} (${compRes.savedPct}% smaller) — uploading to R2...`;
+          setUploadTransferText(msg);
+          setUploadStatus(msg);
+          onNotify(msg);
+        } else if (compRes.skippedReason) {
+          setUploadStatus(compRes.skippedReason);
+        }
+      } finally {
+        compressAbortRef.current = null;
+        setIsCompressingVideo(false);
+      }
+    }
+
+    const activeResume = await getResumableUploadInfo(effectiveFile, 'movies');
+    const initialPct = activeResume ? Math.max(1, activeResume.pct) : 1;
+    const initialLoaded = activeResume ? activeResume.uploadedBytes : 0;
+
     setUploadPct(initialPct);
-    const startBanner = resumeInfo
-      ? `Resuming at ${initialPct}% (${formatBytesShort(initialLoaded)} / ${formatBytesShort(fileToUpload.size)})...`
-      : formatUploadProgressBanner(initialPct, initialLoaded, fileToUpload.size);
+    const startBanner = activeResume
+      ? `Resuming at ${initialPct}% (${formatBytesShort(initialLoaded)} / ${formatBytesShort(effectiveFile.size)})...`
+      : formatUploadProgressBanner(initialPct, initialLoaded, effectiveFile.size);
     setUploadTransferText(startBanner);
     setUploadStatus(startBanner);
 
     try {
       const uploadedUrl = await uploadLargeFile(
-        fileToUpload,
+        effectiveFile,
         'movies',
         (pct, loaded, total, meta) => {
-          const safeTotal = total || fileToUpload.size;
+          const safeTotal = total || effectiveFile.size;
           const banner = meta?.bannerText || formatUploadProgressBanner(pct, loaded ?? 0, safeTotal, meta);
           setUploadPct(pct);
           setUploadTransferText(banner);
@@ -896,6 +946,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         {
           signal: controller.signal,
           shouldPause: () => movieUploadPauseRef.current,
+          onStatus: (note) => {
+            setUploadTransferText(note);
+            setUploadStatus(note);
+          },
         }
       );
       setUploadedVideoRef(uploadedUrl);
@@ -906,7 +960,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setUploadPct(100);
       setMovieUploadReady(true);
       setMovieUploadPaused(false);
-      setUploadTransferText(formatUploadProgressBanner(100, fileToUpload.size, fileToUpload.size));
+      setUploadTransferText(formatUploadProgressBanner(100, effectiveFile.size, effectiveFile.size));
       setUploadStatus('Video uploaded directly to Cloudflare R2! Click SAVE MOVIE.');
       onNotify('Video uploaded to Cloudflare R2! Click SAVE MOVIE to publish.');
     } catch (err) {
@@ -1007,11 +1061,32 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       }
 
       if (vFile) {
+        let effectiveFile = vFile;
+        const hasResume = await getResumableUploadInfo(vFile, 'movies');
+        if (!hasResume && compressPreset !== 'off') {
+          const compCtrl = new AbortController();
+          compressAbortRef.current = compCtrl;
+          setIsCompressingVideo(true);
+          try {
+            const compRes = await compressVideoIfBeneficial(vFile, compressPreset, {
+              signal: compCtrl.signal,
+              onProgress: (p) => {
+                setUploadPct(p.pct);
+                setUploadTransferText(p.bannerText);
+                setUploadStatus(p.bannerText);
+              },
+            });
+            effectiveFile = compRes.file;
+          } finally {
+            compressAbortRef.current = null;
+            setIsCompressingVideo(false);
+          }
+        }
         const nextVideoUrl = await uploadLargeFile(
-          vFile,
+          effectiveFile,
           'movies',
           (pct, loaded, total, meta) => {
-            const banner = meta?.bannerText || formatUploadProgressBanner(pct, loaded ?? 0, total || vFile.size, meta);
+            const banner = meta?.bannerText || formatUploadProgressBanner(pct, loaded ?? 0, total || effectiveFile.size, meta);
             setUploadPct(pct);
             setUploadTransferText(banner);
             setUploadStatus(banner);
@@ -1019,6 +1094,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           {
             signal: controller.signal,
             shouldPause: () => movieUploadPauseRef.current,
+            onStatus: (note) => {
+              setUploadTransferText(note);
+              setUploadStatus(note);
+            },
           }
         );
         setUploadedVideoRef(nextVideoUrl);
@@ -1111,11 +1190,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
     setMovieDataSaverUploading(true);
     setMovieDataSaverPct(1);
-    setMovieDataSaverStatus(`Uploading Data Saver (${file.name})...`);
+    setMovieDataSaverStatus(`Optimizing 360p Data Saver (${file.name})...`);
     try {
-      const uploadedUrl = await uploadLargeFile(file, 'movies', (pct, _loaded, _total, meta) => {
+      const compRes = await compressVideoIfBeneficial(file, 'saver_360p', {
+        onProgress: (p) => {
+          setMovieDataSaverPct(Math.round(p.pct * 0.45));
+          setMovieDataSaverStatus(p.bannerText);
+        },
+      });
+      const fileToSend = compRes.file;
+      setMovieDataSaverStatus(
+        compRes.compressed
+          ? `Compressed ${compRes.savedPct}% smaller — uploading Data Saver...`
+          : `Uploading Data Saver (${fileToSend.name})...`
+      );
+      const uploadedUrl = await uploadLargeFile(fileToSend, 'movies', (pct, _loaded, _total, meta) => {
         setMovieDataSaverPct(pct);
         setMovieDataSaverStatus(meta?.bannerText || `Uploading Data Saver: ${pct}%`);
+      }, {
+        onStatus: (note) => setMovieDataSaverStatus(note),
       });
       setMovieDataSaverLink(uploadedUrl);
       setMovieDataSaverPct(100);
@@ -1139,11 +1232,28 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
     setMoviePreviewVideoUploading(true);
     setMoviePreviewVideoPct(1);
-    setMoviePreviewVideoStatus(`Uploading Preview Clip (${file.name})...`);
+    setMoviePreviewVideoStatus(`Optimizing Preview Clip (${file.name})...`);
     try {
-      const uploadedUrl = await uploadLargeFile(file, 'movies', (pct, _loaded, _total, meta) => {
+      const compRes =
+        compressPreset === 'off'
+          ? { file, compressed: false, savedPct: 0 }
+          : await compressVideoIfBeneficial(file, 'saver_360p', {
+              onProgress: (p) => {
+                setMoviePreviewVideoPct(Math.round(p.pct * 0.45));
+                setMoviePreviewVideoStatus(p.bannerText);
+              },
+            });
+      const fileToSend = compRes.file;
+      setMoviePreviewVideoStatus(
+        compRes.compressed
+          ? `Compressed ${compRes.savedPct}% smaller — uploading Preview Clip...`
+          : `Uploading Preview Clip (${fileToSend.name})...`
+      );
+      const uploadedUrl = await uploadLargeFile(fileToSend, 'movies', (pct, _loaded, _total, meta) => {
         setMoviePreviewVideoPct(pct);
         setMoviePreviewVideoStatus(meta?.bannerText || `Uploading Preview Clip: ${pct}%`);
+      }, {
+        onStatus: (note) => setMoviePreviewVideoStatus(note),
       });
       setMoviePreviewVideoLink(uploadedUrl);
       setMoviePreviewVideoPct(100);
@@ -3911,7 +4021,51 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
               <div className="space-y-3 rounded-xl border border-[#d4af37]/35 bg-[#0a0812] p-3.5">
                 <div className="text-xs font-extrabold uppercase tracking-wider text-[#f0cf65]">
-                  Single Movie Video (Direct Browser → Cloudflare R2)
+                  Single Movie Video (Auto-Compress + Fast Direct R2 Upload)
+                </div>
+
+                {/* AUTO-COMPRESS PRESET SELECTOR */}
+                <div className="rounded-lg border border-emerald-500/35 bg-[#081312] p-2.5">
+                  <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-extrabold uppercase tracking-wide text-emerald-300">
+                      Auto-Compress Before Upload (Faster on Slow Internet)
+                    </span>
+                    <span className="text-[10px] font-semibold text-white/60">
+                      {VIDEO_COMPRESSION_PRESETS[compressPreset].description}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                    {(['saver_360p', 'balanced_480p', 'hd_720p', 'off'] as VideoCompressionPreset[]).map((presetKey) => {
+                      const active = compressPreset === presetKey;
+                      return (
+                        <button
+                          key={presetKey}
+                          type="button"
+                          disabled={uploadInProgress}
+                          onClick={() => {
+                            setCompressPreset(presetKey);
+                            saveCompressionPreset(presetKey);
+                          }}
+                          className={`min-h-[34px] rounded-md border px-2 py-1 text-[11px] font-extrabold transition-colors disabled:opacity-60 ${
+                            active
+                              ? 'border-emerald-400 bg-emerald-500 text-[#021717]'
+                              : 'border-white/15 bg-[#101818] text-white/85 hover:border-emerald-400/60'
+                          }`}
+                        >
+                          {VIDEO_COMPRESSION_PRESETS[presetKey].shortLabel}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {isCompressingVideo && (
+                    <button
+                      type="button"
+                      onClick={() => compressAbortRef.current?.abort()}
+                      className="mt-2 min-h-[34px] w-full rounded-md border border-amber-400/70 bg-amber-950/50 px-3 py-1 text-[11px] font-extrabold text-amber-200 hover:bg-amber-900/60"
+                    >
+                      Skip Compression &amp; Upload Original Immediately
+                    </button>
+                  )}
                 </div>
 
                 {/* BUTTON 1: UPLOAD VIDEO FILE FROM PHONE / COMPUTER */}

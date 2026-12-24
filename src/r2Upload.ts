@@ -39,18 +39,22 @@ function resolveAdaptiveUploadWorkers(remainingParts: number): number {
   if (typeof navigator === 'undefined') return Math.min(3, remainingParts);
   const conn = (navigator as Navigator & { connection?: NetworkInformationLike }).connection;
   if (conn) {
+    // On very slow 2G/save-data uplinks, 1 steady chunk stream avoids mutual timeouts
     if (
       conn.saveData ||
       conn.effectiveType === 'slow-2g' ||
       conn.effectiveType === '2g' ||
-      (typeof conn.downlink === 'number' && conn.downlink > 0 && conn.downlink < 1.5)
+      (typeof conn.downlink === 'number' && conn.downlink > 0 && conn.downlink < 1.0)
     ) {
-      return Math.min(2, remainingParts);
+      return 1;
     }
     if (conn.effectiveType === '3g' || (typeof conn.downlink === 'number' && conn.downlink < 5)) {
-      return Math.min(3, remainingParts);
+      return Math.min(2, remainingParts);
     }
-    if (conn.effectiveType === '4g' && typeof conn.downlink === 'number' && conn.downlink >= 8) {
+    if (conn.effectiveType === '4g' && typeof conn.downlink === 'number' && conn.downlink >= 15) {
+      return Math.min(6, remainingParts);
+    }
+    if (conn.effectiveType === '4g' && typeof conn.downlink === 'number' && conn.downlink >= 5) {
       return Math.min(4, remainingParts);
     }
   }
@@ -326,6 +330,34 @@ async function sleepWithSignal(
   });
 }
 
+async function waitForOnlineWithSignal(
+  signal?: AbortSignal,
+  shouldPause?: () => boolean,
+  onOfflineWait?: () => void
+): Promise<void> {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined' || navigator.onLine !== false) {
+    return;
+  }
+  if (signal?.aborted) throw makeAbortError(shouldPause?.());
+  onOfflineWait?.();
+  await new Promise<void>((resolve, reject) => {
+    const cleanup = () => {
+      window.removeEventListener('online', onOnline);
+      signal?.removeEventListener('abort', onAbort);
+    };
+    const onOnline = () => {
+      cleanup();
+      resolve();
+    };
+    const onAbort = () => {
+      cleanup();
+      reject(makeAbortError(shouldPause?.()));
+    };
+    window.addEventListener('online', onOnline, { once: true });
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 async function apiJsonPost<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
   const res = await fetch(path, {
     method: 'POST',
@@ -494,7 +526,11 @@ export async function uploadLargeFile(
     totalBytes?: number,
     meta?: UploadProgressMeta
   ) => void,
-  options?: { signal?: AbortSignal; shouldPause?: () => boolean }
+  options?: {
+    signal?: AbortSignal;
+    shouldPause?: () => boolean;
+    onStatus?: (message: string) => void;
+  }
 ): Promise<string> {
   const fileErr = validateUploadFile(rawFile);
   if (fileErr) {
@@ -743,15 +779,18 @@ export async function uploadLargeFile(
     const end = Math.min(file.size, start + effectiveChunk);
     const chunkBlob = file.slice(start, end);
 
-    // Initial attempt + 4 retries = up to 5 tries per 5MB chunk for unstable networks
-    for (let attempt = 0; attempt <= 4; attempt++) {
+    // Initial attempt + 8 jittered retries = up to 9 tries per 5MB chunk for slow/unstable networks
+    for (let attempt = 0; attempt <= 8; attempt++) {
       if (options?.signal?.aborted) throw makeAbortError(options?.shouldPause?.());
+      await waitForOnlineWithSignal(options?.signal, options?.shouldPause, () => {
+        options?.onStatus?.('Internet disconnected — waiting to auto-resume...');
+      });
       try {
         const uploadUrl = await getPartUploadUrl(partNumber, attempt > 0);
         const res = await putBlobViaXhr(uploadUrl, chunkBlob, {
           signal: options?.signal,
           shouldPause: options?.shouldPause,
-          timeoutMs: 300000,
+          timeoutMs: 360000,
           onProgress: (loaded) => {
             inFlightLoaded.set(partNumber, loaded);
             emitProgress(partNumber);
@@ -765,6 +804,11 @@ export async function uploadLargeFile(
         });
         persistCompletedParts();
         emitProgress(partNumber);
+        // Background prefetch next batch before cache empties on large movies
+        if (presignedPartUrls.size < 12) {
+          const upcoming = missingParts.slice(nextIdx, nextIdx + 60);
+          if (upcoming.length > 0) void prefetchPartUrls(upcoming);
+        }
         return;
       } catch (err) {
         inFlightLoaded.delete(partNumber);
@@ -772,13 +816,18 @@ export async function uploadLargeFile(
         if ((err as Error)?.name === 'AbortError' || (err as Error)?.name === 'PausedError') {
           throw err;
         }
-        if (attempt === 4) throw err;
-        await sleepWithSignal(Math.min(8000, 1400 * (attempt + 1)), options?.signal, options?.shouldPause);
+        if (attempt === 8) throw err;
+        const jitter = Math.floor(Math.random() * 700);
+        const backoffMs = Math.min(15000, 1200 * Math.pow(1.45, attempt)) + jitter;
+        options?.onStatus?.(
+          `Slow network — retrying chunk #${partNumber} (${attempt + 1}/8)...`
+        );
+        await sleepWithSignal(backoffMs, options?.signal, options?.shouldPause);
       }
     }
   };
 
-  // Adaptive concurrency (2 workers on slow/mobile networks, up to 4 on fast broadband)
+  // Adaptive concurrency (1 steady stream on 2G/save-data, 2 on 3G, 4–6 on fast 4G/broadband)
   const workerCount = resolveAdaptiveUploadWorkers(missingParts.length);
   const runners = Array.from({ length: workerCount }, async () => {
     while (!fatalError) {

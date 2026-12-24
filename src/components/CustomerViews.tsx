@@ -23,13 +23,11 @@ import {
 import {
   getEffectivePosterBadges,
   getSocialPlatformItems,
-  HOMEPAGE_SECTIONS_LIST,
   isFreeItem,
   isVipLabel,
   isVvipItem,
   normalizeSocialUrl,
   parseCategoryLine,
-  parseGenreLine,
   parseMovieGenres,
   useResolvedMedia,
   WHATSAPP_NUMBERS,
@@ -713,36 +711,30 @@ const SiteFooter: React.FC<{
         <span>Computer Training</span>
       </div>
 
-      <div className="mb-4">
-        <div className="mb-2 text-[11px] font-extrabold uppercase tracking-wider text-[#f0cf65]">
-          Follow &amp; Contact Us
+      {(onOpenRequests || onOpenMyList) && (
+        <div className="mb-4 flex flex-wrap items-center justify-center gap-2">
+          {onOpenRequests && (
+            <button
+              type="button"
+              onClick={onOpenRequests}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#d4af37]/70 bg-[#140e22] px-3.5 py-1.5 text-xs font-bold text-[#f0cf65] transition-colors hover:border-[#d4af37] hover:text-white"
+            >
+              <MessageSquarePlus className="h-3.5 w-3.5" />
+              <span>Request a Movie</span>
+            </button>
+          )}
+          {onOpenMyList && (
+            <button
+              type="button"
+              onClick={onOpenMyList}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-rose-400/60 bg-[#140e22] px-3.5 py-1.5 text-xs font-bold text-rose-200 transition-colors hover:border-rose-400 hover:text-white"
+            >
+              <Bookmark className="h-3.5 w-3.5" />
+              <span>My List ({myListCount})</span>
+            </button>
+          )}
         </div>
-        <SocialPlatformsRow settings={settings} onNotify={onNotify} centered />
-        {(onOpenRequests || onOpenMyList) && (
-          <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
-            {onOpenRequests && (
-              <button
-                type="button"
-                onClick={onOpenRequests}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#d4af37]/70 bg-[#140e22] px-3.5 py-1.5 text-xs font-bold text-[#f0cf65] transition-colors hover:border-[#d4af37] hover:text-white"
-              >
-                <MessageSquarePlus className="h-3.5 w-3.5" />
-                <span>Request a Movie</span>
-              </button>
-            )}
-            {onOpenMyList && (
-              <button
-                type="button"
-                onClick={onOpenMyList}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-rose-400/60 bg-[#140e22] px-3.5 py-1.5 text-xs font-bold text-rose-200 transition-colors hover:border-rose-400 hover:text-white"
-              >
-                <Bookmark className="h-3.5 w-3.5" />
-                <span>My List ({myListCount})</span>
-              </button>
-            )}
-          </div>
-        )}
-      </div>
+      )}
 
       <div className="mb-4 flex justify-center">
         <PWAInstallButton variant="compact" />
@@ -1231,7 +1223,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const [pullDistance, setPullDistance] = useState(0);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [internalHomeTag, setInternalHomeTag] = useState('ALL');
-  const [showAllHomeFilters, setShowAllHomeFilters] = useState(false);
   const [allLatestVisibleCount, setAllLatestVisibleCount] = useState(12);
   const selectedHomeTag = selectedCategoryTag ?? internalHomeTag;
   const setSelectedHomeTag = (tag: string) => {
@@ -1315,20 +1306,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
     () => parseCategoryLine(state.settings.categoryLine),
     [state.settings.categoryLine]
   );
-
-  const homeFilterOptions = useMemo(() => {
-    const homeGenreList = parseGenreLine(state.settings.genreLine);
-    return [
-      'ALL',
-      ...Array.from(
-        new Map(
-          [...HOMEPAGE_SECTIONS_LIST, ...homeCategoryList, ...homeGenreList]
-            .filter((x) => x.trim().toLowerCase() !== 'vj translated')
-            .map((x) => [x.toLowerCase(), x])
-        ).values()
-      ),
-    ];
-  }, [homeCategoryList, state.settings.genreLine]);
 
   const sortedMoviesNewest = useMemo(
     () => [...state.movies].sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0)),
@@ -1676,39 +1653,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
       <div className="bg-[#050508] px-3 py-5 sm:px-5 sm:py-7 lg:px-6">
         <PWAInstallButton variant="banner" />
-
-        {/* WRAPPING CATEGORIES & GENRES QUICK FILTER BAR (ZERO HORIZONTAL SCROLL) */}
-        <div className="mb-7 flex flex-wrap gap-2">
-          {(showAllHomeFilters ? homeFilterOptions : homeFilterOptions.slice(0, 9)).map((tag) => {
-            const isGoldTag =
-              tag.toLowerCase().includes('vvip');
-            return (
-              <button
-                key={`home-tag-${tag}`}
-                type="button"
-                onClick={() => setSelectedHomeTag(tag)}
-                className={`min-h-[36px] rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-colors ${
-                  selectedHomeTag === tag
-                    ? 'border-[#d4af37] bg-[#d4af37] text-black'
-                    : isGoldTag
-                      ? 'border-[#f59e0b]/80 bg-[#241804] text-[#facc15] hover:bg-[#3a2606]'
-                      : 'border-white/15 bg-[#12101a] text-white/90 hover:border-[#d4af37]/60'
-                }`}
-              >
-                {tag === 'ALL' ? 'All' : tag}
-              </button>
-            );
-          })}
-          {homeFilterOptions.length > 9 && (
-            <button
-              type="button"
-              onClick={() => setShowAllHomeFilters((v) => !v)}
-              className="min-h-[36px] rounded-full border border-[#d4af37]/60 bg-transparent px-3.5 py-1.5 text-xs font-bold text-[#facc15] hover:bg-[#241804]"
-            >
-              {showAllHomeFilters ? 'Less Categories −' : `More Categories (${homeFilterOptions.length - 9}) +`}
-            </button>
-          )}
-        </div>
 
         {isOfflineMode && state.movies.length > 0 && (
           <div
@@ -2256,8 +2200,6 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
   onAdminEditMovie,
   onAdminDeleteMovie,
 }) => {
-  const [selectedGenre, setSelectedGenre] = useState('ALL');
-  const [showAllGenres, setShowAllGenres] = useState(false);
   const moviesSentinelRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -2276,73 +2218,23 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
     return () => observer.disconnect();
   }, [hasMoreMovies, isLoadingMoreMovies, onLoadMoreMovies]);
 
-  const genreOptions = useMemo(() => {
-    const parsedCategories = parseCategoryLine(state.settings.categoryLine);
-    const parsedGenres = parseGenreLine(state.settings.genreLine);
-    return [
-      'ALL',
-      ...Array.from(
-        new Map([...parsedCategories, ...parsedGenres].map((x) => [x.toLowerCase(), x])).values()
-      ),
-    ];
-  }, [state.settings.categoryLine, state.settings.genreLine]);
-
   const filteredMovies = useMemo(
-    () =>
-      [...state.movies]
-        .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
-        .filter((m) =>
-          matchesHomeCategoryTag(
-            selectedGenre,
-            [m.genres, m.genre, m.categories, m.category],
-            m.label,
-            false,
-            m.badges,
-            m.sections
-          )
-        ),
-    [state.movies, selectedGenre]
+    () => [...state.movies].sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0)),
+    [state.movies]
   );
 
   return (
     <div className="bg-black">
       <div className="px-2.5 py-4 sm:px-4 sm:py-5">
-        <div className="mb-3 border-b border-white/15 pb-2">
+        <div className="mb-4 border-b border-white/15 pb-2">
           <h2 className="font-display text-lg font-semibold text-white">All Movies</h2>
-        </div>
-
-        {/* WRAPPING GENRES / CATEGORIES FILTER BAR (ZERO HORIZONTAL SCROLL) */}
-        <div className="mb-5 flex flex-wrap gap-2">
-          {(showAllGenres ? genreOptions : genreOptions.slice(0, 9)).map((gen) => (
-            <button
-              key={`gen-${gen}`}
-              type="button"
-              onClick={() => setSelectedGenre(gen)}
-              className={`min-h-[36px] rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-colors ${
-                selectedGenre === gen
-                  ? 'border-[#d4af37] bg-[#d4af37] text-black'
-                  : 'border-white/15 bg-[#12101a] text-white/90 hover:border-[#d4af37]/60'
-              }`}
-            >
-              {gen === 'ALL' ? 'All' : gen}
-            </button>
-          ))}
-          {genreOptions.length > 9 && (
-            <button
-              type="button"
-              onClick={() => setShowAllGenres((v) => !v)}
-              className="min-h-[36px] rounded-full border border-[#d4af37]/60 bg-transparent px-3.5 py-1.5 text-xs font-bold text-[#facc15] hover:bg-[#241804]"
-            >
-              {showAllGenres ? 'Less −' : `More (${genreOptions.length - 9}) +`}
-            </button>
-          )}
         </div>
 
         <MoviesGrid
           movies={filteredMovies}
           isLoading={isCatalogLoading}
           skeletonCount={8}
-          emptyText="No movies found for the selected genre."
+          emptyText="No movies available yet."
           state={state}
           isSubscribed={isSubscribed}
           myListIds={myListIds}
@@ -3102,17 +2994,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         <PWAInstallButton variant="card" />
       </div>
 
-      {/* FOLLOW & CONTACT US ON SOCIAL PLATFORMS */}
-      <div className="mb-6 rounded-xl border border-[#6a0dad]/70 bg-[#110e1a] p-4">
-        <h3 className="mb-1.5 font-display text-base font-semibold text-[#f0cf65]">
-          Follow &amp; Contact Us
-        </h3>
-        <p className="mb-3 text-xs text-white/80">
-          Connect with VJ EMMA - TRUE LIGHT PRODUCTION on WhatsApp, YouTube, Facebook, and TikTok.
-        </p>
-        <SocialPlatformsRow settings={state.settings} onNotify={onNotify} />
+      {/* OFFICIAL COMMUNITY HUB (SINGLE UNIFIED SOCIAL SECTION) */}
+      <div className="mb-6 space-y-3">
+        <CommunityHubSection settings={state.settings} onNotify={onNotify} />
         {(onOpenRequests || onOpenMyList) && (
-          <div className="mt-3 flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center justify-center gap-2">
             {onOpenRequests && (
               <button
                 type="button"
