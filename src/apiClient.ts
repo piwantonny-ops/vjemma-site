@@ -585,15 +585,20 @@ function sanitizeMovieForClient(movie: Movie): Movie {
       : typeof rawRecord.videoUrl === 'string'
         ? rawRecord.videoUrl
         : '';
+  const badgesArr = parseMovieGenres(movie.badges);
+  const sectionsArr = parseMovieGenres(movie.sections);
   return {
     ...movie,
     genres: effectiveGenres,
     genre: effectiveGenres.join(', '),
     categories: effectiveCategories,
     category: effectiveCategories.join(', '),
+    ...(badgesArr.length > 0 ? { badges: badgesArr } : {}),
+    ...(sectionsArr.length > 0 ? { sections: sectionsArr } : {}),
     country: typeof movie.country === 'string' ? movie.country.trim() : '',
     poster: normalizePosterUrl(movie.id, rawPoster),
     video: sanitizeAssetUrl(rawVideo),
+    ...(movie.previewVideo ? { previewVideo: sanitizeAssetUrl(movie.previewVideo) } : {}),
     createdAt: Number(movie.createdAt || Date.now()),
   };
 }
@@ -602,7 +607,8 @@ function sanitizePublicSettingsForClient(settings: AppSettings): Partial<AppSett
   return {
     appName: settings.appName,
     logoUrl: sanitizeAssetUrl(settings.logoUrl) || BRAND_LOGO_URL,
-    whatsappUrl: '',
+    whatsappUrl: settings.whatsappUrl || '',
+    telegramUrl: settings.telegramUrl || '',
     youtubeUrl: settings.youtubeUrl,
     facebookUrl: settings.facebookUrl,
     tiktokUrl: settings.tiktokUrl,
@@ -778,7 +784,8 @@ function hydrateCatalogPatch(
     ...currentState.settings,
     ...cloudSet,
     logoUrl: sanitizeAssetUrl(cloudSet.logoUrl) || currentState.settings.logoUrl || BRAND_LOGO_URL,
-    whatsappUrl: '',
+    whatsappUrl: cloudSet.whatsappUrl ? normalizeSocialUrl(cloudSet.whatsappUrl, 'whatsapp') : '',
+    telegramUrl: cloudSet.telegramUrl ? normalizeSocialUrl(cloudSet.telegramUrl, 'telegram') : '',
     youtubeUrl: cloudSet.youtubeUrl ? normalizeSocialUrl(cloudSet.youtubeUrl, 'youtube') : '',
     facebookUrl: cloudSet.facebookUrl ? normalizeSocialUrl(cloudSet.facebookUrl, 'facebook') : '',
     tiktokUrl: cloudSet.tiktokUrl ? normalizeSocialUrl(cloudSet.tiktokUrl, 'tiktok') : '',
@@ -787,11 +794,10 @@ function hydrateCatalogPatch(
       currentState.settings.r2Endpoint ||
       '',
     r2Links: mergedR2,
-    genreLine: !cloudSet.categoryLine
-      ? mergeTagLines(cloudSet.genreLine, DEFAULT_GENRES_LIST)
-      : typeof cloudSet.genreLine === 'string' && cloudSet.genreLine.trim()
-        ? cloudSet.genreLine
-        : currentState.settings.genreLine || DEFAULT_GENRE_LINE,
+    genreLine: mergeTagLines(
+      typeof cloudSet.genreLine === 'string' ? cloudSet.genreLine : currentState.settings.genreLine,
+      DEFAULT_GENRES_LIST
+    ),
     categoryLine: mergedCategoryLine,
     countryLine: mergeTagLines(
       typeof cloudSet.countryLine === 'string'

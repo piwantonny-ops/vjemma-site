@@ -115,14 +115,15 @@ export const SEED_SETTINGS = {
   appName: 'VJ EMMA - TRUE LIGHT PRODUCTION',
   logoUrl: R2_SEED_LOGO_URL,
   whatsappUrl: '',
+  telegramUrl: '',
   youtubeUrl: 'https://youtube.com/@vjemmaofficial',
   facebookUrl: '',
   tiktokUrl: 'https://www.tiktok.com/@vjemmaoffical',
   socialLinks: '',
   genreLine:
-    'Action, Adventure, Animation, Comedy, Crime, Documentary, Drama, Family, Fantasy, History, Horror, Kids, Musical, Mystery, Romance, Sci-Fi, Sport, Thriller, War, Western, Nollywood, Bollywood, Hollywood, Ugandan Movies, VJ Translated, Korean Drama, Chinese Drama, Turkish Series, Indian Series, Anime',
+    'Action, Adventure, Animation, Anime, Biographical (Biopic), Buddy Cop, Comedy, Coming-of-Age, Crime, Cyberpunk, Dark Comedy, Disaster, Documentary, Drama, Dystopian, Erotic Thriller, Espionage, Experimental, Family, Fantasy, Film Noir, Folk Horror, Found Footage, Gangster / Mafia, Historical, Horror, Independent (Indie), Kaiju / Monster, Kung Fu / Martial Arts, Medical Drama, Melodrama, Mockumentary, Music / Concert, Musical, Mystery, Neo-Noir, Paranormal / Supernatural, Political Thriller, Psychological Horror, Psychological Thriller, Romantic Comedy (Rom-Com), Romance, Satire, Science Fiction (Sci-Fi), Slasher, Space Opera, Sports, Superhero, War / Military, Western',
   categoryLine:
-    'VVIP Only, VVIP Exclusive, New Releases, Trending Now, Most Watched, VJ Emma Exclusive, FREE Movies, VJ Translated, Korean Drama, Anime, Nollywood, Ugandan Movies, Bollywood, Family Movies, Comedy Movies, Live TV, VIP Only, Top Rated, Action Movies, Horror Movies, Series & Seasons, Coming Soon',
+    "New Releases, Just Added Today, Added This Week, Trending Now, Top 10 Today, Most Watched This Month, All-Time Favorites, Box Office Hits, Viral Hits, Blockbusters, Fresh Drops, Recently Updated, Fan Favorites, Staff Picks, Hidden Gems, 4K Ultra HD, 1080p Full HD, 720p HD, Blu-Ray Rips, WEB-DL Releases, Cam / Cinema Recordings, High Frame Rate (60fps), Small Size / Data Saver, Mobile Friendly, Fast Download, VJ Emma Exclusives, VVIP Members Only, Free to Watch, Luo Translated, Luo Dubbed Series, English Original, Swahili Dubbed, Korean (K-Movies), Chinese / Mandarin, Hindi / Bollywood, Dual Audio, Hollywood, Nollywood (Nigerian), Ugawood (Ugandan), Northern Uganda / Luo Cinema, Wakaliwood Action, South African Cinema, Kenyan Films, Bollywood, South Indian / Tollywood, Asian Cinema, European Cinema, Latin American Films, Based on a True Story, Book Adaptations, Video Game Movies, Revenge & Vengeance, Heists & Robberies, Survival & Isolation, Time Travel, Post-Apocalyptic, Zombie Outbreak, Alien Invasion, Artificial Intelligence, Spy & Espionage, Serial Killers, Courtroom & Legal, Prison Break, Underdog Sports Stories, High School & Teen, Road Trip Movies, Plot Twist Endings, Tearjerkers, Family Movie Night, Date Night Picks, Kids & Toddlers, Late Night Thrills, Weekend Binge, Feel-Good Movies, Mind-Bending Movies, Edge-of-Your-Seat, Short Movies (Under 90 Mins), Epic Length (Over 2.5 Hours), Oscar Winners, Critically Acclaimed, Cult Classics, 80s Retro, 90s Throwbacks, 2000s Nostalgia, Holiday & Christmas, Halloween Spooky Picks, Valentine's Romance, Coming Soon",
   paymentPlans: [
     { id: 'plan_weekly', name: 'Weekly', price: 5000, days: 7 },
     { id: 'plan_monthly', name: 'Monthly', price: 15000, days: 30 },

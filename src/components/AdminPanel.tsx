@@ -43,11 +43,13 @@ import {
 } from '../r2Upload';
 import {
   BRAND_LOGO_URL,
+  CATEGORY_GROUPS,
   DEFAULT_CATEGORIES_LIST,
   DEFAULT_CATEGORY_LINE,
   DEFAULT_COUNTRIES_LIST,
   DEFAULT_COUNTRY_LINE,
   DEFAULT_GENRE_LINE,
+  getEffectivePosterBadges,
   LOCKED_ADMIN_EMAIL,
   normalizeSocialUrl,
   parseCategoryLine,
@@ -59,6 +61,12 @@ import {
   useResolvedMedia,
   WHATSAPP_NUMBERS,
 } from '../storage';
+import {
+  BadgeCheckboxGroup,
+  PosterCornerBadges,
+  SearchableMultiSelect,
+  SectionPlacementGroup,
+} from './CatalogPickers';
 import type { AdminTab, AppState, MovieRequestStatus } from '../types';
 
 interface AdminPanelProps {
@@ -157,6 +165,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [tabNewCategoryInput, setTabNewCategoryInput] = useState('');
   const [movieActors, setMovieActors] = useState('');
   const [movieLabel, setMovieLabel] = useState('');
+  const [movieBadges, setMovieBadges] = useState<string[]>([]);
+  const [movieSections, setMovieSections] = useState<string[]>([]);
   const [movieDescription, setMovieDescription] = useState('');
   const [moviePosterLink, setMoviePosterLink] = useState('');
   const [movieVideoLink, setMovieVideoLink] = useState('');
@@ -168,6 +178,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [movieDataSaverUploading, setMovieDataSaverUploading] = useState(false);
   const [movieDataSaverPct, setMovieDataSaverPct] = useState(0);
   const [movieDataSaverStatus, setMovieDataSaverStatus] = useState('');
+  const [moviePreviewVideoLink, setMoviePreviewVideoLink] = useState('');
+  const [moviePreviewVideoUploading, setMoviePreviewVideoUploading] = useState(false);
+  const [moviePreviewVideoPct, setMoviePreviewVideoPct] = useState(0);
+  const [moviePreviewVideoStatus, setMoviePreviewVideoStatus] = useState('');
   const [uploadPct, setUploadPct] = useState(0);
   const [uploadStatus, setUploadStatus] = useState('Ready');
   const [uploadInProgress, setUploadInProgress] = useState(false);
@@ -181,6 +195,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const posterFileRef = useRef<HTMLInputElement | null>(null);
   const videoFileRef = useRef<HTMLInputElement | null>(null);
   const movieDataSaverFileRef = useRef<HTMLInputElement | null>(null);
+  const moviePreviewVideoFileRef = useRef<HTMLInputElement | null>(null);
   const movieVideoLinkRef = useRef<HTMLInputElement | null>(null);
   const movieUploadAbortRef = useRef<AbortController | null>(null);
   const movieUploadPauseRef = useRef(false);
@@ -202,6 +217,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [seasonSeriesTitle, setSeasonSeriesTitle] = useState('');
   const [seasonNumber, setSeasonNumber] = useState('');
   const [seasonLabel, setSeasonLabel] = useState('');
+  const [seasonBadges, setSeasonBadges] = useState<string[]>([]);
+  const [seasonSections, setSeasonSections] = useState<string[]>([]);
   const [seasonGenre, setSeasonGenre] = useState('');
   const [seasonCategory, setSeasonCategory] = useState('');
   const [seasonYear, setSeasonYear] = useState('');
@@ -312,6 +329,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const [copiedKeyId, setCopiedKeyId] = useState('');
   const [setSocialLinks, setSetSocialLinks] = useState(state.settings.socialLinks);
+  const [setWhatsappUrl, setSetWhatsappUrl] = useState(state.settings.whatsappUrl || '');
+  const [setTelegramUrl, setSetTelegramUrl] = useState(state.settings.telegramUrl || '');
   const [setYoutubeUrl, setSetYoutubeUrl] = useState(state.settings.youtubeUrl || '');
   const [setFacebookUrl, setSetFacebookUrl] = useState(state.settings.facebookUrl || '');
   const [setTiktokUrl, setSetTiktokUrl] = useState(state.settings.tiktokUrl || '');
@@ -464,28 +483,35 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const selectedMovieGenres = parseMovieGenres(movieGenre);
   const availableMovieGenreChoices = Array.from(
     new Map(
-      [...oneLineGenres, ...selectedMovieGenres].map((g) => [g.toLowerCase(), g])
+      [...oneLineGenres, ...selectedMovieGenres]
+        .filter((g) => g.trim().toLowerCase() !== 'vj translated')
+        .map((g) => [g.toLowerCase(), g])
     ).values()
   );
 
   const selectedMovieCategories = parseMovieGenres(movieCategory);
   const availableMovieCategoryChoices = Array.from(
     new Map(
-      [...DEFAULT_CATEGORIES_LIST, ...oneLineCategories, ...selectedMovieCategories].map((c) => [
-        c.toLowerCase(),
-        c,
-      ])
+      [...DEFAULT_CATEGORIES_LIST, ...oneLineCategories, ...selectedMovieCategories]
+        .filter((c) => c.trim().toLowerCase() !== 'vj translated')
+        .map((c) => [c.toLowerCase(), c])
     ).values()
   );
 
   const selectedSeasonGenres = parseMovieGenres(seasonGenre);
+  const availableSeasonGenreChoices = Array.from(
+    new Map(
+      [...oneLineGenres, ...selectedSeasonGenres]
+        .filter((g) => g.trim().toLowerCase() !== 'vj translated')
+        .map((g) => [g.toLowerCase(), g])
+    ).values()
+  );
   const selectedSeasonCategories = parseMovieGenres(seasonCategory);
   const availableSeasonCategoryChoices = Array.from(
     new Map(
-      [...DEFAULT_CATEGORIES_LIST, ...oneLineCategories, ...selectedSeasonCategories].map((c) => [
-        c.toLowerCase(),
-        c,
-      ])
+      [...DEFAULT_CATEGORIES_LIST, ...oneLineCategories, ...selectedSeasonCategories]
+        .filter((c) => c.trim().toLowerCase() !== 'vj translated')
+        .map((c) => [c.toLowerCase(), c])
     ).values()
   );
 
@@ -508,14 +534,30 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setter(next.join(', '));
   };
 
+  const toggleArrayValue = (
+    setter: React.Dispatch<React.SetStateAction<string[]>>,
+    value: string
+  ) => {
+    const targetKey = value.trim().toLowerCase();
+    setter((prev) =>
+      prev.some((item) => item.trim().toLowerCase() === targetKey)
+        ? prev.filter((item) => item.trim().toLowerCase() !== targetKey)
+        : [...prev, value.trim()]
+    );
+  };
+
   const toggleMovieGenre = (genreName: string) =>
     toggleTagValue(selectedMovieGenres, genreName, setMovieGenre);
   const toggleMovieCategory = (categoryName: string) =>
     toggleTagValue(selectedMovieCategories, categoryName, setMovieCategory);
+  const toggleMovieBadge = (badge: string) => toggleArrayValue(setMovieBadges, badge);
+  const toggleMovieSection = (section: string) => toggleArrayValue(setMovieSections, section);
   const toggleSeasonGenre = (genreName: string) =>
     toggleTagValue(selectedSeasonGenres, genreName, setSeasonGenre);
   const toggleSeasonCategory = (categoryName: string) =>
     toggleTagValue(selectedSeasonCategories, categoryName, setSeasonCategory);
+  const toggleSeasonBadge = (badge: string) => toggleArrayValue(setSeasonBadges, badge);
+  const toggleSeasonSection = (section: string) => toggleArrayValue(setSeasonSections, section);
 
   const handleSelectGenreDropdown = (picked: string) => {
     const clean = picked.trim();
@@ -1027,6 +1069,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setNewCountryInput('');
     setMovieActors('');
     setMovieLabel('');
+    setMovieBadges([]);
+    setMovieSections([]);
     setMovieDescription('');
     setMoviePosterLink('');
     setMovieVideoLink('');
@@ -1034,6 +1078,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setMovieDataSaverUploading(false);
     setMovieDataSaverPct(0);
     setMovieDataSaverStatus('');
+    setMoviePreviewVideoLink('');
+    setMoviePreviewVideoUploading(false);
+    setMoviePreviewVideoPct(0);
+    setMoviePreviewVideoStatus('');
     setMoviePosterPreview('');
     setPosterRemoved(false);
     setUploadedPosterRef('');
@@ -1050,6 +1098,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     if (posterFileRef.current) posterFileRef.current.value = '';
     if (videoFileRef.current) videoFileRef.current.value = '';
     if (movieDataSaverFileRef.current) movieDataSaverFileRef.current.value = '';
+    if (moviePreviewVideoFileRef.current) moviePreviewVideoFileRef.current.value = '';
     if (settingsPosterFileRef.current) settingsPosterFileRef.current.value = '';
     if (settingsVideoFileRef.current) settingsVideoFileRef.current.value = '';
   };
@@ -1082,6 +1131,34 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
+  const handleMoviePreviewVideoFileUpload = async (file?: File | null) => {
+    if (!file || moviePreviewVideoUploading) return;
+    if (!state.isAdminLoggedIn) {
+      onNotify('Admin login required.');
+      return;
+    }
+    setMoviePreviewVideoUploading(true);
+    setMoviePreviewVideoPct(1);
+    setMoviePreviewVideoStatus(`Uploading Preview Clip (${file.name})...`);
+    try {
+      const uploadedUrl = await uploadLargeFile(file, 'movies', (pct, _loaded, _total, meta) => {
+        setMoviePreviewVideoPct(pct);
+        setMoviePreviewVideoStatus(meta?.bannerText || `Uploading Preview Clip: ${pct}%`);
+      });
+      setMoviePreviewVideoLink(uploadedUrl);
+      setMoviePreviewVideoPct(100);
+      setMoviePreviewVideoStatus('Preview clip ready! Click SAVE MOVIE.');
+      onNotify('2-min preview clip uploaded! Click SAVE MOVIE.');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Preview clip upload failed.';
+      setMoviePreviewVideoStatus(`Error: ${msg}`);
+      onNotify(msg);
+    } finally {
+      setMoviePreviewVideoUploading(false);
+      if (moviePreviewVideoFileRef.current) moviePreviewVideoFileRef.current.value = '';
+    }
+  };
+
   const commitMovieToState = async (posterUrl: string, videoUrl: string) => {
     const title = movieTitle.trim();
     const cleanGenresList = parseMovieGenres(movieGenre);
@@ -1093,6 +1170,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const cleanPosterInput = sanitizeAssetUrl(posterUrl) || sanitizeAssetUrl(moviePosterLink.trim()) || uploadedPosterRef;
     const cleanVideoInput = sanitizeAssetUrl(videoUrl) || sanitizeAssetUrl(movieVideoLink.trim()) || uploadedVideoRef;
     const cleanDataSaverInput = sanitizeAssetUrl(movieDataSaverLink.trim());
+    const cleanPreviewInput = sanitizeAssetUrl(moviePreviewVideoLink.trim());
 
     const syncRes = await updateState((prev) => {
       if (editMovieId) {
@@ -1110,6 +1188,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   categories: cleanCategoriesList,
                   genre: cleanGenre,
                   genres: cleanGenresList,
+                  badges: movieBadges,
+                  sections: movieSections,
                   country: cleanCountry,
                   actors: movieActors.trim(),
                   label: cleanLabel,
@@ -1117,6 +1197,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   poster: posterRemoved ? '' : cleanPosterInput || m.poster || '',
                   video: cleanVideoInput || m.video || '',
                   dataSaverVideo: cleanDataSaverInput,
+                  previewVideo: cleanPreviewInput,
                 }
               : m
           ),
@@ -1135,6 +1216,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             categories: cleanCategoriesList,
             genre: cleanGenre,
             genres: cleanGenresList,
+            badges: movieBadges,
+            sections: movieSections,
             country: cleanCountry,
             actors: movieActors.trim(),
             label: cleanLabel,
@@ -1142,6 +1225,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             poster: posterRemoved ? '' : posterUrl || '',
             video: videoUrl || '',
             ...(cleanDataSaverInput ? { dataSaverVideo: cleanDataSaverInput } : {}),
+            ...(cleanPreviewInput ? { previewVideo: cleanPreviewInput } : {}),
             createdAt: Date.now(),
           },
           ...prev.movies,
@@ -1264,11 +1348,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setMovieCountry(m.country || '');
     setMovieActors(m.actors || '');
     setMovieLabel(m.label || '');
+    setMovieBadges(getEffectivePosterBadges(m));
+    setMovieSections(parseMovieGenres(m.sections));
     setMovieDescription(m.description || '');
     setMoviePosterLink(m.poster || '');
     setMovieVideoLink(m.video || '');
     setMovieDataSaverLink(m.dataSaverVideo || '');
     setMovieDataSaverStatus(m.dataSaverVideo ? 'Data Saver 360p video attached' : '');
+    setMoviePreviewVideoLink(m.previewVideo || '');
+    setMoviePreviewVideoStatus(m.previewVideo ? 'Free 2-min preview clip attached' : '');
     setPosterRemoved(false);
     setUploadedPosterRef(m.poster || '');
     setUploadedVideoRef(m.video || '');
@@ -1417,6 +1505,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setSeasonSeriesTitle('');
     setSeasonNumber('');
     setSeasonLabel('');
+    setSeasonBadges([]);
+    setSeasonSections([]);
     setSeasonGenre('');
     setSeasonCategory('');
     setSeasonYear('');
@@ -1513,6 +1603,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   seriesTitle,
                   seasonNumber: sNum,
                   label: cleanSeasonLabel,
+                  badges: seasonBadges,
+                  sections: seasonSections,
                   genre: cleanSeasonGenres.join(', '),
                   genres: cleanSeasonGenres,
                   category: cleanSeasonCategories.join(', '),
@@ -1536,6 +1628,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             seriesTitle,
             seasonNumber: sNum,
             label: cleanSeasonLabel,
+            badges: seasonBadges,
+            sections: seasonSections,
             genre: cleanSeasonGenres.join(', '),
             genres: cleanSeasonGenres,
             category: cleanSeasonCategories.join(', '),
@@ -1545,6 +1639,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             actors: seasonActors.trim(),
             description: seasonDescription.trim(),
             poster: seasonPosterRemoved ? '' : posterRef || '',
+            createdAt: Date.now(),
           },
         ],
       };
@@ -2371,7 +2466,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       ...prev,
       settings: {
         ...prev.settings,
-        whatsappUrl: '',
+        whatsappUrl: setWhatsappUrl.trim(),
+        telegramUrl: setTelegramUrl.trim(),
         youtubeUrl: setYoutubeUrl.trim(),
         facebookUrl: setFacebookUrl.trim(),
         tiktokUrl: setTiktokUrl.trim(),
@@ -2379,11 +2475,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       },
     }));
     if (syncRes && !syncRes.ok) return;
-    onNotify('Saved Live! YouTube, Facebook & TikTok links updated.');
+    onNotify('Saved Live! All 5 social & community links updated.');
   };
 
   const saveSingleSocialPlatform = async (
-    field: 'youtubeUrl' | 'facebookUrl' | 'tiktokUrl',
+    field: 'whatsappUrl' | 'telegramUrl' | 'youtubeUrl' | 'facebookUrl' | 'tiktokUrl',
     label: string,
     value: string
   ) => {
@@ -2439,7 +2535,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         r2Endpoint: r2PublicUrl.trim() || prev.settings.r2Endpoint,
         whatsappKey: '',
         socialLinks: setSocialLinks.trim(),
-        whatsappUrl: '',
+        whatsappUrl: setWhatsappUrl.trim(),
+        telegramUrl: setTelegramUrl.trim(),
         youtubeUrl: setYoutubeUrl.trim(),
         facebookUrl: setFacebookUrl.trim(),
         tiktokUrl: setTiktokUrl.trim(),
@@ -3538,7 +3635,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <div>
                 <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
                   <label className="text-xs font-bold text-[#f0cf65]">
-                    Genre (Dropdown + Multi-Select)
+                    Genres ({availableMovieGenreChoices.length} Options · Searchable Multi-Select)
                   </label>
                   <button
                     type="button"
@@ -3549,18 +3646,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     <span>Add New Genre</span>
                   </button>
                 </div>
-                <select
-                  value={selectedMovieGenres[0] || ''}
-                  onChange={(e) => handleSelectGenreDropdown(e.target.value)}
-                  className={`${inputCls} mb-2`}
-                >
-                  <option value="">-- Select Genre --</option>
-                  {availableMovieGenreChoices.map((g) => (
-                    <option key={`gen-opt-${g}`} value={g}>
-                      {g}
-                    </option>
-                  ))}
-                </select>
                 {showAddGenreBox && (
                   <div className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-[#d4af37]/60 bg-[#140e22] p-2.5">
                     <input
@@ -3595,42 +3680,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     </button>
                   </div>
                 )}
-                <div className="grid max-h-[200px] grid-cols-2 gap-2 overflow-y-auto rounded-lg border border-[#6a0dad]/60 bg-[#0a090f] p-2.5 sm:grid-cols-3">
-                  {availableMovieGenreChoices.map((g) => {
-                    const checked = selectedMovieGenres.some(
-                      (item) => item.toLowerCase() === g.toLowerCase()
-                    );
-                    return (
-                      <label
-                        key={g}
-                        className={`flex min-h-[38px] cursor-pointer items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs font-bold transition-colors ${
-                          checked
-                            ? 'border-[#d4af37] bg-[#6a0dad]/70 text-[#f0cf65]'
-                            : 'border-white/10 bg-[#12101b] text-white/80 hover:border-[#6a0dad]'
-                        }`}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => toggleMovieGenre(g)}
-                          className="h-4 w-4 accent-[#d4af37]"
-                        />
-                        <span className="truncate">{g}</span>
-                      </label>
-                    );
-                  })}
-                </div>
-                {selectedMovieGenres.length > 0 && (
-                  <p className="mt-1.5 text-[11px] font-semibold text-[#f0cf65]">
-                    Selected Genres ({selectedMovieGenres.length}): {selectedMovieGenres.join(' + ')}
-                  </p>
-                )}
+                <SearchableMultiSelect
+                  idPrefix="mov-gen"
+                  placeholder="Search 50 genres (e.g. Action, Sci-Fi, Kung Fu)..."
+                  options={availableMovieGenreChoices}
+                  selected={selectedMovieGenres}
+                  onToggle={toggleMovieGenre}
+                />
               </div>
 
               <div>
                 <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
                   <label className="text-xs font-bold text-[#f0cf65]">
-                    Category (Dropdown + Multi-Select)
+                    Categories ({availableMovieCategoryChoices.length} Options · Searchable Multi-Select)
                   </label>
                   <button
                     type="button"
@@ -3641,18 +3703,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     <span>Add New Category</span>
                   </button>
                 </div>
-                <select
-                  value={selectedMovieCategories[0] || ''}
-                  onChange={(e) => handleSelectCategoryDropdown(e.target.value)}
-                  className={`${inputCls} mb-2`}
-                >
-                  <option value="">-- Select Category --</option>
-                  {availableMovieCategoryChoices.map((c) => (
-                    <option key={`cat-opt-${c}`} value={c}>
-                      {c}
-                    </option>
-                  ))}
-                </select>
                 {showAddCategoryBox && (
                   <div className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-[#d4af37]/60 bg-[#140e22] p-2.5">
                     <input
@@ -3687,36 +3737,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     </button>
                   </div>
                 )}
-                <div className="grid max-h-[200px] grid-cols-2 gap-2 overflow-y-auto rounded-lg border border-[#6a0dad]/60 bg-[#0a090f] p-2.5 sm:grid-cols-3">
-                  {availableMovieCategoryChoices.map((c) => {
-                    const checked = selectedMovieCategories.some(
-                      (item) => item.toLowerCase() === c.toLowerCase()
-                    );
-                    return (
-                      <label
-                        key={`mov-cat-${c}`}
-                        className={`flex min-h-[38px] cursor-pointer items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs font-bold transition-colors ${
-                          checked
-                            ? 'border-[#d4af37] bg-[#6a0dad]/70 text-[#f0cf65]'
-                            : 'border-white/10 bg-[#12101b] text-white/80 hover:border-[#6a0dad]'
-                        }`}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => toggleMovieCategory(c)}
-                          className="h-4 w-4 accent-[#d4af37]"
-                        />
-                        <span className="truncate">{c}</span>
-                      </label>
-                    );
-                  })}
-                </div>
-                {selectedMovieCategories.length > 0 && (
-                  <p className="mt-1.5 text-[11px] font-semibold text-[#f0cf65]">
-                    Selected Categories ({selectedMovieCategories.length}): {selectedMovieCategories.join(' + ')}
-                  </p>
-                )}
+                <SearchableMultiSelect
+                  idPrefix="mov-cat"
+                  placeholder="Search categories (e.g. Luo, Nollywood, Heists, 1080p)..."
+                  options={availableMovieCategoryChoices}
+                  groups={CATEGORY_GROUPS}
+                  selected={selectedMovieCategories}
+                  onToggle={toggleMovieCategory}
+                />
               </div>
 
               <div>
@@ -3773,15 +3801,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 )}
               </div>
 
+              <BadgeCheckboxGroup selected={movieBadges} onToggle={toggleMovieBadge} />
+
+              <SectionPlacementGroup selected={movieSections} onToggle={toggleMovieSection} />
+
               <div>
                 <label className={labelCls}>
-                  Poster Label (Optional) — e.g. VIP
+                  Custom Poster Label (Optional) — e.g. VIP
                 </label>
                 <input
                   type="text"
                   value={movieLabel}
                   onChange={(e) => setMovieLabel(e.target.value)}
-                  placeholder="e.g. VIP (leave empty for clean poster)"
+                  placeholder="Optional legacy label (use Badges checkboxes above)"
                   className={inputCls}
                 />
               </div>
@@ -3851,19 +3883,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         referrerPolicy="no-referrer"
                         className="h-full w-full object-cover"
                       />
-                      {movieLabel.trim() && (
-                        <div className="absolute left-1.5 top-1.5 flex max-w-[78%] flex-wrap gap-1">
-                          <span
-                            className={
-                              movieLabel.trim().toUpperCase().includes('VIP')
-                                ? 'rounded border border-[#f0cf65] bg-gradient-to-r from-[#d4af37] to-[#f0cf65] px-1.5 py-0.5 text-[8px] font-black text-black'
-                                : 'rounded border border-[#d4af37] bg-[#6a0dad] px-1.5 py-0.5 text-[8px] font-extrabold text-[#f0cf65]'
-                            }
-                          >
-                            {movieLabel.trim()}
-                          </span>
-                        </div>
-                      )}
+                      <PosterCornerBadges
+                        badges={getEffectivePosterBadges({
+                          label: movieLabel,
+                          badges: movieBadges,
+                          category: movieCategory,
+                          sections: movieSections,
+                        })}
+                        hasBottomRating
+                      />
                       <div className="absolute inset-x-0 bottom-0 grid grid-cols-3 divide-x divide-white/15 border-t border-[#6a0dad] bg-[#0b0714]/90 py-1 text-center text-[8px] font-bold text-white">
                         <span>Like</span>
                         <span>Share</span>
@@ -3980,6 +4008,44 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   {movieDataSaverStatus && (
                     <div className="mt-1 text-[11px] font-semibold text-emerald-300">
                       {movieDataSaverStatus}
+                    </div>
+                  )}
+                </div>
+
+                {/* OPTIONAL FREE 2-MIN PREVIEW / TRAILER CLIP */}
+                <div className="rounded-lg border border-[#d4af37]/40 bg-[#120d1b] p-2.5">
+                  <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-extrabold uppercase tracking-wide text-[#facc15]">
+                      Free 2-Min Preview / Trailer Clip (Optional)
+                    </span>
+                    <button
+                      type="button"
+                      disabled={moviePreviewVideoUploading || uploadInProgress}
+                      onClick={() => moviePreviewVideoFileRef.current?.click()}
+                      className="rounded-md border border-[#d4af37]/70 bg-[#6a0dad] px-2.5 py-1 text-[11px] font-bold text-[#f0cf65] hover:bg-[#7e17c9] disabled:opacity-60"
+                    >
+                      {moviePreviewVideoUploading
+                        ? `Uploading ${moviePreviewVideoPct}%...`
+                        : 'Upload Preview Clip'}
+                    </button>
+                    <input
+                      ref={moviePreviewVideoFileRef}
+                      type="file"
+                      accept="video/*,.mp4,.webm,.mov,.m4v"
+                      onChange={(e) => void handleMoviePreviewVideoFileUpload(e.target.files?.[0] || null)}
+                      className="hidden"
+                    />
+                  </div>
+                  <input
+                    type="url"
+                    value={moviePreviewVideoLink}
+                    onChange={(e) => setMoviePreviewVideoLink(e.target.value)}
+                    placeholder="Optional short trailer/preview R2 URL (auto-capped at 2 min)..."
+                    className={inputCls}
+                  />
+                  {moviePreviewVideoStatus && (
+                    <div className="mt-1 text-[11px] font-semibold text-[#facc15]">
+                      {moviePreviewVideoStatus}
                     </div>
                   )}
                 </div>
@@ -4430,68 +4496,39 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 />
               </div>
               <div>
-                <label className={labelCls}>Genres (Multi-Select · Check One or Many)</label>
-                <div className="grid max-h-[210px] grid-cols-2 gap-2 overflow-y-auto rounded-lg border border-[#6a0dad]/60 bg-[#0a090f] p-2.5 sm:grid-cols-3">
-                  {oneLineGenres.map((g) => {
-                    const checked = selectedSeasonGenres.some(
-                      (item) => item.toLowerCase() === g.toLowerCase()
-                    );
-                    return (
-                      <label
-                        key={`sea-gen-${g}`}
-                        className={`flex min-h-[36px] cursor-pointer items-center gap-2 rounded-md border px-2.5 py-1 text-xs font-bold transition-colors ${
-                          checked
-                            ? 'border-[#d4af37] bg-[#6a0dad]/70 text-[#f0cf65]'
-                            : 'border-white/10 bg-[#12101b] text-white/80'
-                        }`}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => toggleSeasonGenre(g)}
-                          className="h-4 w-4 accent-[#d4af37]"
-                        />
-                        <span className="truncate">{g}</span>
-                      </label>
-                    );
-                  })}
-                </div>
+                <label className={labelCls}>
+                  Genres ({availableSeasonGenreChoices.length} Options · Searchable Multi-Select)
+                </label>
+                <SearchableMultiSelect
+                  idPrefix="sea-gen"
+                  placeholder="Search 50 genres..."
+                  options={availableSeasonGenreChoices}
+                  selected={selectedSeasonGenres}
+                  onToggle={toggleSeasonGenre}
+                />
               </div>
               <div>
-                <label className={labelCls}>Categories (Multi-Select · Check One or Many)</label>
-                <div className="grid max-h-[210px] grid-cols-2 gap-2 overflow-y-auto rounded-lg border border-[#6a0dad]/60 bg-[#0a090f] p-2.5 sm:grid-cols-3">
-                  {availableSeasonCategoryChoices.map((c) => {
-                    const checked = selectedSeasonCategories.some(
-                      (item) => item.toLowerCase() === c.toLowerCase()
-                    );
-                    return (
-                      <label
-                        key={`sea-cat-${c}`}
-                        className={`flex min-h-[36px] cursor-pointer items-center gap-2 rounded-md border px-2.5 py-1 text-xs font-bold transition-colors ${
-                          checked
-                            ? 'border-[#d4af37] bg-[#6a0dad]/70 text-[#f0cf65]'
-                            : 'border-white/10 bg-[#12101b] text-white/80'
-                        }`}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => toggleSeasonCategory(c)}
-                          className="h-4 w-4 accent-[#d4af37]"
-                        />
-                        <span className="truncate">{c}</span>
-                      </label>
-                    );
-                  })}
-                </div>
+                <label className={labelCls}>
+                  Categories ({availableSeasonCategoryChoices.length} Options · Searchable Multi-Select)
+                </label>
+                <SearchableMultiSelect
+                  idPrefix="sea-cat"
+                  placeholder="Search categories..."
+                  options={availableSeasonCategoryChoices}
+                  groups={CATEGORY_GROUPS}
+                  selected={selectedSeasonCategories}
+                  onToggle={toggleSeasonCategory}
+                />
               </div>
+              <BadgeCheckboxGroup selected={seasonBadges} onToggle={toggleSeasonBadge} />
+              <SectionPlacementGroup selected={seasonSections} onToggle={toggleSeasonSection} />
               <div>
-                <label className={labelCls}>Poster Label (Optional) — e.g. VIP</label>
+                <label className={labelCls}>Custom Poster Label (Optional) — e.g. VIP</label>
                 <input
                   type="text"
                   value={seasonLabel}
                   onChange={(e) => setSeasonLabel(e.target.value)}
-                  placeholder="e.g. VIP (leave empty for clean poster)"
+                  placeholder="Optional legacy label (use Badges checkboxes above)"
                   className={inputCls}
                 />
               </div>
@@ -4636,6 +4673,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           setSeasonSeriesTitle(s.seriesTitle);
                           setSeasonNumber(s.seasonNumber);
                           setSeasonLabel(s.label || '');
+                          setSeasonBadges(getEffectivePosterBadges(s));
+                          setSeasonSections(parseMovieGenres(s.sections));
                           setSeasonGenre(parseMovieGenres(s.genres, s.genre).join(', '));
                           setSeasonCategory(parseMovieGenres(s.categories, s.category).join(', '));
                           setSeasonYear(s.year || '');
@@ -5674,17 +5713,35 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 {(
                   [
                     {
-                      key: 'youtube',
-                      field: 'youtubeUrl',
-                      label: 'YouTube Channel Link',
-                      val: setYoutubeUrl,
-                      setter: setSetYoutubeUrl,
-                      savedVal: state.settings.youtubeUrl,
-                      placeholder: 'https://youtube.com/@yourchannel',
+                      key: 'whatsapp',
+                      field: 'whatsappUrl',
+                      label: 'WhatsApp Channel / Group / Number',
+                      val: setWhatsappUrl,
+                      setter: setSetWhatsappUrl,
+                      savedVal: state.settings.whatsappUrl,
+                      placeholder: 'https://whatsapp.com/channel/... or 0776043203',
+                    },
+                    {
+                      key: 'telegram',
+                      field: 'telegramUrl',
+                      label: 'Telegram Channel Link',
+                      val: setTelegramUrl,
+                      setter: setSetTelegramUrl,
+                      savedVal: state.settings.telegramUrl,
+                      placeholder: 'https://t.me/yourchannel or @yourchannel',
+                    },
+                    {
+                      key: 'tiktok',
+                      field: 'tiktokUrl',
+                      label: 'TikTok Profile Link',
+                      val: setTiktokUrl,
+                      setter: setSetTiktokUrl,
+                      savedVal: state.settings.tiktokUrl,
+                      placeholder: 'https://tiktok.com/@yourhandle',
                     },
                     {
                       key: 'facebook',
@@ -5696,13 +5753,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       placeholder: 'https://facebook.com/yourpage',
                     },
                     {
-                      key: 'tiktok',
-                      field: 'tiktokUrl',
-                      label: 'TikTok Profile Link',
-                      val: setTiktokUrl,
-                      setter: setSetTiktokUrl,
-                      savedVal: state.settings.tiktokUrl,
-                      placeholder: 'https://tiktok.com/@yourhandle',
+                      key: 'youtube',
+                      field: 'youtubeUrl',
+                      label: 'YouTube Channel Link',
+                      val: setYoutubeUrl,
+                      setter: setSetYoutubeUrl,
+                      savedVal: state.settings.youtubeUrl,
+                      placeholder: 'https://youtube.com/@yourchannel',
                     },
                   ] as const
                 ).map((item) => {
@@ -6644,73 +6701,42 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </div>
                 <div>
                   <label className="mb-1 block text-[11px] font-bold text-[#f0cf65]">
-                    Genres (Multi-Select · Tap to Pick One or Many)
+                    Genres ({availableMovieGenreChoices.length} Options · Searchable Multi-Select)
                   </label>
-                  <div className="grid max-h-[210px] grid-cols-2 gap-1.5 overflow-y-auto rounded-lg border border-[#6a0dad]/50 bg-[#0a090f] p-2 sm:grid-cols-3">
-                    {availableMovieGenreChoices.map((g) => {
-                      const checked = selectedMovieGenres.some(
-                        (item) => item.toLowerCase() === g.toLowerCase()
-                      );
-                      return (
-                        <label
-                          key={`set-gen-${g}`}
-                          className={`flex min-h-[34px] cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-bold transition-colors ${
-                            checked
-                              ? 'border-[#d4af37] bg-[#6a0dad]/70 text-[#f0cf65]'
-                              : 'border-white/10 bg-[#12101b] text-white/80'
-                          }`}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() => toggleMovieGenre(g)}
-                            className="h-3.5 w-3.5 accent-[#d4af37]"
-                          />
-                          <span className="truncate">{g}</span>
-                        </label>
-                      );
-                    })}
-                  </div>
+                  <SearchableMultiSelect
+                    idPrefix="set-gen"
+                    placeholder="Search 50 genres..."
+                    options={availableMovieGenreChoices}
+                    selected={selectedMovieGenres}
+                    onToggle={toggleMovieGenre}
+                    defaultOpen={false}
+                  />
                 </div>
                 <div>
                   <label className="mb-1 block text-[11px] font-bold text-[#f0cf65]">
-                    Categories (Multi-Select · Tap to Pick One or Many)
+                    Categories ({availableMovieCategoryChoices.length} Options · Searchable Multi-Select)
                   </label>
-                  <div className="grid max-h-[180px] grid-cols-2 gap-1.5 overflow-y-auto rounded-lg border border-[#6a0dad]/50 bg-[#0a090f] p-2 sm:grid-cols-3">
-                    {availableMovieCategoryChoices.map((c) => {
-                      const checked = selectedMovieCategories.some(
-                        (item) => item.toLowerCase() === c.toLowerCase()
-                      );
-                      return (
-                        <label
-                          key={`set-cat-${c}`}
-                          className={`flex min-h-[34px] cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-bold transition-colors ${
-                            checked
-                              ? 'border-[#d4af37] bg-[#6a0dad]/70 text-[#f0cf65]'
-                              : 'border-white/10 bg-[#12101b] text-white/80'
-                          }`}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() => toggleMovieCategory(c)}
-                            className="h-3.5 w-3.5 accent-[#d4af37]"
-                          />
-                          <span className="truncate">{c}</span>
-                        </label>
-                      );
-                    })}
-                  </div>
+                  <SearchableMultiSelect
+                    idPrefix="set-cat"
+                    placeholder="Search categories..."
+                    options={availableMovieCategoryChoices}
+                    groups={CATEGORY_GROUPS}
+                    selected={selectedMovieCategories}
+                    onToggle={toggleMovieCategory}
+                    defaultOpen={false}
+                  />
                 </div>
+                <BadgeCheckboxGroup selected={movieBadges} onToggle={toggleMovieBadge} />
+                <SectionPlacementGroup selected={movieSections} onToggle={toggleMovieSection} />
                 <div>
                   <label className="mb-1 block text-[11px] font-bold text-[#f0cf65]">
-                    Poster Label (Optional) — e.g. VIP
+                    Custom Poster Label (Optional) — e.g. VIP
                   </label>
                   <input
                     type="text"
                     value={movieLabel}
                     onChange={(e) => setMovieLabel(e.target.value)}
-                    placeholder="e.g. VIP (leave empty for clean poster)"
+                    placeholder="Optional legacy label (use Badges checkboxes above)"
                     className={inputCls}
                   />
                 </div>
@@ -6811,19 +6837,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         referrerPolicy="no-referrer"
                         className="h-full w-full object-cover"
                       />
-                      {movieLabel.trim() && (
-                        <div className="absolute left-1 top-1 flex max-w-[82%] flex-wrap gap-0.5">
-                          <span
-                            className={
-                              movieLabel.trim().toUpperCase().includes('VIP')
-                                ? 'rounded border border-[#f0cf65] bg-gradient-to-r from-[#d4af37] to-[#f0cf65] px-1 py-0.5 text-[7px] font-black text-black'
-                                : 'rounded border border-[#d4af37] bg-[#6a0dad] px-1 py-0.5 text-[7px] font-extrabold text-[#f0cf65]'
-                            }
-                          >
-                            {movieLabel.trim()}
-                          </span>
-                        </div>
-                      )}
+                      <PosterCornerBadges
+                        badges={getEffectivePosterBadges({
+                          label: movieLabel,
+                          badges: movieBadges,
+                          category: movieCategory,
+                          sections: movieSections,
+                        })}
+                        hasBottomRating
+                      />
                       <div className="absolute inset-x-0 bottom-0 grid grid-cols-3 divide-x divide-white/15 border-t border-[#6a0dad] bg-[#0b0714]/90 py-1 text-center text-[8px] font-bold text-white">
                         <span>Like</span>
                         <span>Share</span>

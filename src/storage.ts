@@ -23,63 +23,207 @@ export const WHATSAPP_NUMBERS = [
 ] as const;
 
 export const LOCKED_ADMIN_EMAIL = 'piwantonny@gmail.com';
+export const POSTER_BADGES_LIST = [
+  'NEW',
+  'VJ EMMA EXCLUSIVE',
+  'VVIP',
+  'FREE',
+  'LUO',
+  'FULL HD',
+  'DATA SAVER',
+  'TRENDING',
+  'HOT',
+  'COMING SOON',
+] as const;
+
+export const HOMEPAGE_SECTIONS_LIST = [
+  'Fresh by VJ Emma',
+  'Just Added Today',
+  'VJ Emma Exclusives',
+  'VVIP Early Access',
+  'Trending Now',
+  'Top 10 This Week',
+  'Free Movies',
+  'Coming Soon',
+] as const;
+
+export const CATEGORY_GROUPS: readonly { group: string; items: readonly string[] }[] = [
+  {
+    group: 'Recency & Popularity',
+    items: [
+      'New Releases',
+      'Just Added Today',
+      'Added This Week',
+      'Trending Now',
+      'Top 10 Today',
+      'Most Watched This Month',
+      'All-Time Favorites',
+      'Box Office Hits',
+      'Viral Hits',
+      'Blockbusters',
+      'Fresh Drops',
+      'Recently Updated',
+      'Fan Favorites',
+      'Staff Picks',
+      'Hidden Gems',
+    ],
+  },
+  {
+    group: 'Quality & Format',
+    items: [
+      '4K Ultra HD',
+      '1080p Full HD',
+      '720p HD',
+      'Blu-Ray Rips',
+      'WEB-DL Releases',
+      'Cam / Cinema Recordings',
+      'High Frame Rate (60fps)',
+      'Small Size / Data Saver',
+      'Mobile Friendly',
+      'Fast Download',
+    ],
+  },
+  {
+    group: 'Access & Translation',
+    items: [
+      'VJ Emma Exclusives',
+      'VVIP Members Only',
+      'Free to Watch',
+      'Luo Translated',
+      'Luo Dubbed Series',
+      'English Original',
+      'Swahili Dubbed',
+      'Korean (K-Movies)',
+      'Chinese / Mandarin',
+      'Hindi / Bollywood',
+      'Dual Audio',
+    ],
+  },
+  {
+    group: 'Industry',
+    items: [
+      'Hollywood',
+      'Nollywood (Nigerian)',
+      'Ugawood (Ugandan)',
+      'Northern Uganda / Luo Cinema',
+      'Wakaliwood Action',
+      'South African Cinema',
+      'Kenyan Films',
+      'Bollywood',
+      'South Indian / Tollywood',
+      'Asian Cinema',
+      'European Cinema',
+      'Latin American Films',
+    ],
+  },
+  {
+    group: 'Themes',
+    items: [
+      'Based on a True Story',
+      'Book Adaptations',
+      'Video Game Movies',
+      'Revenge & Vengeance',
+      'Heists & Robberies',
+      'Survival & Isolation',
+      'Time Travel',
+      'Post-Apocalyptic',
+      'Zombie Outbreak',
+      'Alien Invasion',
+      'Artificial Intelligence',
+      'Spy & Espionage',
+      'Serial Killers',
+      'Courtroom & Legal',
+      'Prison Break',
+      'Underdog Sports Stories',
+      'High School & Teen',
+      'Road Trip Movies',
+      'Plot Twist Endings',
+      'Tearjerkers',
+    ],
+  },
+  {
+    group: 'Mood & Occasion',
+    items: [
+      'Family Movie Night',
+      'Date Night Picks',
+      'Kids & Toddlers',
+      'Late Night Thrills',
+      'Weekend Binge',
+      'Feel-Good Movies',
+      'Mind-Bending Movies',
+      'Edge-of-Your-Seat',
+      'Short Movies (Under 90 Mins)',
+      'Epic Length (Over 2.5 Hours)',
+      'Oscar Winners',
+      'Critically Acclaimed',
+      'Cult Classics',
+      '80s Retro',
+      '90s Throwbacks',
+      '2000s Nostalgia',
+      'Holiday & Christmas',
+      'Halloween Spooky Picks',
+      "Valentine's Romance",
+      'Coming Soon',
+    ],
+  },
+] as const;
+
 export const DEFAULT_GENRES_LIST = [
   'Action',
   'Adventure',
   'Animation',
+  'Anime',
+  'Biographical (Biopic)',
+  'Buddy Cop',
   'Comedy',
+  'Coming-of-Age',
   'Crime',
+  'Cyberpunk',
+  'Dark Comedy',
+  'Disaster',
   'Documentary',
   'Drama',
+  'Dystopian',
+  'Erotic Thriller',
+  'Espionage',
+  'Experimental',
   'Family',
   'Fantasy',
-  'History',
+  'Film Noir',
+  'Folk Horror',
+  'Found Footage',
+  'Gangster / Mafia',
+  'Historical',
   'Horror',
-  'Kids',
+  'Independent (Indie)',
+  'Kaiju / Monster',
+  'Kung Fu / Martial Arts',
+  'Medical Drama',
+  'Melodrama',
+  'Mockumentary',
+  'Music / Concert',
   'Musical',
   'Mystery',
+  'Neo-Noir',
+  'Paranormal / Supernatural',
+  'Political Thriller',
+  'Psychological Horror',
+  'Psychological Thriller',
+  'Romantic Comedy (Rom-Com)',
   'Romance',
-  'Sci-Fi',
-  'Sport',
-  'Thriller',
-  'War',
+  'Satire',
+  'Science Fiction (Sci-Fi)',
+  'Slasher',
+  'Space Opera',
+  'Sports',
+  'Superhero',
+  'War / Military',
   'Western',
-  'Nollywood',
-  'Bollywood',
-  'Hollywood',
-  'Ugandan Movies',
-  'VJ Translated',
-  'Korean Drama',
-  'Chinese Drama',
-  'Turkish Series',
-  'Indian Series',
-  'Anime',
 ] as const;
 
-export const DEFAULT_CATEGORIES_LIST = [
-  'VVIP Only',
-  'VVIP Exclusive',
-  'New Releases',
-  'Trending Now',
-  'Most Watched',
-  'VJ Emma Exclusive',
-  'FREE Movies',
-  'VJ Translated',
-  'Korean Drama',
-  'Anime',
-  'Nollywood',
-  'Ugandan Movies',
-  'Bollywood',
-  'Family Movies',
-  'Comedy Movies',
-  'Live TV',
-  'VIP Only',
-  'Top Rated',
-  'Action Movies',
-  'Horror Movies',
-  'Series & Seasons',
-  'Coming Soon',
-] as const;
+export const DEFAULT_CATEGORIES_LIST: readonly string[] = CATEGORY_GROUPS.flatMap(
+  (g) => g.items
+);
 
 export const DEFAULT_GENRE_LINE = DEFAULT_GENRES_LIST.join(', ');
 export const DEFAULT_CATEGORY_LINE = DEFAULT_CATEGORIES_LIST.join(', ');
@@ -126,6 +270,8 @@ export function parseCountryLine(line?: string): string[] {
   return parseGenreLine(line, DEFAULT_COUNTRY_LINE);
 }
 
+const REMOVED_LEGACY_TAGS = new Set(['vj translated']);
+
 export function mergeTagLines(savedLine: string | undefined, defaultsList: readonly string[]): string {
   const existing = savedLine ? parseGenreLine(savedLine, '') : [];
   const result: string[] = [];
@@ -134,6 +280,7 @@ export function mergeTagLines(savedLine: string | undefined, defaultsList: reado
     const clean = item.trim();
     if (!clean) continue;
     const key = clean.toLowerCase();
+    if (REMOVED_LEGACY_TAGS.has(key)) continue;
     if (seen.has(key)) continue;
     seen.add(key);
     result.push(clean);
@@ -166,31 +313,94 @@ export function parseMovieGenres(...sources: (string | string[] | undefined)[]):
   return result;
 }
 
-export function isVvipItem(item?: {
+export function getEffectivePosterBadges(item?: {
   label?: string;
+  badges?: string[];
   category?: string;
   categories?: string[];
+  sections?: string[];
+}): string[] {
+  if (!item) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (raw?: string) => {
+    const clean = (raw || '').trim().toUpperCase();
+    if (!clean || clean === 'VJ TRANSLATED') return;
+    if (seen.has(clean)) return;
+    seen.add(clean);
+    out.push(clean);
+  };
+
+  if (Array.isArray(item.badges)) {
+    for (const b of item.badges) add(b);
+  }
+
+  const labelUp = (item.label || '').trim().toUpperCase();
+  if (labelUp.includes('VVIP')) add('VVIP');
+  else if (labelUp === 'FREE' || labelUp === 'FREE MOVIES') add('FREE');
+
+  const cats = parseMovieGenres(item.categories, item.category).map((c) => c.toLowerCase());
+  const secs = Array.isArray(item.sections) ? item.sections.map((s) => s.toLowerCase()) : [];
+
+  if (!seen.has('VVIP') && (cats.some((c) => c.includes('vvip')) || secs.some((s) => s.includes('vvip')))) {
+    add('VVIP');
+  }
+  if (
+    !seen.has('VVIP') &&
+    !seen.has('FREE') &&
+    (cats.some((c) => c === 'free' || c === 'free movies' || c === 'free to watch') ||
+      secs.some((s) => s === 'free movies'))
+  ) {
+    add('FREE');
+  }
+
+  return out;
+}
+
+export function isVvipItem(item?: {
+  label?: string;
+  badges?: string[];
+  category?: string;
+  categories?: string[];
+  sections?: string[];
 }): boolean {
   if (!item) return false;
+  if (Array.isArray(item.badges) && item.badges.some((b) => b.trim().toUpperCase().includes('VVIP'))) {
+    return true;
+  }
   const labelUp = (item.label || '').trim().toUpperCase();
   if (labelUp.includes('VVIP')) return true;
+  if (Array.isArray(item.sections) && item.sections.some((s) => s.toLowerCase().includes('vvip'))) {
+    return true;
+  }
   const cats = parseMovieGenres(item.categories, item.category);
   return cats.some((c) => c.toLowerCase().includes('vvip'));
 }
 
 export function isFreeItem(item?: {
   label?: string;
+  badges?: string[];
   category?: string;
   categories?: string[];
+  sections?: string[];
 }): boolean {
   if (!item) return false;
   if (isVvipItem(item)) return false;
+  if (Array.isArray(item.badges) && item.badges.some((b) => b.trim().toUpperCase() === 'FREE')) {
+    return true;
+  }
   const labelUp = (item.label || '').trim().toUpperCase();
   if (labelUp === 'FREE' || labelUp === 'FREE MOVIES') return true;
+  if (
+    Array.isArray(item.sections) &&
+    item.sections.some((s) => s.trim().toLowerCase() === 'free movies')
+  ) {
+    return true;
+  }
   const cats = parseMovieGenres(item.categories, item.category);
   return cats.some((c) => {
     const low = c.toLowerCase();
-    return low === 'free' || low === 'free movies';
+    return low === 'free' || low === 'free movies' || low === 'free to watch';
   });
 }
 
@@ -200,8 +410,10 @@ export function isVipLabel(label?: string): boolean {
 
 export function isVipOnlyItem(item?: {
   label?: string;
+  badges?: string[];
   category?: string;
   categories?: string[];
+  sections?: string[];
 }): boolean {
   if (!item || isVvipItem(item)) return false;
   if (isVipLabel(item.label)) return true;
@@ -284,6 +496,7 @@ export function createDefaultState(): AppState {
       whatsappKey: '',
       socialLinks: '',
       whatsappUrl: '',
+      telegramUrl: '',
       youtubeUrl: '',
       facebookUrl: '',
       tiktokUrl: '',
@@ -480,13 +693,25 @@ export function sanitizeAssetUrl(raw?: string): string {
 
 export function normalizeSocialUrl(
   raw?: string,
-  platform?: 'youtube' | 'facebook' | 'tiktok'
+  platform?: 'whatsapp' | 'telegram' | 'youtube' | 'facebook' | 'tiktok'
 ): string {
   const val = (raw || '').trim();
   if (!val) return '';
   if (/^(javascript|vbscript|data):/i.test(val)) return '';
   if (/^https?:\/\//i.test(val)) return val;
 
+  if (platform === 'whatsapp') {
+    const digits = val.replace(/[^\d]/g, '');
+    if (digits.length >= 9 && digits.length <= 15 && !val.includes('.')) {
+      const normalized = digits.startsWith('0') ? `256${digits.slice(1)}` : digits;
+      return `https://wa.me/${normalized}`;
+    }
+    return `https://${val.replace(/^\/+/, '')}`;
+  }
+  if (platform === 'telegram' && !val.includes('.') && !val.includes('/')) {
+    const clean = val.replace(/^@/, '');
+    return `https://t.me/${clean}`;
+  }
   if (platform === 'youtube' && !val.includes('.') && !val.includes('/')) {
     const clean = val.startsWith('@') ? val : `@${val}`;
     return `https://www.youtube.com/${clean}`;
@@ -504,7 +729,7 @@ export function normalizeSocialUrl(
 }
 
 export interface SocialPlatformItem {
-  key: 'youtube' | 'facebook' | 'tiktok';
+  key: 'whatsapp' | 'telegram' | 'tiktok' | 'facebook' | 'youtube';
   name: string;
   href: string;
   badgeClass: string;
@@ -513,10 +738,22 @@ export interface SocialPlatformItem {
 export function getSocialPlatformItems(settings?: Partial<AppSettings>): SocialPlatformItem[] {
   return [
     {
-      key: 'youtube',
-      name: 'YouTube',
-      href: normalizeSocialUrl(settings?.youtubeUrl, 'youtube'),
-      badgeClass: 'border-red-500/60 bg-red-950/60 text-red-300 hover:bg-red-900/70',
+      key: 'whatsapp',
+      name: 'WhatsApp',
+      href: normalizeSocialUrl(settings?.whatsappUrl, 'whatsapp'),
+      badgeClass: 'border-[#25D366]/70 bg-[#0d2818] text-[#25D366] hover:bg-[#133b23]',
+    },
+    {
+      key: 'telegram',
+      name: 'Telegram',
+      href: normalizeSocialUrl(settings?.telegramUrl, 'telegram'),
+      badgeClass: 'border-sky-400/70 bg-sky-950/70 text-sky-300 hover:bg-sky-900/80',
+    },
+    {
+      key: 'tiktok',
+      name: 'TikTok',
+      href: normalizeSocialUrl(settings?.tiktokUrl, 'tiktok'),
+      badgeClass: 'border-[#d4af37]/70 bg-[#1a1326] text-[#f0cf65] hover:bg-[#6a0dad]/50',
     },
     {
       key: 'facebook',
@@ -525,10 +762,10 @@ export function getSocialPlatformItems(settings?: Partial<AppSettings>): SocialP
       badgeClass: 'border-blue-500/60 bg-blue-950/60 text-blue-300 hover:bg-blue-900/70',
     },
     {
-      key: 'tiktok',
-      name: 'TikTok',
-      href: normalizeSocialUrl(settings?.tiktokUrl, 'tiktok'),
-      badgeClass: 'border-[#d4af37]/70 bg-[#1a1326] text-[#f0cf65] hover:bg-[#6a0dad]/50',
+      key: 'youtube',
+      name: 'YouTube',
+      href: normalizeSocialUrl(settings?.youtubeUrl, 'youtube'),
+      badgeClass: 'border-red-500/60 bg-red-950/60 text-red-300 hover:bg-red-900/70',
     },
   ];
 }

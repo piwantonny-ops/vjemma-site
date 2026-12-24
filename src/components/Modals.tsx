@@ -52,6 +52,7 @@ import {
   getSocialPlatformItems,
   isFreeItem,
   isVipLabel,
+  getEffectivePosterBadges,
   isVvipItem,
   loadPendingPaymentMemo,
   normalizeSocialUrl,
@@ -62,6 +63,7 @@ import {
   triggerUrlDownloadOnly,
   useResolvedMedia,
 } from '../storage';
+import { PosterCornerBadges } from './CatalogPickers';
 import { getNetworkSaverHint } from '../r2Upload';
 import type {
   AppNotification,
@@ -1282,6 +1284,9 @@ export const MovieDetailsModal: React.FC<MovieDetailsModalProps> = ({
   const [selectedEpIds, setSelectedEpIds] = useState<string[]>([]);
   const [selectedQuality, setSelectedQuality] = useState<string>('720p');
   const [downloadingSelected, setDownloadingSelected] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewEnded, setPreviewEnded] = useState(false);
+  const previewVideoRef = useRef<HTMLVideoElement | null>(null);
 
   const hasLowDataSource = Boolean(
     movie?.dataSaverVideo ||
@@ -1293,6 +1298,8 @@ export const MovieDetailsModal: React.FC<MovieDetailsModalProps> = ({
     setEpisodeMode('download');
     setSelectedEpIds([]);
     setDownloadingSelected(false);
+    setPreviewOpen(false);
+    setPreviewEnded(false);
     setSelectedQuality(hasLowDataSource && getNetworkSaverHint() ? 'Data Saver' : '720p');
   }, [season?.id, movie?.id, hasLowDataSource]);
 
@@ -1311,6 +1318,17 @@ export const MovieDetailsModal: React.FC<MovieDetailsModalProps> = ({
 
   const activeItem = movie || currentSeason;
   const posterSrc = useResolvedMedia(activeItem?.poster);
+  const itemIsVvipEarly = activeItem ? isVvipItem(activeItem) : false;
+  const itemIsFreeEarly = activeItem ? isFreeItem(activeItem) : false;
+  const isVipEarly = activeItem ? !itemIsVvipEarly && isVipLabel(activeItem.label) : false;
+  const isLockedForPreview = activeItem
+    ? (itemIsVvipEarly && !hasVvipAccess && !isAdmin) ||
+      (!itemIsFreeEarly && isVipEarly && !isSubscribed && !isAdmin)
+    : false;
+  const rawPreviewCandidate = movie
+    ? (movie.previewVideo || '').trim() || (!isLockedForPreview ? (movie.video || '').trim() : '')
+    : '';
+  const previewSrc = useResolvedMedia(rawPreviewCandidate);
 
   if (!activeItem) return null;
 
@@ -1421,21 +1439,42 @@ export const MovieDetailsModal: React.FC<MovieDetailsModalProps> = ({
               ★ {movie.rating}
             </span>
           )}
-          {itemIsVvip ? (
-            <span className="absolute left-2 top-2 inline-flex items-center gap-1 rounded bg-gradient-to-r from-[#f59e0b] to-[#fde68a] px-2 py-0.5 text-[10px] font-black uppercase tracking-wider text-black shadow">
-              {isVvipLocked ? <Lock className="h-3 w-3" /> : <Crown className="h-3 w-3" />}
-              <span>VVIP</span>
-            </span>
-          ) : itemIsFree ? (
-            <span className="absolute left-2 top-2 inline-flex items-center gap-1 rounded bg-emerald-500 px-2 py-0.5 text-[10px] font-black uppercase tracking-wider text-black shadow">
-              FREE
-            </span>
-          ) : isVip ? (
-            <span className="absolute left-2 top-2 inline-flex items-center gap-1 rounded bg-gradient-to-r from-[#d4af37] to-[#f0cf65] px-2 py-0.5 text-[10px] font-black uppercase tracking-wider text-black shadow">
-              {isVipLocked && <Lock className="h-3 w-3" />}
-              <span>VIP</span>
-            </span>
-          ) : null}
+          {(() => {
+            const modalBadges = getEffectivePosterBadges(movie || season || undefined);
+            if (modalBadges.length > 0) {
+              return (
+                <PosterCornerBadges
+                  badges={modalBadges}
+                  hasBottomRating={Boolean(movie?.rating)}
+                  compact={false}
+                />
+              );
+            }
+            if (itemIsVvip) {
+              return (
+                <span className="absolute left-2 top-2 inline-flex items-center gap-1 rounded bg-gradient-to-r from-[#f59e0b] to-[#fde68a] px-2 py-0.5 text-[10px] font-black uppercase tracking-wider text-black shadow">
+                  {isVvipLocked ? <Lock className="h-3 w-3" /> : <Crown className="h-3 w-3" />}
+                  <span>VVIP</span>
+                </span>
+              );
+            }
+            if (itemIsFree) {
+              return (
+                <span className="absolute left-2 top-2 inline-flex items-center gap-1 rounded bg-emerald-500 px-2 py-0.5 text-[10px] font-black uppercase tracking-wider text-black shadow">
+                  FREE
+                </span>
+              );
+            }
+            if (isVip) {
+              return (
+                <span className="absolute left-2 top-2 inline-flex items-center gap-1 rounded bg-gradient-to-r from-[#d4af37] to-[#f0cf65] px-2 py-0.5 text-[10px] font-black uppercase tracking-wider text-black shadow">
+                  {isVipLocked && <Lock className="h-3 w-3" />}
+                  <span>VIP</span>
+                </span>
+              );
+            }
+            return null;
+          })()}
         </div>
 
         <div className="min-w-0 flex-1 space-y-3">
@@ -1519,6 +1558,104 @@ export const MovieDetailsModal: React.FC<MovieDetailsModalProps> = ({
 
           {movie && (
             <div className="space-y-3 pt-1">
+              {previewSrc && (
+                <div className="overflow-hidden rounded-xl border border-[#d4af37]/45 bg-[#0c0a13]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPreviewEnded(false);
+                      setPreviewOpen((v) => !v);
+                    }}
+                    className="flex min-h-[44px] w-full items-center justify-between gap-2 bg-gradient-to-r from-[#24133b] via-[#170e28] to-[#12101a] px-3.5 py-2.5 text-left transition-colors hover:brightness-110"
+                  >
+                    <span className="flex min-w-0 items-center gap-2 text-xs font-extrabold text-white">
+                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#facc15] to-[#d97706] text-black shadow">
+                        <Play className="h-3.5 w-3.5 fill-current" />
+                      </span>
+                      <span className="truncate">
+                        {previewOpen
+                          ? 'Hide Free 2-Min Preview'
+                          : 'Watch Free 2-Min VJ Emma Preview'}
+                      </span>
+                    </span>
+                    <span className="shrink-0 rounded-md border border-emerald-400/50 bg-emerald-500/20 px-2 py-0.5 text-[10px] font-black uppercase tracking-wide text-emerald-300">
+                      Free
+                    </span>
+                  </button>
+
+                  {previewOpen && (
+                    <div className="relative border-t border-white/10 bg-black">
+                      <video
+                        ref={previewVideoRef}
+                        src={previewSrc}
+                        poster={posterSrc || undefined}
+                        controls
+                        playsInline
+                        autoPlay
+                        preload="metadata"
+                        controlsList="nodownload"
+                        className="aspect-video w-full bg-black object-contain"
+                        onTimeUpdate={(e) => {
+                          const el = e.currentTarget;
+                          if (el.currentTime >= 120) {
+                            el.pause();
+                            el.currentTime = 120;
+                            setPreviewEnded(true);
+                          }
+                        }}
+                        onEnded={() => setPreviewEnded(true)}
+                      />
+                      {previewEnded && (
+                        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2.5 bg-black/85 p-4 text-center backdrop-blur-xs">
+                          <div className="text-sm font-black text-[#facc15]">
+                            Free 2-Min Preview Ended
+                          </div>
+                          <p className="max-w-xs text-xs text-white/80">
+                            Enjoyed VJ Emma&apos;s preview? Unlock or download the full movie below.
+                          </p>
+                          <div className="flex flex-wrap items-center justify-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPreviewEnded(false);
+                                if (previewVideoRef.current) {
+                                  previewVideoRef.current.currentTime = 0;
+                                  void previewVideoRef.current.play();
+                                }
+                              }}
+                              className="min-h-[36px] rounded-lg border border-white/25 bg-[#1a1824] px-3 py-1.5 text-xs font-bold text-white hover:border-white/50"
+                            >
+                              Replay Preview
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (isVvipLocked && onRequireVvipUpgrade) {
+                                  onRequireVvipUpgrade(displayTitle);
+                                  return;
+                                }
+                                onDownloadMovie(movie.id, selectedQuality);
+                              }}
+                              className="min-h-[36px] rounded-lg bg-gradient-to-r from-[#facc15] to-[#f59e0b] px-3.5 py-1.5 text-xs font-black text-black"
+                            >
+                              {isVvipLocked
+                                ? 'Upgrade to VVIP'
+                                : isVipLocked
+                                  ? 'Unlock Full Movie'
+                                  : 'Download Full Movie'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                      <div className="flex items-center justify-between bg-[#09080f] px-3 py-1.5 text-[10px] font-semibold text-white/65">
+                        <span>2-minute free preview clip</span>
+                        <span>Full quality available below</span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div>
                 <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-white/85">
                   <span>Select Quality</span>

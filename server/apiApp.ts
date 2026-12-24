@@ -878,6 +878,8 @@ function normalizeMovieItem(d: Record<string, unknown>): Record<string, unknown>
 
   const genresArr = parseTagsServer(d.genres, d.genre);
   const categoriesArr = parseTagsServer(d.categories, d.category);
+  const badgesArr = parseTagsServer(d.badges);
+  const sectionsArr = parseTagsServer(d.sections);
   const effectiveGenres = genresArr.length > 0 ? genresArr : categoriesArr;
   const effectiveCategories = categoriesArr.length > 0 ? categoriesArr : genresArr;
   const parsedCreated = Number(d.createdAt);
@@ -897,6 +899,7 @@ function normalizeMovieItem(d: Record<string, unknown>): Record<string, unknown>
   })();
   const cleanVideo = sanitizeAssetUrlServer(d.video || d.videoUrl || d.downloadUrl);
   const cleanDataSaverVideo = sanitizeAssetUrlServer(d.dataSaverVideo || d.dataSaverVideoUrl);
+  const cleanPreviewVideo = sanitizeAssetUrlServer(d.previewVideo || d.trailerUrl);
 
   return {
     id,
@@ -908,6 +911,8 @@ function normalizeMovieItem(d: Record<string, unknown>): Record<string, unknown>
     categories: effectiveCategories,
     genre: effectiveGenres.join(', '),
     genres: effectiveGenres,
+    ...(badgesArr.length > 0 ? { badges: badgesArr } : {}),
+    ...(sectionsArr.length > 0 ? { sections: sectionsArr } : {}),
     country: typeof d.country === 'string' ? d.country.trim() : '',
     actors: typeof d.actors === 'string' ? d.actors : '',
     label: typeof d.label === 'string' ? d.label : typeof d.badge === 'string' ? d.badge : '',
@@ -917,6 +922,7 @@ function normalizeMovieItem(d: Record<string, unknown>): Record<string, unknown>
     video: cleanVideo,
     videoUrl: cleanVideo,
     ...(cleanDataSaverVideo ? { dataSaverVideo: cleanDataSaverVideo } : {}),
+    ...(cleanPreviewVideo ? { previewVideo: cleanPreviewVideo } : {}),
     createdAt: createdMs,
   };
 }
@@ -1544,12 +1550,25 @@ async function loadCatalogAll(bypassCache = false) {
       : settingsDoc && typeof settingsDoc === 'object' && 'appName' in settingsDoc
         ? settingsDoc
         : { ...SEED_SETTINGS };
-  const mergedCatLine = Array.from(
-    new Set([
-      ...parseTagsServer(typeof rawSettingsBase.categoryLine === 'string' ? rawSettingsBase.categoryLine : ''),
-      ...parseTagsServer(SEED_SETTINGS.categoryLine),
-    ])
-  ).join(', ');
+  const mergeServerTags = (saved: unknown, defaults: string) => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const item of [
+      ...parseTagsServer(defaults),
+      ...parseTagsServer(typeof saved === 'string' ? saved : ''),
+    ]) {
+      const clean = item.trim();
+      if (!clean) continue;
+      const key = clean.toLowerCase();
+      if (key === 'vj translated') continue;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(clean);
+    }
+    return out.join(', ');
+  };
+  const mergedCatLine = mergeServerTags(rawSettingsBase.categoryLine, SEED_SETTINGS.categoryLine);
+  const mergedGenreLine = mergeServerTags(rawSettingsBase.genreLine, SEED_SETTINGS.genreLine);
   const existingPlans = Array.isArray(rawSettingsBase.paymentPlans)
     ? (rawSettingsBase.paymentPlans as { id?: string; name?: string; price?: number; days?: number }[])
     : [];
@@ -1563,6 +1582,7 @@ async function loadCatalogAll(bypassCache = false) {
 
   const rawSettings: Record<string, unknown> = {
     ...rawSettingsBase,
+    genreLine: mergedGenreLine,
     categoryLine: mergedCatLine,
     paymentPlans: resolvedPlans,
     priceVvip:
@@ -1607,23 +1627,37 @@ async function loadCatalogAll(bypassCache = false) {
 }
 
 function buildCategoriesAndGenresFromSettings(settings: Record<string, unknown> | null) {
-  const genreLine =
+  const mergeUnique = (defaultsLine: string, savedLine: string) => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const item of [...parseTagsServer(defaultsLine), ...parseTagsServer(savedLine)]) {
+      const clean = item.trim();
+      if (!clean) continue;
+      const key = clean.toLowerCase();
+      if (key === 'vj translated') continue;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(clean);
+    }
+    return out;
+  };
+  const savedGenreLine =
     settings && typeof settings.genreLine === 'string' && settings.genreLine.trim()
       ? settings.genreLine
-      : SEED_SETTINGS.genreLine;
+      : '';
   const savedCategoryLine =
     settings && typeof settings.categoryLine === 'string' && settings.categoryLine.trim()
       ? settings.categoryLine
       : '';
-  const mergedCategoryNames = Array.from(
-    new Set([
-      ...parseTagsServer(savedCategoryLine),
-      ...parseTagsServer(SEED_SETTINGS.categoryLine),
-    ])
-  );
 
-  const genres = parseTagsServer(genreLine).map((name, idx) => ({ id: `gen_${idx}`, name }));
-  const categories = mergedCategoryNames.map((name, idx) => ({ id: `cat_${idx}`, name }));
+  const genres = mergeUnique(SEED_SETTINGS.genreLine, savedGenreLine).map((name, idx) => ({
+    id: `gen_${idx}`,
+    name,
+  }));
+  const categories = mergeUnique(SEED_SETTINGS.categoryLine, savedCategoryLine).map((name, idx) => ({
+    id: `cat_${idx}`,
+    name,
+  }));
   return { categories, genres };
 }
 

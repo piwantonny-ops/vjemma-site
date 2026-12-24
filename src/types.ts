@@ -56,6 +56,8 @@ export interface Movie {
   categories?: string[];
   genre?: string;
   genres?: string[];
+  badges?: string[];
+  sections?: string[];
   country?: string;
   actors?: string;
   label: MovieLabel | string;
@@ -63,6 +65,7 @@ export interface Movie {
   poster: string;
   video: string;
   dataSaverVideo?: string;
+  previewVideo?: string;
   createdAt: number;
 }
 
@@ -88,6 +91,9 @@ export interface Season {
   genres?: string[];
   category?: string;
   categories?: string[];
+  badges?: string[];
+  sections?: string[];
+  createdAt?: number;
 }
 
 export interface Episode {
@@ -222,6 +228,7 @@ export interface AppSettings {
   whatsappKey: string;
   socialLinks: string;
   whatsappUrl: string;
+  telegramUrl?: string;
   youtubeUrl: string;
   facebookUrl: string;
   tiktokUrl: string;

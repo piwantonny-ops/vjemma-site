@@ -4,6 +4,7 @@ import {
   Bookmark,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Crown,
   Download,
   Film,
@@ -16,10 +17,13 @@ import {
   Radio,
   RefreshCw,
   Share2,
+  Sparkles,
   Trophy,
 } from 'lucide-react';
 import {
+  getEffectivePosterBadges,
   getSocialPlatformItems,
+  HOMEPAGE_SECTIONS_LIST,
   isFreeItem,
   isVipLabel,
   isVvipItem,
@@ -30,6 +34,8 @@ import {
   useResolvedMedia,
   WHATSAPP_NUMBERS,
 } from '../storage';
+import { PosterCornerBadges } from './CatalogPickers';
+import { CommunityHubSection, InlineMovieRequestBox } from './CommunityHub';
 import { PWAInstallButton } from './PWAInstallButton';
 import type {
   AppSettings,
@@ -288,6 +294,8 @@ const MovieCard: React.FC<MovieCardProps> = ({
   priority = false,
   onWatch,
   onOpenDetails,
+  onShare,
+  onOpenComments,
   onToggleMyList,
   extraFooter,
 }) => {
@@ -300,7 +308,8 @@ const MovieCard: React.FC<MovieCardProps> = ({
 
   const showRating = settings.showPosterRating !== false;
   const isVvip = isVvipItem(movie);
-  const isFree = !isVvip && isFreeItem(movie);
+  const cornerBadges = getEffectivePosterBadges(movie);
+  const hasBottomRating = Boolean(showRating && movie.rating?.trim());
 
   const handleOpenDetails = () => {
     if (onOpenDetails) {
@@ -311,10 +320,10 @@ const MovieCard: React.FC<MovieCardProps> = ({
   };
 
   return (
-    <article className="group flex flex-col bg-black">
+    <article className="group flex h-full flex-col bg-transparent">
       <div
-        className={`relative aspect-[2/3] w-full overflow-hidden rounded-lg bg-[#0d0d12] ${
-          isVvip ? 'ring-1 ring-[#f59e0b]' : ''
+        className={`relative aspect-[2/3] w-full overflow-hidden rounded-xl bg-[#0e0e14] shadow-md ${
+          isVvip ? 'ring-1 ring-[#f59e0b]/90' : 'ring-1 ring-white/[0.06]'
         }`}
       >
         <button
@@ -333,7 +342,7 @@ const MovieCard: React.FC<MovieCardProps> = ({
               decoding="async"
               referrerPolicy="no-referrer"
               onError={() => setPosterError(true)}
-              className="block h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+              className="block h-full w-full object-cover object-top transition-transform duration-300 group-hover:scale-[1.03]"
             />
           ) : (
             <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 bg-[#0f0f15] p-2 text-center">
@@ -345,15 +354,7 @@ const MovieCard: React.FC<MovieCardProps> = ({
           )}
         </button>
 
-        {isVvip ? (
-          <span className="pointer-events-none absolute left-1.5 top-1.5 z-10 inline-flex items-center gap-0.5 rounded bg-gradient-to-r from-[#f59e0b] to-[#facc15] px-1.5 py-0.5 text-[9px] font-black uppercase leading-none text-black shadow">
-            VVIP
-          </span>
-        ) : isFree ? (
-          <span className="pointer-events-none absolute left-1.5 top-1.5 z-10 inline-flex items-center rounded bg-emerald-500 px-1.5 py-0.5 text-[9px] font-black uppercase leading-none text-black shadow">
-            FREE
-          </span>
-        ) : null}
+        <PosterCornerBadges badges={cornerBadges} hasBottomRating={hasBottomRating} />
 
         {onToggleMyList && (
           <button
@@ -385,20 +386,40 @@ const MovieCard: React.FC<MovieCardProps> = ({
         type="button"
         onClick={handleOpenDetails}
         title={movie.title}
-        className="mt-1.5 block w-full text-left"
+        className="mt-2 block w-full text-left"
       >
-        <h3 className="truncate font-display text-[12px] sm:text-[13px] font-semibold leading-tight text-white">
+        <h3 className="line-clamp-2 min-h-[2.5em] font-display text-[12px] sm:text-[13px] font-semibold leading-[1.25] text-white">
           {movie.title}
         </h3>
       </button>
 
-      <button
-        type="button"
-        onClick={handleOpenDetails}
-        className="mt-1.5 flex min-h-[34px] sm:min-h-[38px] w-full items-center justify-center rounded-md bg-gradient-to-r from-[#10b981] to-[#06b6d4] px-1.5 py-1.5 text-[10px] sm:text-xs font-extrabold tracking-wide text-[#021717] transition-transform active:scale-[0.97] hover:brightness-110 whitespace-nowrap"
-      >
-        ⬇ DOWNLOAD
-      </button>
+      <div className="mt-auto flex items-center gap-1.5 pt-1.5">
+        <button
+          type="button"
+          onClick={handleOpenDetails}
+          className="flex min-h-[34px] sm:min-h-[36px] min-w-0 flex-1 items-center justify-center rounded-lg bg-gradient-to-r from-[#10b981] to-[#06b6d4] px-2 py-1.5 text-[10px] sm:text-[11px] font-extrabold tracking-wide text-[#021717] transition-transform active:scale-[0.97] hover:brightness-110 whitespace-nowrap"
+        >
+          ⬇ DOWNLOAD
+        </button>
+        <button
+          type="button"
+          onClick={() => onOpenComments(movie.id)}
+          aria-label={`Comments for ${movie.title}`}
+          title="Comments"
+          className="flex h-[34px] w-[34px] sm:h-[36px] sm:w-[36px] shrink-0 items-center justify-center rounded-lg border border-white/15 bg-[#12101a] text-white/80 transition-colors hover:border-[#d4af37]/70 hover:text-[#facc15]"
+        >
+          <MessageCircle className="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={() => onShare(movie.id)}
+          aria-label={`Share ${movie.title}`}
+          title="Share"
+          className="flex h-[34px] w-[34px] sm:h-[36px] sm:w-[36px] shrink-0 items-center justify-center rounded-lg border border-white/15 bg-[#12101a] text-white/80 transition-colors hover:border-[#d4af37]/70 hover:text-[#facc15]"
+        >
+          <Share2 className="h-3.5 w-3.5" />
+        </button>
+      </div>
       {extraFooter}
     </article>
   );
@@ -434,15 +455,15 @@ const MoviesSkeletonGrid: React.FC<{ count?: number; label?: string }> = ({
       <RefreshCw className="h-3.5 w-3.5 animate-spin" />
       <span>{label}</span>
     </div>
-    <div className="grid grid-cols-3 gap-2 md:grid-cols-4 md:gap-3">
+    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
       {Array.from({ length: count }).map((_, idx) => (
         <div
           key={`skel-${idx}`}
-          className="flex flex-col bg-black animate-pulse"
+          className="flex flex-col bg-transparent animate-pulse"
         >
-          <div className="aspect-[2/3] w-full rounded-lg bg-[#141418]" />
-          <div className="mt-1.5 h-3 w-4/5 rounded bg-[#1c1c22]" />
-          <div className="mt-1.5 h-8 w-full rounded-md bg-[#10b981]/25" />
+          <div className="aspect-[2/3] w-full rounded-xl bg-[#14141b]" />
+          <div className="mt-2 h-3.5 w-4/5 rounded bg-[#1c1c24]" />
+          <div className="mt-2 h-8 w-full rounded-lg bg-[#10b981]/25" />
         </div>
       ))}
     </div>
@@ -494,7 +515,7 @@ const MoviesGrid: React.FC<MoviesGridProps> = ({
   }
 
   return (
-    <div className="mb-7 grid grid-cols-3 gap-2 md:grid-cols-4 md:gap-3">
+    <div className="mb-8 grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
       {movies.map((m, idx) => {
         const likeInfo = state.likes[m.id] || { count: 0, liked: false };
         const commentsCount = (state.comments[m.id] || []).length;
@@ -763,13 +784,13 @@ const SeasonCardItem: React.FC<SeasonCardItemProps> = ({
   extraFooter,
 }) => {
   const isVvip = isVvipItem(season);
-  const isFree = !isVvip && isFreeItem(season);
+  const cornerBadges = getEffectivePosterBadges(season);
 
   return (
-    <article className="group flex flex-col bg-black">
+    <article className="group flex h-full flex-col bg-transparent">
       <div
-        className={`relative aspect-[2/3] w-full overflow-hidden rounded-lg bg-[#0d0d12] ${
-          isVvip ? 'ring-1 ring-[#f59e0b]' : ''
+        className={`relative aspect-[2/3] w-full overflow-hidden rounded-xl bg-[#0e0e14] shadow-md ${
+          isVvip ? 'ring-1 ring-[#f59e0b]/90' : 'ring-1 ring-white/[0.06]'
         }`}
       >
         <button
@@ -781,15 +802,7 @@ const SeasonCardItem: React.FC<SeasonCardItemProps> = ({
           <SeasonPoster posterRef={season.poster} title={season.seriesTitle} />
         </button>
 
-        {isVvip ? (
-          <span className="pointer-events-none absolute left-1.5 top-1.5 z-10 inline-flex items-center rounded bg-gradient-to-r from-[#f59e0b] to-[#facc15] px-1.5 py-0.5 text-[9px] font-black uppercase leading-none text-black shadow">
-            VVIP
-          </span>
-        ) : isFree ? (
-          <span className="pointer-events-none absolute left-1.5 top-1.5 z-10 inline-flex items-center rounded bg-emerald-500 px-1.5 py-0.5 text-[9px] font-black uppercase leading-none text-black shadow">
-            FREE
-          </span>
-        ) : null}
+        <PosterCornerBadges badges={cornerBadges} />
 
         {onToggleMyList && (
           <button
@@ -815,9 +828,9 @@ const SeasonCardItem: React.FC<SeasonCardItemProps> = ({
         type="button"
         onClick={() => onOpen(season)}
         title={season.seriesTitle}
-        className="mt-1.5 block w-full text-left"
+        className="mt-2 block w-full text-left"
       >
-        <h3 className="truncate font-display text-[12px] sm:text-[13px] font-semibold leading-tight text-white">
+        <h3 className="line-clamp-2 min-h-[2.5em] font-display text-[12px] sm:text-[13px] font-semibold leading-[1.25] text-white">
           {season.seriesTitle}
         </h3>
       </button>
@@ -825,7 +838,7 @@ const SeasonCardItem: React.FC<SeasonCardItemProps> = ({
       <button
         type="button"
         onClick={() => onOpen(season)}
-        className="mt-1.5 flex min-h-[34px] sm:min-h-[38px] w-full items-center justify-center rounded-md bg-gradient-to-r from-[#10b981] to-[#06b6d4] px-1.5 py-1.5 text-[10px] sm:text-xs font-extrabold tracking-wide text-[#021717] transition-transform active:scale-[0.97] hover:brightness-110 whitespace-nowrap"
+        className="mt-auto flex min-h-[34px] sm:min-h-[38px] w-full items-center justify-center rounded-lg bg-gradient-to-r from-[#10b981] to-[#06b6d4] px-1.5 py-1.5 text-[10px] sm:text-xs font-extrabold tracking-wide text-[#021717] transition-transform active:scale-[0.97] hover:brightness-110 whitespace-nowrap"
       >
         ⬇ DOWNLOAD
       </button>
@@ -879,52 +892,68 @@ const HorizontalMovieRow: React.FC<HorizontalMovieRowProps> = ({
   onToggleComingSoonNotify,
   onSeeAll,
 }) => {
+  const PAGE_SIZE = 6;
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+
   if (movies.length === 0 && seasons.length === 0) return null;
+
+  const combinedItems: ({ kind: 'movie'; item: Movie; idx: number } | { kind: 'season'; item: Season; idx: number })[] = [
+    ...movies.map((item, idx) => ({ kind: 'movie' as const, item, idx })),
+    ...seasons.map((item, idx) => ({ kind: 'season' as const, item, idx })),
+  ];
+  const totalCount = combinedItems.length;
+  const shownItems = combinedItems.slice(0, visibleCount);
+  const remainingCount = Math.max(0, totalCount - shownItems.length);
 
   return (
     <section
       className={
         isGold
-          ? 'mb-6 rounded-xl border border-[#f59e0b]/60 bg-gradient-to-b from-[#241804]/90 via-[#120d04]/90 to-black p-3 shadow-[0_0_24px_rgba(245,158,11,0.16)]'
-          : 'mb-6'
+          ? 'mb-8 sm:mb-10 rounded-2xl border border-[#f59e0b]/45 bg-gradient-to-b from-[#1f1505]/85 via-[#0d0a06]/90 to-[#050508] p-3.5 sm:p-5 shadow-[0_0_28px_rgba(245,158,11,0.12)]'
+          : 'mb-8 sm:mb-10'
       }
     >
       <div
-        className={`mb-2.5 flex items-center justify-between pb-1.5 ${
-          isGold ? 'border-b border-[#f59e0b]/50' : 'border-b border-[#6a0dad]/45'
+        className={`mb-3.5 flex items-center justify-between gap-2 pb-2 ${
+          isGold ? 'border-b border-[#f59e0b]/40' : 'border-b border-white/10'
         }`}
       >
-        <div className="flex items-center gap-1.5">
+        <div className="flex min-w-0 items-center gap-1.5">
           {icon}
           <h2
-            className={`font-display text-base sm:text-lg font-extrabold tracking-tight ${
+            className={`truncate font-display text-base sm:text-lg font-extrabold tracking-tight ${
               isGold ? 'text-[#facc15]' : 'text-white'
             }`}
           >
             {title}
           </h2>
+          <span className="shrink-0 text-[11px] font-semibold text-white/45 tabular-nums">
+            ({totalCount})
+          </span>
         </div>
         {onSeeAll && (
           <button
             type="button"
             onClick={onSeeAll}
-            className={`min-h-[32px] px-2 text-xs font-bold transition-colors ${
+            className={`min-h-[32px] shrink-0 px-2 text-xs font-bold transition-colors ${
               isGold ? 'text-[#fde047] hover:text-white' : 'text-[#f0cf65] hover:text-white'
             }`}
           >
-            See All →
+            View All →
           </button>
         )}
       </div>
 
-      <div className="flex gap-2.5 overflow-x-auto pb-2 snap-x">
-        {movies.map((m, idx) => {
-          const likeInfo = state.likes[m.id] || { count: 0, liked: false };
-          const commentsCount = (state.comments[m.id] || []).length;
-          const alerted = comingSoonAlertIds.includes(m.id);
-          return (
-            <div key={`row-${title}-${m.id}`} className="w-[122px] sm:w-[152px] md:w-[172px] shrink-0 snap-start">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+        {shownItems.map((entry) => {
+          if (entry.kind === 'movie') {
+            const m = entry.item;
+            const likeInfo = state.likes[m.id] || { count: 0, liked: false };
+            const commentsCount = (state.comments[m.id] || []).length;
+            const alerted = comingSoonAlertIds.includes(m.id);
+            return (
               <MovieCard
+                key={`grid-${title}-${m.id}`}
                 movie={m}
                 settings={state.settings}
                 likeCount={likeInfo.count}
@@ -933,7 +962,7 @@ const HorizontalMovieRow: React.FC<HorizontalMovieRowProps> = ({
                 isAdmin={state.isAdminLoggedIn}
                 isSubscribed={isSubscribed}
                 isInMyList={myListIds.includes(m.id)}
-                priority={isGold && idx < 4}
+                priority={isGold && entry.idx < 4}
                 onWatch={onWatchMovie}
                 onOpenDetails={onOpenMovieDetails}
                 onLike={onLikeMovie}
@@ -945,7 +974,7 @@ const HorizontalMovieRow: React.FC<HorizontalMovieRowProps> = ({
                     <button
                       type="button"
                       onClick={() => onToggleComingSoonNotify(m.id, m.title)}
-                      className={`mt-1 flex min-h-[30px] w-full items-center justify-center gap-1 rounded-md border px-1.5 py-1 text-[10px] font-extrabold transition-colors ${
+                      className={`mt-1.5 flex min-h-[32px] w-full items-center justify-center gap-1 rounded-lg border px-1.5 py-1 text-[10px] font-extrabold transition-colors ${
                         alerted
                           ? 'border-emerald-400 bg-emerald-950/70 text-emerald-200'
                           : 'border-[#d4af37]/70 bg-[#1a112a] text-[#f0cf65] hover:bg-[#6a0dad]/50'
@@ -957,48 +986,82 @@ const HorizontalMovieRow: React.FC<HorizontalMovieRowProps> = ({
                   ) : undefined
                 }
               />
-            </div>
-          );
-        })}
+            );
+          }
 
-        {seasons.map((s) => {
+          const s = entry.item;
           const commentsCount = (state.comments[s.id] || []).length;
           const alerted = comingSoonAlertIds.includes(s.id);
           return (
-            <div key={`row-${title}-sea-${s.id}`} className="w-[122px] sm:w-[152px] md:w-[172px] shrink-0 snap-start">
-              <SeasonCardItem
-                season={s}
-                commentsCount={commentsCount}
-                isInMyList={myListIds.includes(s.id)}
-                onToggleMyList={onToggleMyList}
-                onOpen={(item) => {
-                  if (onOpenSeasonDetails) {
-                    onOpenSeasonDetails(item.id);
-                  } else if (onTapLockedVipSeason) {
-                    onTapLockedVipSeason(item);
-                  }
-                }}
-                extraFooter={
-                  isComingSoonRow && onToggleComingSoonNotify ? (
-                    <button
-                      type="button"
-                      onClick={() => onToggleComingSoonNotify(s.id, s.seriesTitle)}
-                      className={`mt-1 flex min-h-[30px] w-full items-center justify-center gap-1 rounded-md border px-1.5 py-1 text-[10px] font-extrabold transition-colors ${
-                        alerted
-                          ? 'border-emerald-400 bg-emerald-950/70 text-emerald-200'
-                          : 'border-[#d4af37]/70 bg-[#1a112a] text-[#f0cf65] hover:bg-[#6a0dad]/50'
-                      }`}
-                    >
-                      <Bell className="h-3 w-3" />
-                      <span>{alerted ? 'Notified' : 'Notify Me'}</span>
-                    </button>
-                  ) : undefined
+            <SeasonCardItem
+              key={`grid-${title}-sea-${s.id}`}
+              season={s}
+              commentsCount={commentsCount}
+              isInMyList={myListIds.includes(s.id)}
+              onToggleMyList={onToggleMyList}
+              onOpen={(item) => {
+                if (onOpenSeasonDetails) {
+                  onOpenSeasonDetails(item.id);
+                } else if (onTapLockedVipSeason) {
+                  onTapLockedVipSeason(item);
                 }
-              />
-            </div>
+              }}
+              extraFooter={
+                isComingSoonRow && onToggleComingSoonNotify ? (
+                  <button
+                    type="button"
+                    onClick={() => onToggleComingSoonNotify(s.id, s.seriesTitle)}
+                    className={`mt-1.5 flex min-h-[32px] w-full items-center justify-center gap-1 rounded-lg border px-1.5 py-1 text-[10px] font-extrabold transition-colors ${
+                      alerted
+                        ? 'border-emerald-400 bg-emerald-950/70 text-emerald-200'
+                        : 'border-[#d4af37]/70 bg-[#1a112a] text-[#f0cf65] hover:bg-[#6a0dad]/50'
+                    }`}
+                  >
+                    <Bell className="h-3 w-3" />
+                    <span>{alerted ? 'Notified' : 'Notify Me'}</span>
+                  </button>
+                ) : undefined
+              }
+            />
           );
         })}
       </div>
+
+      {(remainingCount > 0 || (totalCount > PAGE_SIZE && visibleCount > PAGE_SIZE)) && (
+        <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
+          {remainingCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setVisibleCount((prev) => prev + PAGE_SIZE)}
+              className={`min-h-[38px] rounded-full border px-5 py-1.5 text-xs font-extrabold transition-all active:scale-[0.97] ${
+                isGold
+                  ? 'border-[#f59e0b]/70 bg-[#241804] text-[#facc15] hover:bg-[#3a2606]'
+                  : 'border-white/15 bg-[#12101a] text-white hover:border-[#d4af37]/70 hover:text-[#facc15]'
+              }`}
+            >
+              Load More ({remainingCount} left)
+            </button>
+          )}
+          {onSeeAll && remainingCount > 0 && (
+            <button
+              type="button"
+              onClick={onSeeAll}
+              className="min-h-[38px] rounded-full border border-[#d4af37]/60 bg-transparent px-4 py-1.5 text-xs font-bold text-[#f0cf65] transition-colors hover:bg-[#d4af37] hover:text-black"
+            >
+              View All
+            </button>
+          )}
+          {remainingCount === 0 && totalCount > PAGE_SIZE && (
+            <button
+              type="button"
+              onClick={() => setVisibleCount(PAGE_SIZE)}
+              className="min-h-[36px] rounded-full border border-white/15 bg-[#100e17] px-4 py-1 text-xs font-bold text-white/75 hover:text-white"
+            >
+              Show Less
+            </button>
+          )}
+        </div>
+      )}
     </section>
   );
 };
@@ -1033,7 +1096,14 @@ interface HomeViewProps {
   onToggleComingSoonNotify?: (id: string, title: string) => void;
   onResumeWatchEntry?: (entry: WatchProgressEntry) => void;
   onOpenRequests?: () => void;
+  onSubmitRequest?: (
+    movieName: string,
+    message: string,
+    requesterName: string
+  ) => Promise<{ ok: boolean; error?: string }>;
   onOpenMyList?: () => void;
+  selectedCategoryTag?: string;
+  onSelectCategoryTag?: (tag: string) => void;
   onOpenInfo: (type: InfoModalType) => void;
   onBannerAction?: () => void;
   onNotify?: (msg: string) => void;
@@ -1046,17 +1116,65 @@ const matchesHomeCategoryTag = (
   tag: string,
   itemTagsSource: (string | string[] | undefined)[],
   labelStr: string | undefined,
-  isSeasonItem = false
+  isSeasonItem = false,
+  badgesArr?: string[],
+  sectionsArr?: string[]
 ): boolean => {
   const sel = tag.trim().toLowerCase();
   if (!sel || sel === 'all') return true;
   const tags = parseMovieGenres(...itemTagsSource).map((t) => t.toLowerCase());
-  if (tags.includes(sel)) return true;
-  if (sel === 'vvip only' || sel === 'vvip exclusive') {
-    return isVvipItem({ label: labelStr, categories: tags });
+  const badges = (badgesArr || []).map((b) => b.trim().toLowerCase());
+  const sections = (sectionsArr || []).map((s) => s.trim().toLowerCase());
+
+  if (tags.includes(sel) || sections.includes(sel) || badges.includes(sel)) return true;
+  if (
+    sel === 'vvip only' ||
+    sel === 'vvip exclusive' ||
+    sel === 'vvip early access' ||
+    sel === 'vvip members only'
+  ) {
+    return isVvipItem({ label: labelStr, badges: badgesArr, categories: tags, sections: sectionsArr });
   }
-  if (sel === 'free movies') {
-    return isFreeItem({ label: labelStr, categories: tags });
+  if (sel === 'free movies' || sel === 'free to watch') {
+    return isFreeItem({ label: labelStr, badges: badgesArr, categories: tags, sections: sectionsArr });
+  }
+  if (sel === 'vj emma exclusives' || sel === 'vj emma exclusive') {
+    return (
+      sections.includes('vj emma exclusives') ||
+      badges.includes('vj emma exclusive') ||
+      tags.some((t) => t.includes('vj emma exclusive'))
+    );
+  }
+  if (sel === 'fresh by vj emma') {
+    return sections.includes('fresh by vj emma') || tags.includes('fresh drops');
+  }
+  if (sel === 'just added today') {
+    return (
+      sections.includes('just added today') ||
+      tags.includes('just added today') ||
+      badges.includes('new')
+    );
+  }
+  if (sel === 'top 10 this week') {
+    return (
+      sections.includes('top 10 this week') ||
+      tags.includes('top 10 today') ||
+      tags.includes('trending now')
+    );
+  }
+  if (sel === 'trending now') {
+    return (
+      sections.includes('trending now') ||
+      badges.includes('trending') ||
+      tags.includes('trending now')
+    );
+  }
+  if (sel === 'coming soon') {
+    return (
+      sections.includes('coming soon') ||
+      badges.includes('coming soon') ||
+      tags.includes('coming soon')
+    );
   }
   if (sel === 'vip only' || sel === 'vip movies') return isVipLabel(labelStr);
   if (sel === 'action movies' && tags.includes('action')) return true;
@@ -1065,7 +1183,7 @@ const matchesHomeCategoryTag = (
   if (sel === 'series & seasons' && isSeasonItem) return true;
   if (
     (sel === 'new releases' || sel === 'new release') &&
-    (tags.includes('new releases') || tags.includes('new release'))
+    (tags.includes('new releases') || tags.includes('new release') || badges.includes('new'))
   ) {
     return true;
   }
@@ -1099,7 +1217,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onToggleComingSoonNotify,
   onResumeWatchEntry,
   onOpenRequests,
+  onSubmitRequest,
   onOpenMyList,
+  selectedCategoryTag,
+  onSelectCategoryTag,
   onOpenInfo,
   onBannerAction,
   onNotify,
@@ -1109,7 +1230,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
 }) => {
   const [pullDistance, setPullDistance] = useState(0);
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [selectedHomeTag, setSelectedHomeTag] = useState('ALL');
+  const [internalHomeTag, setInternalHomeTag] = useState('ALL');
+  const [showAllHomeFilters, setShowAllHomeFilters] = useState(false);
+  const [allLatestVisibleCount, setAllLatestVisibleCount] = useState(12);
+  const selectedHomeTag = selectedCategoryTag ?? internalHomeTag;
+  const setSelectedHomeTag = (tag: string) => {
+    setInternalHomeTag(tag);
+    onSelectCategoryTag?.(tag);
+  };
   const touchStartYRef = useRef<number | null>(null);
   const touchStartXRef = useRef<number | null>(null);
   const isPullingRef = useRef(false);
@@ -1193,23 +1321,139 @@ export const HomeView: React.FC<HomeViewProps> = ({
     return [
       'ALL',
       ...Array.from(
-        new Map([...homeCategoryList, ...homeGenreList].map((x) => [x.toLowerCase(), x])).values()
+        new Map(
+          [...HOMEPAGE_SECTIONS_LIST, ...homeCategoryList, ...homeGenreList]
+            .filter((x) => x.trim().toLowerCase() !== 'vj translated')
+            .map((x) => [x.toLowerCase(), x])
+        ).values()
       ),
     ];
   }, [homeCategoryList, state.settings.genreLine]);
 
+  const sortedMoviesNewest = useMemo(
+    () => [...state.movies].sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0)),
+    [state.movies]
+  );
+
   const uniqueHomeSeries = useMemo(() => {
     const seen = new Map<string, Season>();
-    for (const s of [...state.seasons].reverse()) {
+    const sorted = [...state.seasons].sort((a, b) => {
+      const ca = Number(a.createdAt || 0);
+      const cb = Number(b.createdAt || 0);
+      return cb - ca;
+    });
+    for (const s of sorted) {
       const key = (s.seriesTitle || s.id).trim().toLowerCase();
       if (!seen.has(key)) seen.set(key, s);
     }
     return Array.from(seen.values());
   }, [state.seasons]);
 
+  const freshByVjEmmaMovies = useMemo(() => {
+    const explicit = sortedMoviesNewest.filter((m) =>
+      matchesHomeCategoryTag(
+        'Fresh by VJ Emma',
+        [m.genres, m.genre, m.categories, m.category],
+        m.label,
+        false,
+        m.badges,
+        m.sections
+      )
+    );
+    const seen = new Set(explicit.map((m) => m.id));
+    const combined = [...explicit];
+    for (const m of sortedMoviesNewest) {
+      if (combined.length >= 12) break;
+      if (!seen.has(m.id)) {
+        seen.add(m.id);
+        combined.push(m);
+      }
+    }
+    return combined.sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+  }, [sortedMoviesNewest]);
+
+  const freshByVjEmmaSeasons = useMemo(
+    () =>
+      uniqueHomeSeries.filter((s) =>
+        matchesHomeCategoryTag(
+          'Fresh by VJ Emma',
+          [s.genres, s.genre, s.categories, s.category],
+          s.label,
+          true,
+          s.badges,
+          s.sections
+        )
+      ),
+    [uniqueHomeSeries]
+  );
+
+  const justAddedTodayMovies = useMemo(() => {
+    const twoDaysAgo = Date.now() - 48 * 60 * 60 * 1000;
+    const matched = sortedMoviesNewest.filter(
+      (m) =>
+        Number(m.createdAt || 0) >= twoDaysAgo ||
+        matchesHomeCategoryTag(
+          'Just Added Today',
+          [m.genres, m.genre, m.categories, m.category],
+          m.label,
+          false,
+          m.badges,
+          m.sections
+        )
+    );
+    if (matched.length > 0) return matched.slice(0, 12);
+    return sortedMoviesNewest.slice(0, 12);
+  }, [sortedMoviesNewest]);
+
+  const justAddedTodaySeasons = useMemo(() => {
+    const twoDaysAgo = Date.now() - 48 * 60 * 60 * 1000;
+    return uniqueHomeSeries.filter(
+      (s) =>
+        Number(s.createdAt || 0) >= twoDaysAgo ||
+        matchesHomeCategoryTag(
+          'Just Added Today',
+          [s.genres, s.genre, s.categories, s.category],
+          s.label,
+          true,
+          s.badges,
+          s.sections
+        )
+    );
+  }, [uniqueHomeSeries]);
+
+  const vjEmmaExclusiveMovies = useMemo(
+    () =>
+      sortedMoviesNewest.filter((m) =>
+        matchesHomeCategoryTag(
+          'VJ Emma Exclusives',
+          [m.genres, m.genre, m.categories, m.category],
+          m.label,
+          false,
+          m.badges,
+          m.sections
+        )
+      ),
+    [sortedMoviesNewest]
+  );
+
+  const vjEmmaExclusiveSeasons = useMemo(
+    () =>
+      uniqueHomeSeries.filter((s) =>
+        matchesHomeCategoryTag(
+          'VJ Emma Exclusives',
+          [s.genres, s.genre, s.categories, s.category],
+          s.label,
+          true,
+          s.badges,
+          s.sections
+        )
+      ),
+    [uniqueHomeSeries]
+  );
+
   const vvipMovies = useMemo(
-    () => state.movies.filter((m) => isVvipItem(m)),
-    [state.movies]
+    () => sortedMoviesNewest.filter((m) => isVvipItem(m)),
+    [sortedMoviesNewest]
   );
 
   const vvipSeasons = useMemo(
@@ -1217,8 +1461,65 @@ export const HomeView: React.FC<HomeViewProps> = ({
     [uniqueHomeSeries]
   );
 
+  const top10ThisWeekMovies = useMemo(
+    () =>
+      sortedMoviesNewest
+        .filter((m) =>
+          matchesHomeCategoryTag(
+            'Top 10 This Week',
+            [m.genres, m.genre, m.categories, m.category],
+            m.label,
+            false,
+            m.badges,
+            m.sections
+          )
+        )
+        .slice(0, 10),
+    [sortedMoviesNewest]
+  );
+
+  const freeSectionMovies = useMemo(
+    () => sortedMoviesNewest.filter((m) => isFreeItem(m)),
+    [sortedMoviesNewest]
+  );
+
+  const freeSectionSeasons = useMemo(
+    () => uniqueHomeSeries.filter((s) => isFreeItem(s)),
+    [uniqueHomeSeries]
+  );
+
+  const comingSoonMovies = useMemo(
+    () =>
+      sortedMoviesNewest.filter((m) =>
+        matchesHomeCategoryTag(
+          'Coming Soon',
+          [m.genres, m.genre, m.categories, m.category],
+          m.label,
+          false,
+          m.badges,
+          m.sections
+        )
+      ),
+    [sortedMoviesNewest]
+  );
+
+  const comingSoonSeasons = useMemo(
+    () =>
+      uniqueHomeSeries.filter((s) =>
+        matchesHomeCategoryTag(
+          'Coming Soon',
+          [s.genres, s.genre, s.categories, s.category],
+          s.label,
+          true,
+          s.badges,
+          s.sections
+        )
+      ),
+    [uniqueHomeSeries]
+  );
+
   const trendingTop10Movies = useMemo(() => {
-    const byId = new Map(state.movies.map((m) => [m.id, m]));
+    const byId = new Map(sortedMoviesNewest.map((m) => [m.id, m]));
     const picked: Movie[] = [];
     const seen = new Set<string>();
     for (const entry of trendingTodayIds) {
@@ -1230,10 +1531,17 @@ export const HomeView: React.FC<HomeViewProps> = ({
       if (picked.length >= 10) break;
     }
     if (picked.length < 10) {
-      const taggedTrending = state.movies.filter((m) =>
-        matchesHomeCategoryTag('Trending Now', [m.genres, m.genre, m.categories, m.category], m.label, false)
+      const taggedTrending = sortedMoviesNewest.filter((m) =>
+        matchesHomeCategoryTag(
+          'Trending Now',
+          [m.genres, m.genre, m.categories, m.category],
+          m.label,
+          false,
+          m.badges,
+          m.sections
+        )
       );
-      for (const m of [...taggedTrending, ...state.movies]) {
+      for (const m of [...taggedTrending, ...sortedMoviesNewest]) {
         if (!seen.has(m.id)) {
           seen.add(m.id);
           picked.push(m);
@@ -1242,19 +1550,33 @@ export const HomeView: React.FC<HomeViewProps> = ({
       }
     }
     return picked;
-  }, [state.movies, trendingTodayIds]);
+  }, [sortedMoviesNewest, trendingTodayIds]);
 
   const filteredMovies = useMemo(() => {
-    if (selectedHomeTag === 'ALL') return state.movies;
-    return state.movies.filter((m) =>
-      matchesHomeCategoryTag(selectedHomeTag, [m.genres, m.genre, m.categories, m.category], m.label, false)
+    if (selectedHomeTag === 'ALL') return sortedMoviesNewest;
+    return sortedMoviesNewest.filter((m) =>
+      matchesHomeCategoryTag(
+        selectedHomeTag,
+        [m.genres, m.genre, m.categories, m.category],
+        m.label,
+        false,
+        m.badges,
+        m.sections
+      )
     );
-  }, [state.movies, selectedHomeTag]);
+  }, [sortedMoviesNewest, selectedHomeTag]);
 
   const filteredSeasons = useMemo(() => {
     if (selectedHomeTag === 'ALL') return uniqueHomeSeries;
     return uniqueHomeSeries.filter((s) =>
-      matchesHomeCategoryTag(selectedHomeTag, [s.genres, s.genre, s.categories, s.category], s.label, true)
+      matchesHomeCategoryTag(
+        selectedHomeTag,
+        [s.genres, s.genre, s.categories, s.category],
+        s.label,
+        true,
+        s.badges,
+        s.sections
+      )
     );
   }, [uniqueHomeSeries, selectedHomeTag]);
 
@@ -1266,21 +1588,47 @@ export const HomeView: React.FC<HomeViewProps> = ({
       isComingSoon: boolean;
     }[] = [];
 
+    const reservedLower = new Set([
+      'vvip only',
+      'vvip exclusive',
+      'vvip early access',
+      'vvip members only',
+      'fresh by vj emma',
+      'just added today',
+      'vj emma exclusives',
+      'vj emma exclusive',
+      'trending now',
+      'top 10 this week',
+      'free movies',
+      'free to watch',
+      'coming soon',
+      'live tv',
+    ]);
+
     for (const category of homeCategoryList) {
       const lower = category.trim().toLowerCase();
-      if (
-        lower === 'vvip only' ||
-        lower === 'vvip exclusive' ||
-        lower === 'trending now' ||
-        lower === 'live tv'
-      ) {
+      if (reservedLower.has(lower)) {
         continue;
       }
-      const catMovies = state.movies.filter((m) =>
-        matchesHomeCategoryTag(category, [m.genres, m.genre, m.categories, m.category], m.label, false)
+      const catMovies = sortedMoviesNewest.filter((m) =>
+        matchesHomeCategoryTag(
+          category,
+          [m.genres, m.genre, m.categories, m.category],
+          m.label,
+          false,
+          m.badges,
+          m.sections
+        )
       );
       const catSeasons = uniqueHomeSeries.filter((s) =>
-        matchesHomeCategoryTag(category, [s.genres, s.genre, s.categories, s.category], s.label, true)
+        matchesHomeCategoryTag(
+          category,
+          [s.genres, s.genre, s.categories, s.category],
+          s.label,
+          true,
+          s.badges,
+          s.sections
+        )
       );
       if (catMovies.length > 0 || catSeasons.length > 0) {
         rows.push({
@@ -1292,11 +1640,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
       }
     }
     return rows;
-  }, [homeCategoryList, state.movies, uniqueHomeSeries]);
+  }, [homeCategoryList, sortedMoviesNewest, uniqueHomeSeries]);
 
   return (
     <div
-      className="bg-black"
+      className="bg-[#050508]"
       onTouchStart={handleTouchStart}
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
@@ -1326,12 +1674,12 @@ export const HomeView: React.FC<HomeViewProps> = ({
         </p>
       </div>
 
-      <div className="bg-black px-2.5 py-4 sm:px-4 sm:py-5">
+      <div className="bg-[#050508] px-3 py-5 sm:px-5 sm:py-7 lg:px-6">
         <PWAInstallButton variant="banner" />
 
-        {/* GENRES & CATEGORIES FILTER BAR ON HOME */}
-        <div className="mb-4 flex flex-nowrap gap-2 overflow-x-auto pb-1">
-          {homeFilterOptions.map((tag) => {
+        {/* WRAPPING CATEGORIES & GENRES QUICK FILTER BAR (ZERO HORIZONTAL SCROLL) */}
+        <div className="mb-7 flex flex-wrap gap-2">
+          {(showAllHomeFilters ? homeFilterOptions : homeFilterOptions.slice(0, 9)).map((tag) => {
             const isGoldTag =
               tag.toLowerCase().includes('vvip');
             return (
@@ -1339,18 +1687,27 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 key={`home-tag-${tag}`}
                 type="button"
                 onClick={() => setSelectedHomeTag(tag)}
-                className={`min-h-[38px] shrink-0 whitespace-nowrap rounded-lg border px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+                className={`min-h-[36px] rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-colors ${
                   selectedHomeTag === tag
                     ? 'border-[#d4af37] bg-[#d4af37] text-black'
                     : isGoldTag
                       ? 'border-[#f59e0b]/80 bg-[#241804] text-[#facc15] hover:bg-[#3a2606]'
-                      : 'border-[#6a0dad] bg-[#140e22] text-white hover:bg-[#6a0dad]/40'
+                      : 'border-white/15 bg-[#12101a] text-white/90 hover:border-[#d4af37]/60'
                 }`}
               >
                 {tag === 'ALL' ? 'All' : tag}
               </button>
             );
           })}
+          {homeFilterOptions.length > 9 && (
+            <button
+              type="button"
+              onClick={() => setShowAllHomeFilters((v) => !v)}
+              className="min-h-[36px] rounded-full border border-[#d4af37]/60 bg-transparent px-3.5 py-1.5 text-xs font-bold text-[#facc15] hover:bg-[#241804]"
+            >
+              {showAllHomeFilters ? 'Less Categories −' : `More Categories (${homeFilterOptions.length - 9}) +`}
+            </button>
+          )}
         </div>
 
         {isOfflineMode && state.movies.length > 0 && (
@@ -1401,14 +1758,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
               />
             ) : (
               <>
-                {/* 1. VVIP ROW AT TOP - GOLD COLOR */}
-                {(vvipMovies.length > 0 || vvipSeasons.length > 0) && (
+                {/* 1. FRESH BY VJ EMMA — VERY TOP, NEWEST FIRST */}
+                {(freshByVjEmmaMovies.length > 0 || freshByVjEmmaSeasons.length > 0) && (
                   <HorizontalMovieRow
-                    title="VVIP Only & Exclusive"
-                    icon={<Crown className="h-4 w-4 text-[#facc15]" />}
-                    isGold
-                    movies={vvipMovies}
-                    seasons={vvipSeasons}
+                    title="Fresh by VJ Emma"
+                    icon={<Sparkles className="h-4 w-4 text-[#facc15]" />}
+                    movies={freshByVjEmmaMovies}
+                    seasons={freshByVjEmmaSeasons}
                     state={state}
                     isSubscribed={isSubscribed}
                     myListIds={myListIds}
@@ -1421,14 +1777,37 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     onShareMovie={onShareMovie}
                     onOpenComments={onOpenComments}
                     onToggleMyList={onToggleMyList}
-                    onSeeAll={() => setSelectedHomeTag('VVIP Only')}
+                    onSeeAll={() => setSelectedHomeTag('Fresh by VJ Emma')}
                   />
                 )}
 
-                {/* 2. CONTINUE WATCHING */}
+                {/* 2. JUST ADDED TODAY — NEWEST UPLOADS FIRST */}
+                {(justAddedTodayMovies.length > 0 || justAddedTodaySeasons.length > 0) && (
+                  <HorizontalMovieRow
+                    title="Just Added Today"
+                    icon={<Clock className="h-4 w-4 text-[#10b981]" />}
+                    movies={justAddedTodayMovies}
+                    seasons={justAddedTodaySeasons}
+                    state={state}
+                    isSubscribed={isSubscribed}
+                    myListIds={myListIds}
+                    comingSoonAlertIds={comingSoonAlertIds}
+                    onWatchMovie={onWatchMovie}
+                    onOpenMovieDetails={onOpenMovieDetails}
+                    onOpenSeasonDetails={onOpenSeasonDetails}
+                    onTapLockedVipSeason={onTapLockedVipSeason}
+                    onLikeMovie={onLikeMovie}
+                    onShareMovie={onShareMovie}
+                    onOpenComments={onOpenComments}
+                    onToggleMyList={onToggleMyList}
+                    onSeeAll={() => setSelectedHomeTag('Just Added Today')}
+                  />
+                )}
+
+                {/* 3. CONTINUE WATCHING */}
                 {watchProgressEntries.length > 0 && (
-                  <section className="mb-6">
-                    <div className="mb-2.5 flex items-center justify-between border-b border-[#6a0dad]/45 pb-1.5">
+                  <section className="mb-8 sm:mb-10">
+                    <div className="mb-3.5 flex items-center justify-between border-b border-white/10 pb-2">
                       <div className="flex items-center gap-1.5">
                         <Play className="h-4 w-4 text-[#10b981]" />
                         <h2 className="font-display text-base sm:text-lg font-extrabold tracking-tight text-white">
@@ -1436,8 +1815,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
                         </h2>
                       </div>
                     </div>
-                    <div className="flex gap-2.5 overflow-x-auto pb-2 snap-x">
-                      {watchProgressEntries.map((entry) => {
+                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+                      {watchProgressEntries.slice(0, 6).map((entry) => {
                         const pct =
                           entry.durationSec > 0
                             ? Math.min(100, Math.round((entry.timeSec / entry.durationSec) * 100))
@@ -1466,39 +1845,82 @@ export const HomeView: React.FC<HomeViewProps> = ({
                           matchedSeason?.seriesTitle ||
                           'Resume';
                         return (
-                          <div
+                          <button
                             key={`cw-${entry.mediaKey}`}
-                            className="w-[126px] sm:w-[156px] shrink-0 snap-start"
+                            type="button"
+                            onClick={() => onResumeWatchEntry?.(entry)}
+                            className="group flex h-full w-full flex-col text-left"
                           >
-                            <button
-                              type="button"
-                              onClick={() => onResumeWatchEntry?.(entry)}
-                              className="group flex w-full flex-col text-left"
-                            >
-                              <div className="relative aspect-[2/3] w-full overflow-hidden rounded-lg border border-[#10b981]/50 bg-[#0d0d12]">
-                                <SeasonPoster posterRef={posterRef} title={displayTitle} />
-                                <div className="absolute inset-x-0 bottom-0 h-1.5 bg-black/80">
-                                  <div
-                                    className="h-full bg-gradient-to-r from-[#10b981] to-[#06b6d4]"
-                                    style={{ width: `${Math.max(8, pct)}%` }}
-                                  />
-                                </div>
+                            <div className="relative aspect-[2/3] w-full overflow-hidden rounded-xl border border-[#10b981]/50 bg-[#0d0d12]">
+                              <SeasonPoster posterRef={posterRef} title={displayTitle} />
+                              <div className="absolute inset-x-0 bottom-0 h-1.5 bg-black/80">
+                                <div
+                                  className="h-full bg-gradient-to-r from-[#10b981] to-[#06b6d4]"
+                                  style={{ width: `${Math.max(8, pct)}%` }}
+                                />
                               </div>
-                              <div className="mt-1.5 truncate font-display text-[12px] font-semibold text-white">
-                                {displayTitle}
-                              </div>
-                              <span className="mt-1 flex min-h-[30px] w-full items-center justify-center rounded-md bg-gradient-to-r from-[#10b981] to-[#06b6d4] px-1.5 py-1 text-[10px] font-extrabold text-[#021717]">
-                                ▶ {label}
-                              </span>
-                            </button>
-                          </div>
+                            </div>
+                            <div className="mt-2 line-clamp-2 min-h-[2.5em] font-display text-[12px] sm:text-[13px] font-semibold leading-[1.25] text-white">
+                              {displayTitle}
+                            </div>
+                            <span className="mt-auto flex min-h-[34px] w-full items-center justify-center rounded-lg bg-gradient-to-r from-[#10b981] to-[#06b6d4] px-1.5 py-1 text-[10px] sm:text-[11px] font-extrabold text-[#021717]">
+                              ▶ {label}
+                            </span>
+                          </button>
                         );
                       })}
                     </div>
                   </section>
                 )}
 
-                {/* 3. TRENDING NOW TOP 10 TODAY */}
+                {/* 4. VVIP EARLY ACCESS - GOLD COLOR */}
+                {(vvipMovies.length > 0 || vvipSeasons.length > 0) && (
+                  <HorizontalMovieRow
+                    title="VVIP Early Access"
+                    icon={<Crown className="h-4 w-4 text-[#facc15]" />}
+                    isGold
+                    movies={vvipMovies}
+                    seasons={vvipSeasons}
+                    state={state}
+                    isSubscribed={isSubscribed}
+                    myListIds={myListIds}
+                    comingSoonAlertIds={comingSoonAlertIds}
+                    onWatchMovie={onWatchMovie}
+                    onOpenMovieDetails={onOpenMovieDetails}
+                    onOpenSeasonDetails={onOpenSeasonDetails}
+                    onTapLockedVipSeason={onTapLockedVipSeason}
+                    onLikeMovie={onLikeMovie}
+                    onShareMovie={onShareMovie}
+                    onOpenComments={onOpenComments}
+                    onToggleMyList={onToggleMyList}
+                    onSeeAll={() => setSelectedHomeTag('VVIP Early Access')}
+                  />
+                )}
+
+                {/* 5. VJ EMMA EXCLUSIVES */}
+                {(vjEmmaExclusiveMovies.length > 0 || vjEmmaExclusiveSeasons.length > 0) && (
+                  <HorizontalMovieRow
+                    title="VJ Emma Exclusives"
+                    icon={<Crown className="h-4 w-4 text-[#a855f7]" />}
+                    movies={vjEmmaExclusiveMovies}
+                    seasons={vjEmmaExclusiveSeasons}
+                    state={state}
+                    isSubscribed={isSubscribed}
+                    myListIds={myListIds}
+                    comingSoonAlertIds={comingSoonAlertIds}
+                    onWatchMovie={onWatchMovie}
+                    onOpenMovieDetails={onOpenMovieDetails}
+                    onOpenSeasonDetails={onOpenSeasonDetails}
+                    onTapLockedVipSeason={onTapLockedVipSeason}
+                    onLikeMovie={onLikeMovie}
+                    onShareMovie={onShareMovie}
+                    onOpenComments={onOpenComments}
+                    onToggleMyList={onToggleMyList}
+                    onSeeAll={() => setSelectedHomeTag('VJ Emma Exclusives')}
+                  />
+                )}
+
+                {/* 6. TRENDING NOW */}
                 {trendingTop10Movies.length > 0 && (
                   <HorizontalMovieRow
                     title="Trending Now 🔥"
@@ -1517,7 +1939,73 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   />
                 )}
 
-                {/* 4. PER-CATEGORY SIDEWAYS SCROLL ROWS */}
+                {/* 7. TOP 10 THIS WEEK */}
+                {top10ThisWeekMovies.length > 0 && (
+                  <HorizontalMovieRow
+                    title="Top 10 This Week"
+                    icon={<Trophy className="h-4 w-4 text-[#facc15]" />}
+                    movies={top10ThisWeekMovies}
+                    state={state}
+                    isSubscribed={isSubscribed}
+                    myListIds={myListIds}
+                    onWatchMovie={onWatchMovie}
+                    onOpenMovieDetails={onOpenMovieDetails}
+                    onLikeMovie={onLikeMovie}
+                    onShareMovie={onShareMovie}
+                    onOpenComments={onOpenComments}
+                    onToggleMyList={onToggleMyList}
+                    onSeeAll={() => setSelectedHomeTag('Top 10 This Week')}
+                  />
+                )}
+
+                {/* 8. FREE MOVIES */}
+                {(freeSectionMovies.length > 0 || freeSectionSeasons.length > 0) && (
+                  <HorizontalMovieRow
+                    title="Free Movies"
+                    movies={freeSectionMovies}
+                    seasons={freeSectionSeasons}
+                    state={state}
+                    isSubscribed={isSubscribed}
+                    myListIds={myListIds}
+                    comingSoonAlertIds={comingSoonAlertIds}
+                    onWatchMovie={onWatchMovie}
+                    onOpenMovieDetails={onOpenMovieDetails}
+                    onOpenSeasonDetails={onOpenSeasonDetails}
+                    onTapLockedVipSeason={onTapLockedVipSeason}
+                    onLikeMovie={onLikeMovie}
+                    onShareMovie={onShareMovie}
+                    onOpenComments={onOpenComments}
+                    onToggleMyList={onToggleMyList}
+                    onSeeAll={() => setSelectedHomeTag('Free Movies')}
+                  />
+                )}
+
+                {/* 9. COMING SOON */}
+                {(comingSoonMovies.length > 0 || comingSoonSeasons.length > 0) && (
+                  <HorizontalMovieRow
+                    title="Coming Soon"
+                    icon={<Bell className="h-4 w-4 text-amber-400" />}
+                    movies={comingSoonMovies}
+                    seasons={comingSoonSeasons}
+                    state={state}
+                    isSubscribed={isSubscribed}
+                    myListIds={myListIds}
+                    comingSoonAlertIds={comingSoonAlertIds}
+                    isComingSoonRow
+                    onWatchMovie={onWatchMovie}
+                    onOpenMovieDetails={onOpenMovieDetails}
+                    onOpenSeasonDetails={onOpenSeasonDetails}
+                    onTapLockedVipSeason={onTapLockedVipSeason}
+                    onLikeMovie={onLikeMovie}
+                    onShareMovie={onShareMovie}
+                    onOpenComments={onOpenComments}
+                    onToggleMyList={onToggleMyList}
+                    onToggleComingSoonNotify={onToggleComingSoonNotify}
+                    onSeeAll={() => setSelectedHomeTag('Coming Soon')}
+                  />
+                )}
+
+                {/* 10. PER-CATEGORY SIDEWAYS SCROLL ROWS */}
                 {categoryRows.map((row) => (
                   <HorizontalMovieRow
                     key={`cat-row-${row.category}`}
@@ -1542,14 +2030,17 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   />
                 ))}
 
-                {/* 5. FULL CATALOG GRID (3-COL PHONE / 4-COL PC) + INFINITE LOAD MORE */}
-                <div className="mb-3 flex items-center justify-between border-b border-[#6a0dad]/50 pb-2">
-                  <h2 className="font-display text-lg font-semibold tracking-tight text-white">
+                {/* 11. FULL CATALOG VERTICAL GRID (2-3 MOBILE / 5-6 DESKTOP) + LOAD MORE */}
+                <div className="mb-3.5 flex items-center justify-between border-b border-white/10 pb-2">
+                  <h2 className="font-display text-base sm:text-lg font-extrabold tracking-tight text-white">
                     All Latest Movies
+                    <span className="ml-1.5 text-[11px] font-semibold text-white/45 tabular-nums">
+                      ({sortedMoviesNewest.length})
+                    </span>
                   </h2>
                 </div>
                 <MoviesGrid
-                  movies={state.movies}
+                  movies={sortedMoviesNewest.slice(0, allLatestVisibleCount)}
                   isLoading={isCatalogLoading}
                   skeletonCount={6}
                   errorText={catalogError}
@@ -1568,15 +2059,26 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   onAdminEdit={onAdminEditMovie}
                   onAdminDelete={onAdminDeleteMovie}
                 />
+                {sortedMoviesNewest.length > allLatestVisibleCount && (
+                  <div className="mb-8 flex justify-center">
+                    <button
+                      type="button"
+                      onClick={() => setAllLatestVisibleCount((prev) => prev + 12)}
+                      className="min-h-[40px] rounded-full border border-[#d4af37]/70 bg-[#14101e] px-6 py-2 text-xs font-extrabold text-[#facc15] transition-colors hover:bg-[#d4af37] hover:text-black"
+                    >
+                      Load More Movies ({sortedMoviesNewest.length - allLatestVisibleCount} remaining)
+                    </button>
+                  </div>
+                )}
 
                 {uniqueHomeSeries.length > 0 && (
                   <>
-                    <div className="mb-3 flex items-center justify-between border-b border-white/15 pb-2">
-                      <h2 className="font-display text-lg font-semibold tracking-tight text-white">
+                    <div className="mb-3.5 flex items-center justify-between border-b border-white/10 pb-2">
+                      <h2 className="font-display text-base sm:text-lg font-extrabold tracking-tight text-white">
                         Series &amp; Seasons
                       </h2>
                     </div>
-                    <div className="mb-7 grid grid-cols-3 gap-2 md:grid-cols-4 md:gap-3">
+                    <div className="mb-8 grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
                       {uniqueHomeSeries.map((s) => (
                         <SeasonCardItem
                           key={`home-sea-${s.id}`}
@@ -1638,7 +2140,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
               onAdminDelete={onAdminDeleteMovie}
             />
             {filteredSeasons.length > 0 && (
-              <div className="mb-7 grid grid-cols-3 gap-2 md:grid-cols-4 md:gap-3">
+              <div className="mb-8 grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
                 {filteredSeasons.map((s) => (
                   <SeasonCardItem
                     key={`filt-sea-${s.id}`}
@@ -1678,6 +2180,19 @@ export const HomeView: React.FC<HomeViewProps> = ({
             )}
           </div>
         )}
+
+        {/* ENGAGEMENT HUB: REQUEST A MOVIE + OFFICIAL COMMUNITY */}
+        <div className="mt-10 space-y-6 sm:space-y-8">
+          {onSubmitRequest && (
+            <InlineMovieRequestBox
+              onSubmitRequest={onSubmitRequest}
+              onOpenRequests={onOpenRequests}
+              onNotify={onNotify}
+              defaultName={state.currentUser?.name || ''}
+            />
+          )}
+          <CommunityHubSection settings={state.settings} onNotify={onNotify} />
+        </div>
       </div>
 
       <SiteFooter
@@ -1742,6 +2257,7 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
   onAdminDeleteMovie,
 }) => {
   const [selectedGenre, setSelectedGenre] = useState('ALL');
+  const [showAllGenres, setShowAllGenres] = useState(false);
   const moviesSentinelRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -1773,9 +2289,18 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
 
   const filteredMovies = useMemo(
     () =>
-      state.movies.filter((m) =>
-        matchesHomeCategoryTag(selectedGenre, [m.genres, m.genre, m.categories, m.category], m.label, false)
-      ),
+      [...state.movies]
+        .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
+        .filter((m) =>
+          matchesHomeCategoryTag(
+            selectedGenre,
+            [m.genres, m.genre, m.categories, m.category],
+            m.label,
+            false,
+            m.badges,
+            m.sections
+          )
+        ),
     [state.movies, selectedGenre]
   );
 
@@ -1786,22 +2311,31 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
           <h2 className="font-display text-lg font-semibold text-white">All Movies</h2>
         </div>
 
-        {/* ONE SINGLE HORIZONTAL LINE OF GENRES / CATEGORIES */}
-        <div className="mb-4 flex flex-nowrap gap-2 overflow-x-auto pb-1">
-          {genreOptions.map((gen) => (
+        {/* WRAPPING GENRES / CATEGORIES FILTER BAR (ZERO HORIZONTAL SCROLL) */}
+        <div className="mb-5 flex flex-wrap gap-2">
+          {(showAllGenres ? genreOptions : genreOptions.slice(0, 9)).map((gen) => (
             <button
               key={`gen-${gen}`}
               type="button"
               onClick={() => setSelectedGenre(gen)}
-              className={`min-h-[40px] shrink-0 whitespace-nowrap rounded-lg border px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+              className={`min-h-[36px] rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-colors ${
                 selectedGenre === gen
                   ? 'border-[#d4af37] bg-[#d4af37] text-black'
-                  : 'border-[#6a0dad] bg-[#140e22] text-white hover:bg-[#6a0dad]/40'
+                  : 'border-white/15 bg-[#12101a] text-white/90 hover:border-[#d4af37]/60'
               }`}
             >
               {gen === 'ALL' ? 'All' : gen}
             </button>
           ))}
+          {genreOptions.length > 9 && (
+            <button
+              type="button"
+              onClick={() => setShowAllGenres((v) => !v)}
+              className="min-h-[36px] rounded-full border border-[#d4af37]/60 bg-transparent px-3.5 py-1.5 text-xs font-bold text-[#facc15] hover:bg-[#241804]"
+            >
+              {showAllGenres ? 'Less −' : `More (${genreOptions.length - 9}) +`}
+            </button>
+          )}
         </div>
 
         <MoviesGrid
@@ -1884,7 +2418,7 @@ const SeasonPoster: React.FC<{ posterRef: string; title: string }> = ({ posterRe
         decoding="async"
         referrerPolicy="no-referrer"
         onError={() => setHasError(true)}
-        className="relative z-10 block h-full w-full object-cover"
+        className="relative z-10 block h-full w-full object-cover object-top"
       />
     </div>
   );
@@ -1946,7 +2480,7 @@ export const SeriesView: React.FC<SeriesViewProps> = ({
             No series available yet. Please check back soon.
           </div>
         ) : (
-          <div className="mb-7 grid grid-cols-3 gap-2 md:grid-cols-4 md:gap-3">
+          <div className="mb-8 grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
             {uniqueSeries.map((s) => (
               <SeasonCardItem
                 key={s.id}
@@ -2164,6 +2698,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
 -------------------------------------------------------------------------- */
 interface SearchViewProps {
   state: AppState;
+  initialQuery?: string;
   isSubscribed?: boolean;
   myListIds?: string[];
   onWatchMovie: (id: string) => void;
@@ -2181,6 +2716,7 @@ interface SearchViewProps {
 
 export const SearchView: React.FC<SearchViewProps> = ({
   state,
+  initialQuery = '',
   isSubscribed = false,
   myListIds = [],
   onWatchMovie,
@@ -2195,8 +2731,15 @@ export const SearchView: React.FC<SearchViewProps> = ({
   onAdminEditMovie,
   onAdminDeleteMovie,
 }) => {
-  const [query, setQuery] = useState('');
-  const [debouncedQuery, setDebouncedQuery] = useState('');
+  const [query, setQuery] = useState(initialQuery);
+  const [debouncedQuery, setDebouncedQuery] = useState(initialQuery);
+
+  useEffect(() => {
+    if (initialQuery !== undefined) {
+      setQuery(initialQuery);
+      setDebouncedQuery(initialQuery);
+    }
+  }, [initialQuery]);
 
   // Debounce search by 350ms after user stops typing
   useEffect(() => {
@@ -2328,7 +2871,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
               <div className="mb-3 border-b border-[#6a0dad]/50 pb-2">
                 <h3 className="font-display text-base font-extrabold text-white">Matching Series</h3>
               </div>
-              <div className="grid grid-cols-3 gap-2 md:grid-cols-4 md:gap-3">
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
                 {matchedSeasons.map((s) => (
                   <SeasonCardItem
                     key={`search-sea-${s.id}`}
@@ -2703,7 +3246,7 @@ export const MovieRequestWallView: React.FC<MovieRequestWallViewProps> = ({
           <textarea
             value={message}
             onChange={(e) => setMessage(e.target.value)}
-            placeholder="Season number, VJ translated preference, or details..."
+            placeholder="Season number, Luo translation preference, or details..."
             className="min-h-[68px] w-full rounded-lg border border-[#6a0dad] bg-[#08070d] px-3 py-2 text-sm text-white placeholder-white/40 focus:border-[#d4af37] focus:outline-none"
           />
         </div>
@@ -2885,7 +3428,7 @@ export const MyListView: React.FC<MyListViewProps> = ({
             />
           )}
           {savedSeasons.length > 0 && (
-            <div className="mb-7 grid grid-cols-3 gap-2 md:grid-cols-4 md:gap-3">
+            <div className="mb-8 grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
               {savedSeasons.map((s) => (
                 <SeasonCardItem
                   key={`mylist-sea-${s.id}`}
