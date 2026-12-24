@@ -74,7 +74,7 @@ import {
   SearchableMultiSelect,
   SectionPlacementGroup,
 } from './CatalogPickers';
-import type { AdminTab, AppState, MovieRequestStatus } from '../types';
+import type { AdminTab, AppState, Episode, MovieRequestStatus } from '../types';
 
 interface AdminPanelProps {
   state: AppState;
@@ -269,6 +269,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const episodeVideoFileRef = useRef<HTMLInputElement | null>(null);
   const episodeDataSaverFileRef = useRef<HTMLInputElement | null>(null);
   const episodeVideoLinkRef = useRef<HTMLInputElement | null>(null);
+  const episodeBoxRef = useRef<HTMLDivElement | null>(null);
   const episodeUploadAbortRef = useRef<AbortController | null>(null);
   const episodeUploadPauseRef = useRef(false);
 
@@ -1760,6 +1761,29 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
     resetSeasonForm();
     onNotify('Season saved live!');
+  };
+
+  const getSortedEpisodesForSeason = (seasonId: string) =>
+    state.episodes
+      .filter((ep) => ep.seasonId === seasonId)
+      .sort((a, b) => {
+        const na = Number(a.episodeNumber);
+        const nb = Number(b.episodeNumber);
+        const aNum = Number.isFinite(na) ? na : Number.MAX_SAFE_INTEGER;
+        const bNum = Number.isFinite(nb) ? nb : Number.MAX_SAFE_INTEGER;
+        if (aNum !== bNum) return aNum - bNum;
+        return String(a.title || '').localeCompare(String(b.title || ''));
+      });
+
+  const getNextEpisodeNumber = (seasonId: string): string => {
+    const list = state.episodes.filter((ep) => ep.seasonId === seasonId);
+    if (list.length === 0) return '1';
+    let maxNum = 0;
+    for (const ep of list) {
+      const n = parseInt(String(ep.episodeNumber || '').trim(), 10);
+      if (Number.isFinite(n) && n > maxNum) maxNum = n;
+    }
+    return String(maxNum > 0 ? maxNum + 1 : list.length + 1);
   };
 
   const resetEpisodeForm = () => {
@@ -4804,22 +4828,48 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               {state.seasons.length === 0 ? (
                 <p className="text-xs text-[#b0aab8]">No seasons added yet.</p>
               ) : (
-                state.seasons.map((s) => (
+                state.seasons.map((s) => {
+                  const epCount = state.episodes.filter((ep) => ep.seasonId === s.id).length;
+                  const isActiveSeason = episodeSeasonId === s.id;
+                  return (
                   <div
                     key={s.id}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#d4af37]/25 bg-[#0a090f] p-2.5"
+                    className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border p-2.5 transition-colors ${
+                      isActiveSeason
+                        ? 'border-[#d4af37] bg-[#1a112a]'
+                        : 'border-[#d4af37]/25 bg-[#0a090f]'
+                    }`}
                   >
                     <div className="flex items-center gap-3">
                       <AdminThumb srcRef={s.poster} className="h-14 w-10" />
                       <div>
                         <div className="text-sm font-bold text-white">{s.seriesTitle}</div>
                         <div className="text-xs text-[#d4af37]">
-                          Season {s.seasonNumber}
+                          Season {s.seasonNumber} · {epCount} {epCount === 1 ? 'Episode' : 'Episodes'}
                           {s.label ? ` · ${s.label}` : ''}
                         </div>
                       </div>
                     </div>
                     <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!episodeUploadInProgress) {
+                            setEditEpisodeId('');
+                            setEpisodeTitle('');
+                            setEpisodeNumber(getNextEpisodeNumber(s.id));
+                          }
+                          setEpisodeSeasonId(s.id);
+                          episodeBoxRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                        }}
+                        className={`min-h-[40px] rounded-md border px-3 py-1.5 text-xs font-extrabold ${
+                          isActiveSeason
+                            ? 'border-[#facc15] bg-[#facc15] text-black'
+                            : 'border-emerald-500/70 bg-emerald-950/60 text-emerald-200 hover:bg-emerald-900/70'
+                        }`}
+                      >
+                        Episodes ({epCount})
+                      </button>
                       <button
                         type="button"
                         onClick={async () => {
@@ -4883,29 +4933,58 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       </button>
                     </div>
                   </div>
-                ))
+                  );
+                })
               )}
             </div>
           </div>
 
-          <div className="rounded-xl border border-[#d4af37]/30 bg-[#111018] p-4">
-            <h3 className="mb-3 font-display text-base font-extrabold text-[#d4af37]">
-              Episode Box
-            </h3>
+          <div
+            ref={episodeBoxRef}
+            className="scroll-mt-20 rounded-xl border border-[#d4af37]/30 bg-[#111018] p-4"
+          >
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <h3 className="font-display text-base font-extrabold text-[#d4af37]">
+                Episode Box
+              </h3>
+              {episodeSeasonId && (() => {
+                const activeSea = state.seasons.find((s) => s.id === episodeSeasonId);
+                if (!activeSea) return null;
+                return (
+                  <button
+                    type="button"
+                    onClick={() => setEpisodeSeasonId('')}
+                    className="rounded-md border border-white/20 bg-[#1b152a] px-2.5 py-1 text-[11px] font-bold text-white/85 hover:border-[#d4af37] hover:text-[#f0cf65]"
+                  >
+                    Show All Series
+                  </button>
+                );
+              })()}
+            </div>
             <div className="space-y-3">
               <div>
                 <label className={labelCls}>Select Season First</label>
                 <select
                   value={episodeSeasonId}
-                  onChange={(e) => setEpisodeSeasonId(e.target.value)}
+                  onChange={(e) => {
+                    const nextSeasonId = e.target.value;
+                    setEpisodeSeasonId(nextSeasonId);
+                    if (nextSeasonId && !editEpisodeId && !episodeUploadInProgress) {
+                      setEpisodeNumber(getNextEpisodeNumber(nextSeasonId));
+                    }
+                  }}
                   className={inputCls}
                 >
-                  <option value="">-- Select Season First --</option>
-                  {state.seasons.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.seriesTitle} - Season {s.seasonNumber}
-                    </option>
-                  ))}
+                  <option value="">-- Select Season (Showing All Grouped) --</option>
+                  {state.seasons.map((s) => {
+                    const count = state.episodes.filter((ep) => ep.seasonId === s.id).length;
+                    return (
+                      <option key={s.id} value={s.id}>
+                        {s.seriesTitle} - Season {s.seasonNumber} ({count}{' '}
+                        {count === 1 ? 'ep' : 'eps'})
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
               <div className="grid grid-cols-3 gap-3">
@@ -5175,69 +5254,181 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
             </div>
 
-            <div className="mt-4 space-y-2">
-              {state.episodes.length === 0 ? (
-                <p className="text-xs text-[#b0aab8]">No episodes added yet.</p>
-              ) : (
-                state.episodes.map((ep) => {
-                  const sea = state.seasons.find((s) => s.id === ep.seasonId);
-                  const seaLabel = sea
-                    ? `${sea.seriesTitle} (S${sea.seasonNumber})`
-                    : 'Unknown Season';
+            <div className="mt-5 space-y-3">
+              {(() => {
+                const renderEpisodeRow = (ep: Episode, seaLabel: string) => (
+                  <div
+                    key={ep.id}
+                    className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border p-2.5 ${
+                      editEpisodeId === ep.id
+                        ? 'border-[#facc15] bg-[#1a1326]'
+                        : 'border-[#d4af37]/25 bg-[#0a090f]'
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="text-sm font-bold text-white">
+                        Ep {ep.episodeNumber}: {ep.title}
+                      </div>
+                      <div className="text-xs text-[#b0aab8]">{seaLabel}</div>
+                    </div>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditEpisodeId(ep.id);
+                          setEpisodeSeasonId(ep.seasonId);
+                          setEpisodeNumber(ep.episodeNumber);
+                          setEpisodeTitle(ep.title);
+                          setEpisodeVideoLink(ep.video || '');
+                          setUploadedEpisodeVideoRef(ep.video || '');
+                          setEpisodeDataSaverLink(ep.dataSaverVideo || '');
+                          setEpisodeDataSaverStatus(ep.dataSaverVideo ? 'Data Saver 360p episode attached' : '');
+                          setSelectedEpisodeFile(null);
+                          setEpisodeUploadPct(ep.video ? 100 : 0);
+                          setEpisodeUploadReady(Boolean(ep.video));
+                          setEpisodeUploadError('');
+                          setEpisodeUploadTransferText('');
+                          setEpisodeUploadStatus(ep.video ? 'Existing episode video ready' : 'Ready');
+                          setEpisodeFileName('');
+                          episodeBoxRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                        }}
+                        className="min-h-[40px] rounded-md border border-[#d4af37] bg-[#6a0dad] px-3 py-1.5 text-xs font-bold text-[#d4af37]"
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const syncRes = await updateState((prev) => ({
+                            ...prev,
+                            episodes: prev.episodes.filter((x) => x.id !== ep.id),
+                          }));
+                          if (syncRes && !syncRes.ok) return;
+                          onNotify('Saved Live! Episode deleted.');
+                        }}
+                        className="min-h-[40px] rounded-md bg-[#b71c1c] px-3 py-1.5 text-xs font-bold text-white"
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  </div>
+                );
+
+                // STRICT SINGLE-SEASON VIEW: Show ONLY episodes for the selected series/season
+                if (episodeSeasonId) {
+                  const selectedSea = state.seasons.find((s) => s.id === episodeSeasonId);
+                  const seaLabel = selectedSea
+                    ? `${selectedSea.seriesTitle} (S${selectedSea.seasonNumber})`
+                    : 'Selected Season';
+                  const seasonEps = getSortedEpisodesForSeason(episodeSeasonId);
                   return (
-                    <div
-                      key={ep.id}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#d4af37]/25 bg-[#0a090f] p-2.5"
-                    >
-                      <div>
-                        <div className="text-sm font-bold text-white">
-                          Ep {ep.episodeNumber}: {ep.title}
+                    <div className="rounded-xl border border-[#d4af37]/50 bg-[#0d0a16] p-3">
+                      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-2.5">
+                        <div className="flex items-center gap-2.5">
+                          {selectedSea && (
+                            <AdminThumb srcRef={selectedSea.poster} className="h-11 w-8 shrink-0" />
+                          )}
+                          <div>
+                            <div className="text-sm font-extrabold text-[#facc15]">
+                              {selectedSea ? selectedSea.seriesTitle : 'Selected Season'}
+                            </div>
+                            <div className="text-xs text-[#c7bfdc]">
+                              {selectedSea ? `Season ${selectedSea.seasonNumber} · ` : ''}
+                              {seasonEps.length} {seasonEps.length === 1 ? 'Episode' : 'Episodes'} (only this series)
+                            </div>
+                          </div>
                         </div>
-                        <div className="text-xs text-[#b0aab8]">{seaLabel}</div>
-                      </div>
-                      <div className="flex gap-2">
                         <button
                           type="button"
-                          onClick={() => {
-                            setEditEpisodeId(ep.id);
-                            setEpisodeSeasonId(ep.seasonId);
-                            setEpisodeNumber(ep.episodeNumber);
-                            setEpisodeTitle(ep.title);
-                            setEpisodeVideoLink(ep.video || '');
-                            setUploadedEpisodeVideoRef(ep.video || '');
-                            setEpisodeDataSaverLink(ep.dataSaverVideo || '');
-                            setEpisodeDataSaverStatus(ep.dataSaverVideo ? 'Data Saver 360p episode attached' : '');
-                            setSelectedEpisodeFile(null);
-                            setEpisodeUploadPct(ep.video ? 100 : 0);
-                            setEpisodeUploadReady(Boolean(ep.video));
-                            setEpisodeUploadError('');
-                            setEpisodeUploadTransferText('');
-                            setEpisodeUploadStatus(ep.video ? 'Existing episode video ready' : 'Ready');
-                            setEpisodeFileName('');
-                          }}
-                          className="min-h-[40px] rounded-md border border-[#d4af37] bg-[#6a0dad] px-3 py-1.5 text-xs font-bold text-[#d4af37]"
+                          onClick={() => setEpisodeSeasonId('')}
+                          className="min-h-[34px] rounded-md border border-white/20 bg-[#1b152a] px-3 py-1 text-[11px] font-bold text-white/85 hover:border-[#d4af37] hover:text-[#f0cf65]"
                         >
-                          Edit
-                        </button>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            const syncRes = await updateState((prev) => ({
-                              ...prev,
-                              episodes: prev.episodes.filter((x) => x.id !== ep.id),
-                            }));
-                            if (syncRes && !syncRes.ok) return;
-                            onNotify('Saved Live! Episode deleted.');
-                          }}
-                          className="min-h-[40px] rounded-md bg-[#b71c1c] px-3 py-1.5 text-xs font-bold text-white"
-                        >
-                          Delete
+                          View All Series Groups
                         </button>
                       </div>
+                      {seasonEps.length === 0 ? (
+                        <p className="py-2 text-xs text-[#b0aab8]">
+                          No episodes added for {seaLabel} yet. Add Episode 1 above.
+                        </p>
+                      ) : (
+                        <div className="space-y-2">
+                          {seasonEps.map((ep) => renderEpisodeRow(ep, seaLabel))}
+                        </div>
+                      )}
                     </div>
                   );
-                })
-              )}
+                }
+
+                // GROUPED OVERVIEW: When no season is selected, group episodes cleanly by series/season
+                if (state.episodes.length === 0) {
+                  return <p className="text-xs text-[#b0aab8]">No episodes added yet.</p>;
+                }
+
+                const knownSeasonIds = new Set(state.seasons.map((s) => s.id));
+                const orphanedEps = state.episodes
+                  .filter((ep) => !knownSeasonIds.has(ep.seasonId))
+                  .sort((a, b) => Number(a.episodeNumber || 0) - Number(b.episodeNumber || 0));
+
+                return (
+                  <div className="space-y-3">
+                    {state.seasons.map((sea) => {
+                      const seasonEps = getSortedEpisodesForSeason(sea.id);
+                      if (seasonEps.length === 0) return null;
+                      const seaLabel = `${sea.seriesTitle} (S${sea.seasonNumber})`;
+                      return (
+                        <div
+                          key={`ep-grp-${sea.id}`}
+                          className="rounded-xl border border-[#d4af37]/30 bg-[#0d0a16] p-3"
+                        >
+                          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-2">
+                            <div className="flex items-center gap-2.5">
+                              <AdminThumb srcRef={sea.poster} className="h-10 w-7 shrink-0" />
+                              <div>
+                                <div className="text-sm font-extrabold text-white">
+                                  {sea.seriesTitle}
+                                </div>
+                                <div className="text-xs text-[#d4af37]">
+                                  Season {sea.seasonNumber} · {seasonEps.length}{' '}
+                                  {seasonEps.length === 1 ? 'Episode' : 'Episodes'}
+                                </div>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!episodeUploadInProgress) {
+                                  setEditEpisodeId('');
+                                  setEpisodeTitle('');
+                                  setEpisodeNumber(getNextEpisodeNumber(sea.id));
+                                }
+                                setEpisodeSeasonId(sea.id);
+                                episodeBoxRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                              }}
+                              className="min-h-[34px] rounded-md border border-[#d4af37]/70 bg-[#6a0dad]/80 px-3 py-1 text-[11px] font-extrabold text-[#f0cf65] hover:bg-[#6a0dad]"
+                            >
+                              + Add Episode
+                            </button>
+                          </div>
+                          <div className="space-y-2">
+                            {seasonEps.map((ep) => renderEpisodeRow(ep, seaLabel))}
+                          </div>
+                        </div>
+                      );
+                    })}
+
+                    {orphanedEps.length > 0 && (
+                      <div className="rounded-xl border border-rose-500/35 bg-[#120a10] p-3">
+                        <div className="mb-2 text-xs font-extrabold text-rose-300">
+                          Unassigned / Unknown Season ({orphanedEps.length})
+                        </div>
+                        <div className="space-y-2">
+                          {orphanedEps.map((ep) => renderEpisodeRow(ep, 'Unknown Season'))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           </div>
         </div>
