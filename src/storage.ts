@@ -432,7 +432,7 @@ export function hasUserVvipAccess(
 ): boolean {
   if (isAdmin || user?.role === 'admin') return true;
   if (!user || !user.subscribed || Number(user.expiry || 0) <= Date.now()) return false;
-  return String(user.plan || '').toLowerCase().includes('vvip');
+  return true;
 }
 
 const LEGACY_R2_MEDIA_MAP: Record<string, string> = {

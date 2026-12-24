@@ -344,24 +344,11 @@ export const PlansModal: React.FC<PlansModalProps> = ({
     <ModalShell
       open={open}
       onClose={onClose}
-      title={requiresVvip ? 'Upgrade to VVIP' : 'Choose Subscription Plan'}
+      title="Choose Subscription Plan"
       maxWidthClass="max-w-[780px]"
     >
-      {requiresVvip && (
-        <div className="mb-4 flex items-start gap-3 rounded-xl border-2 border-[#f59e0b] bg-gradient-to-r from-[#451a03] via-[#271104] to-[#110e1a] p-3.5">
-          <Crown className="mt-0.5 h-5 w-5 shrink-0 text-[#fbbf24]" />
-          <div>
-            <div className="font-display text-sm font-black text-[#fde68a]">
-              Upgrade to VVIP Required
-            </div>
-            <p className="mt-0.5 text-xs text-amber-100/85">
-              VVIP Only &amp; VVIP Exclusive movies require the VVIP Plan. Regular VIP plans cannot open VVIP movies.
-            </p>
-          </div>
-        </div>
-      )}
       <p className="mb-4 text-sm text-white/85">
-        One subscription unlocks the <span className="font-bold text-[#f0cf65]">WHOLE site</span> (all movies, series &amp; Live TV; VVIP Plan unlocks VVIP Exclusive titles too). Pay with{' '}
+        Any subscription plan unlocks the <span className="font-bold text-[#f0cf65]">WHOLE site</span> (all movies, series, VVIP titles &amp; Live TV). Pay with{' '}
         <span className="font-bold text-teal-300">GosentePay</span> (Mobile Money instant prompt) or{' '}
         <span className="font-bold text-emerald-300">Pesapal</span> (Card / Visa / Mastercard / Airtel Money · instant auto-unlock).
       </p>
@@ -369,7 +356,6 @@ export const PlansModal: React.FC<PlansModalProps> = ({
         {plans.map((planItem, idx) => {
           const isVvipPlan = planItem.name.toLowerCase().includes('vvip');
           const isFeatured = isVvipPlan || (idx === plans.length - 1 && plans.length > 1);
-          const lockedOutByVvip = requiresVvip && !isVvipPlan;
           return (
             <div
               key={planItem.id}
@@ -379,7 +365,7 @@ export const PlansModal: React.FC<PlansModalProps> = ({
                   : isFeatured
                     ? 'border-[#d4af37] bg-gradient-to-b from-[#6a0dad]/40 to-[#110e1a]'
                     : 'border-[#6a0dad] bg-[#0b0912]'
-              } ${lockedOutByVvip ? 'opacity-65' : ''}`}
+              }`}
             >
               <div className="flex items-center justify-between gap-2">
                 <div
@@ -397,8 +383,7 @@ export const PlansModal: React.FC<PlansModalProps> = ({
                 UGX {Number(planItem.price).toLocaleString()}
               </div>
               <p className="text-xs leading-relaxed text-white/80">
-                {planItem.days} {planItem.days === 1 ? 'Day' : 'Days'}{' '}
-                {isVvipPlan ? 'VVIP + Full Site Access.' : 'access to whole site.'}
+                {planItem.days} {planItem.days === 1 ? 'Day' : 'Days'} access to whole site.
               </p>
               <button
                 type="button"
@@ -415,7 +400,7 @@ export const PlansModal: React.FC<PlansModalProps> = ({
                     : 'bg-gradient-to-r from-[#d4af37] to-[#f0cf65]'
                 }`}
               >
-                {isVvipPlan && requiresVvip ? 'Upgrade to VVIP' : 'Choose Plan'}
+                Choose Plan
               </button>
             </div>
           );
@@ -1104,36 +1089,20 @@ export const VipPaymentPopupModal: React.FC<VipPaymentPopupModalProps> = ({
     <ModalShell
       open={open}
       onClose={onClose}
-      title={requiresVvip ? 'Upgrade to VVIP' : 'Subscription Required'}
+      title="Subscription Required"
       maxWidthClass="max-w-[580px]"
     >
       <div className="space-y-4">
-        <div
-          className={`flex items-start gap-3 rounded-xl border-2 p-4 ${
-            requiresVvip
-              ? 'border-[#f59e0b] bg-gradient-to-br from-[#451a03] via-[#1f1006] to-[#0b0812]'
-              : 'border-[#d4af37] bg-gradient-to-br from-[#2a0c4a] via-[#170b28] to-[#0b0812]'
-          }`}
-        >
-          <div
-            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-black shadow ${
-              requiresVvip
-                ? 'bg-gradient-to-br from-[#f59e0b] to-[#fde68a]'
-                : 'bg-gradient-to-br from-[#d4af37] to-[#f0cf65]'
-            }`}
-          >
+        <div className="flex items-start gap-3 rounded-xl border-2 border-[#d4af37] bg-gradient-to-br from-[#2a0c4a] via-[#170b28] to-[#0b0812] p-4">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#d4af37] to-[#f0cf65] text-black shadow">
             <Crown className="h-5 w-5" />
           </div>
           <div>
             <div className="font-display text-sm font-black text-[#f0cf65] sm:text-base">
-              {requiresVvip
-                ? `Upgrade to VVIP${itemTitle ? ` for "${itemTitle}"` : ''}`
-                : 'Subscribe to unlock the WHOLE site'}
+              {itemTitle ? `Unlock "${itemTitle}"` : 'Subscribe to unlock the WHOLE site'}
             </div>
             <p className="mt-1 text-xs font-medium text-white/85">
-              {requiresVvip
-                ? 'VVIP Only & VVIP Exclusive movies are reserved for VVIP members. Choose the VVIP plan below to unlock immediately.'
-                : 'One plan gives you unlimited access to all movies, series & Live TV. Pay fast with GosentePay or Pesapal (auto-unlock 24/7).'}
+              Choose any plan below to unlock all movies, series, VVIP titles &amp; Live TV. Pay fast with GosentePay or Pesapal (auto-unlock 24/7).
             </p>
           </div>
         </div>
@@ -1146,22 +1115,18 @@ export const VipPaymentPopupModal: React.FC<VipPaymentPopupModalProps> = ({
             {plans.map((planItem) => {
               const isSelected = activePlan?.id === planItem.id;
               const isVvipPlan = planItem.name.toLowerCase().includes('vvip');
-              const disabledNonVvip = requiresVvip && !isVvipPlan;
               return (
                 <button
                   key={planItem.id}
                   type="button"
-                  onClick={() => {
-                    if (!disabledNonVvip) setSelectedPlanId(planItem.id);
-                  }}
-                  disabled={disabledNonVvip}
+                  onClick={() => setSelectedPlanId(planItem.id)}
                   className={`flex flex-col items-start rounded-xl border-2 p-3 text-left transition-all ${
                     isSelected
                       ? isVvipPlan
                         ? 'border-[#f59e0b] bg-[#78350f]/50 shadow-lg'
                         : 'border-[#d4af37] bg-[#6a0dad]/40 shadow-lg'
                       : 'border-[#6a0dad]/50 bg-[#0b0912] hover:border-[#d4af37]/60'
-                  } ${disabledNonVvip ? 'cursor-not-allowed opacity-40' : ''}`}
+                  }`}
                 >
                   <div className="flex w-full items-center justify-between gap-1">
                     <span
@@ -1179,8 +1144,7 @@ export const VipPaymentPopupModal: React.FC<VipPaymentPopupModalProps> = ({
                     UGX {Number(planItem.price).toLocaleString()}
                   </div>
                   <div className="mt-0.5 text-[11px] font-medium text-white/75">
-                    {planItem.days} {planItem.days === 1 ? 'Day' : 'Days'}{' '}
-                    {isVvipPlan ? 'VVIP Exclusive + Full Site' : 'Full Site Access'}
+                    {planItem.days} {planItem.days === 1 ? 'Day' : 'Days'} Full Site Access
                   </div>
                 </button>
               );
@@ -1638,11 +1602,7 @@ export const MovieDetailsModal: React.FC<MovieDetailsModalProps> = ({
                               }}
                               className="min-h-[36px] rounded-lg bg-gradient-to-r from-[#facc15] to-[#f59e0b] px-3.5 py-1.5 text-xs font-black text-black"
                             >
-                              {isVvipLocked
-                                ? 'Upgrade to VVIP'
-                                : isVipLocked
-                                  ? 'Unlock Full Movie'
-                                  : 'Download Full Movie'}
+                              {isVipLocked ? 'Unlock Full Movie' : 'Download Full Movie'}
                             </button>
                           </div>
                         </div>
@@ -1710,11 +1670,9 @@ export const MovieDetailsModal: React.FC<MovieDetailsModalProps> = ({
                     <Download className="h-4 w-4" />
                   )}
                   <span>
-                    {isVvipLocked
-                      ? 'Upgrade to VVIP'
-                      : isVipLocked
-                        ? 'VIP · Pay to Download'
-                        : `Download (${selectedQuality})`}
+                    {isVipLocked
+                      ? 'Subscribe to Download'
+                      : `Download (${selectedQuality})`}
                   </span>
                 </button>
                 <button
@@ -1736,7 +1694,7 @@ export const MovieDetailsModal: React.FC<MovieDetailsModalProps> = ({
                     <Play className="h-4 w-4 fill-current" />
                   )}
                   <span>
-                    {isVvipLocked ? 'Upgrade to VVIP' : isVipLocked ? 'VIP · Pay to Watch' : 'Watch Now'}
+                    {isVipLocked ? 'Subscribe to Watch' : 'Watch Now'}
                   </span>
                 </button>
               </div>

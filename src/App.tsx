@@ -1584,13 +1584,11 @@ export default function App() {
     }
 
     if (presigned.status === 401 || presigned.status === 403) {
-      setVipPopupRequiresVvip(Boolean(presigned.requiresVvip));
+      setVipPopupRequiresVvip(false);
       setVipPopupTitle(itemTitle || fileName);
       setVipPopupOpen(true);
       showToast(
-        presigned.requiresVvip
-          ? 'VVIP Only: Upgrade to VVIP plan to download.'
-          : presigned.error || 'Pay to Download — Choose a subscription plan.'
+        presigned.error || 'Pay to Download — Choose any subscription plan to unlock.'
       );
       return;
     }
@@ -1617,16 +1615,6 @@ export default function App() {
       switchView('profile');
       return false;
     }
-    if (isVvipPoster && !hasVvipAccess) {
-      if (targetMedia) {
-        setPendingTargetMedia(targetMedia);
-      }
-      setVipPopupRequiresVvip(true);
-      setVipPopupTitle(itemTitle);
-      setVipPopupOpen(true);
-      showToast('VVIP Only! Upgrade to VVIP plan to unlock.');
-      return false;
-    }
     if (!isSubscribed) {
       if (targetMedia) {
         setPendingTargetMedia(targetMedia);
@@ -1638,7 +1626,7 @@ export default function App() {
         showToast('Payment pending confirmation — pay with GosentePay or Pesapal to unlock automatically.');
         return false;
       }
-      if (isVipPoster) {
+      if (isVipPoster || isVvipPoster) {
         setVipPopupTitle(itemTitle);
         setVipPopupOpen(true);
       } else {
@@ -2814,13 +2802,7 @@ export default function App() {
         }}
         onRequireVipPay={() => {
           const title = activePlayerMedia?.title;
-          const m = activePlayerMedia?.itemId
-            ? state.movies.find((x) => x.id === activePlayerMedia.itemId)
-            : undefined;
-          const s = activePlayerMedia?.seasonId
-            ? state.seasons.find((x) => x.id === activePlayerMedia.seasonId)
-            : undefined;
-          setVipPopupRequiresVvip(Boolean((m && isVvipItem(m)) || (s && isVvipItem(s))));
+          setVipPopupRequiresVvip(false);
           setActivePlayerMedia(null);
           setVipPopupTitle(title);
           setVipPopupOpen(true);

@@ -4158,23 +4158,8 @@ export function createApiRouter(): express.Router {
             res,
             {
               ok: false,
-              requiresVvip: isItemVvip,
-              error: isItemVvip
-                ? 'Upgrade to VVIP to watch or download VVIP Exclusive movies.'
-                : 'Pay to Download: Please subscribe to download.',
-            },
-            403
-          );
-          return;
-        }
-        if (isItemVvip && activePr && !String(activePr.plan || '').toLowerCase().includes('vvip')) {
-          sendJson(
-            req,
-            res,
-            {
-              ok: false,
-              requiresVvip: true,
-              error: 'Upgrade to VVIP: This movie is VVIP Only.',
+              requiresVvip: false,
+              error: 'Pay to Download: Please subscribe to any plan to unlock.',
             },
             403
           );
