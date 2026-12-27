@@ -1648,9 +1648,9 @@ export interface AdminIntegrationsView {
     configured: boolean;
   };
   instapay: {
-    apiKey: string;
-    hasApiSecret: boolean;
-    apiSecretMasked: string;
+    hasApiKey: boolean;
+    apiKeyMasked: string;
+    externalMerchantId: string;
     hasSigningKey: boolean;
     signingKeyMasked: string;
     callbackUrl: string;
@@ -1671,13 +1671,13 @@ export interface AdminIntegrationsView {
 }
 
 const DEFAULT_INSTAPAY_VIEW = {
-  apiKey: '',
-  hasApiSecret: false,
-  apiSecretMasked: '',
+  hasApiKey: false,
+  apiKeyMasked: '',
+  externalMerchantId: '',
   hasSigningKey: false,
   signingKeyMasked: '',
-  callbackUrl: 'https://vjemma.site/api/instapay/callback',
-  baseUrl: 'https://sandbox-api.govbill.ug/v1',
+  callbackUrl: 'https://vjemma.site/api/intesapay/callback',
+  baseUrl: 'https://api-test.intesapay.io',
   mode: 'test' as const,
   configured: false,
 };
@@ -1822,7 +1822,7 @@ export async function testR2S3Settings(input: {
 
 export async function saveInstaPaySettings(input: {
   apiKey: string;
-  apiSecret: string;
+  externalMerchantId: string;
   signingKey: string;
   callbackUrl: string;
   baseUrl: string;
@@ -1844,7 +1844,7 @@ export async function saveInstaPaySettings(input: {
     if (!res.ok || !parsed.ok) {
       return {
         ok: false,
-        error: parsed.error || `Failed to save InstaPay settings (HTTP ${res.status}).`,
+        error: parsed.error || `Failed to save IntesaPay settings (HTTP ${res.status}).`,
       };
     }
     return {
@@ -1862,14 +1862,14 @@ export async function saveInstaPaySettings(input: {
   } catch (err) {
     return {
       ok: false,
-      error: err instanceof Error ? err.message : 'Could not save InstaPay settings.',
+      error: err instanceof Error ? err.message : 'Could not save IntesaPay settings.',
     };
   }
 }
 
 export async function testInstaPaySettings(input: {
   apiKey: string;
-  apiSecret: string;
+  externalMerchantId: string;
   signingKey: string;
   callbackUrl: string;
   baseUrl: string;
@@ -1898,13 +1898,13 @@ export async function testInstaPaySettings(input: {
     if (!res.ok || !parsed.ok) {
       return {
         ok: false,
-        error: parsed.error || `InstaPay connection test failed (HTTP ${res.status}).`,
+        error: parsed.error || `IntesaPay connection test failed (HTTP ${res.status}).`,
         details: parsed.details,
       };
     }
     return {
       ok: true,
-      message: parsed.message || 'InstaPay Connected - Working',
+      message: parsed.message || 'IntesaPay Connected - Working',
       details: parsed.details,
       data: parsed.r2
         ? {

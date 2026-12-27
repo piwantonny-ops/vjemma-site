@@ -992,6 +992,7 @@ function emptyIntegrationsConfig(): IntegrationsConfig {
     },
     instapay: {
       apiKey: '',
+      externalMerchantId: '',
       apiSecret: '',
       signingKey: '',
       callbackUrl: DEFAULT_INSTAPAY_CALLBACK_URL,
@@ -1128,9 +1129,12 @@ async function readIntegrationsConfig(bypassCache = false): Promise<Integrations
     },
     instapay: {
       apiKey: String(ip.apiKey || '').trim(),
+      externalMerchantId: String(ip.externalMerchantId || '').trim(),
       apiSecret: String(ip.apiSecret || '').trim(),
       signingKey: String(ip.signingKey || '').trim(),
-      callbackUrl: String(ip.callbackUrl || DEFAULT_INSTAPAY_CALLBACK_URL).trim(),
+      callbackUrl: normalizeInstaPayCallbackDisplay(
+        ip.callbackUrl || DEFAULT_INSTAPAY_CALLBACK_URL
+      ),
       baseUrl: ipBaseCheck.ok ? ipBaseCheck.displayUrl : getDefaultInstaPayBaseUrl(ipMode),
       mode: ipMode,
     },
@@ -2212,7 +2216,11 @@ export function createApiRouter(): express.Router {
       next();
       return;
     }
-    if (req.path === '/instapay/callback' || req.path === '/gosentepay/callback') {
+    if (
+      req.path === '/intesapay/callback' ||
+      req.path === '/instapay/callback' ||
+      req.path === '/gosentepay/callback'
+    ) {
       next();
       return;
     }
@@ -2261,18 +2269,20 @@ export function createApiRouter(): express.Router {
   });
 
   router.use((req: ExpressRequest, _res: ExpressResponse, next: NextFunction) => {
-    const reqAny = req as unknown as { body?: unknown; _body?: boolean };
+    const reqAny = req as unknown as { body?: unknown; _body?: boolean; rawBody?: string };
     if (reqAny.body !== undefined) {
       if (typeof reqAny.body === 'string') {
+        reqAny.rawBody = reqAny.body;
         try {
           reqAny.body = reqAny.body.trim() ? JSON.parse(reqAny.body) : {};
         } catch {
           reqAny.body = {};
         }
       } else if (Buffer.isBuffer(reqAny.body)) {
+        const text = reqAny.body.toString('utf8');
+        reqAny.rawBody = text;
         try {
-          const text = reqAny.body.toString('utf8').trim();
-          reqAny.body = text ? JSON.parse(text) : {};
+          reqAny.body = text.trim() ? JSON.parse(text) : {};
         } catch {
           reqAny.body = {};
         }
@@ -2282,7 +2292,16 @@ export function createApiRouter(): express.Router {
     next();
   });
 
-  router.use(express.json({ limit: '6mb' }));
+  router.use(
+    express.json({
+      limit: '6mb',
+      verify: (req, _res, buf) => {
+        if (buf && buf.length > 0) {
+          (req as unknown as { rawBody?: string }).rawBody = buf.toString('utf8');
+        }
+      },
+    })
+  );
 
   router.get('/', (req: ExpressRequest, res: ExpressResponse) => {
     sendJson(req, res, { ok: true, service: 'vjemma-api' });
@@ -3270,7 +3289,7 @@ export function createApiRouter(): express.Router {
           {
             ok: false,
             error:
-              'Direct payment self-submission is disabled. Use GosentePay or InstaPay checkout, or contact Admin for manual activation.',
+              'Direct payment self-submission is disabled. Use GosentePay or IntesaPay checkout, or contact Admin for manual activation.',
           },
           401
         );
@@ -3449,7 +3468,7 @@ export function createApiRouter(): express.Router {
             status: 'failed',
             error:
               settled.message ||
-              'Your InstaPay transaction was cancelled or failed on your phone. Please try again.',
+              'Your IntesaPay transaction was cancelled or failed on your phone. Please try again.',
           });
           return;
         }
@@ -4741,15 +4760,15 @@ export function createApiRouter(): express.Router {
         configured: !validateR2Config(cfg.r2),
       },
       instapay: {
-        apiKey: cfg.instapay.apiKey,
-        hasApiSecret: Boolean(cfg.instapay.apiSecret),
-        apiSecretMasked: maskSecretHint(cfg.instapay.apiSecret),
+        hasApiKey: Boolean(cfg.instapay.apiKey),
+        apiKeyMasked: maskSecretHint(cfg.instapay.apiKey),
+        externalMerchantId: cfg.instapay.externalMerchantId || '',
         hasSigningKey: Boolean(cfg.instapay.signingKey),
         signingKeyMasked: maskSecretHint(cfg.instapay.signingKey),
         callbackUrl: cfg.instapay.callbackUrl || DEFAULT_INSTAPAY_CALLBACK_URL,
         baseUrl: cfg.instapay.baseUrl || getDefaultInstaPayBaseUrl(ipMode),
         mode: ipMode,
-        configured: !validateInstaPayConfig(cfg.instapay, { requireSecret: true }),
+        configured: !validateInstaPayConfig(cfg.instapay),
       },
       gosentepay: {
         apiKey: cfg.gosentepay.apiKey,
@@ -4878,10 +4897,13 @@ export function createApiRouter(): express.Router {
     }
 
     const nextInstaPay: InstaPayConfig = {
-      apiKey: String(body.apiKey ?? existing.instapay.apiKey ?? '').trim(),
-      apiSecret: isMaskedSecretInput(body.apiSecret)
-        ? existing.instapay.apiSecret || ''
-        : String(body.apiSecret).trim(),
+      apiKey: isMaskedSecretInput(body.apiKey)
+        ? existing.instapay.apiKey || ''
+        : String(body.apiKey).trim(),
+      externalMerchantId: String(
+        body.externalMerchantId ?? existing.instapay.externalMerchantId ?? ''
+      ).trim(),
+      apiSecret: existing.instapay.apiSecret || '',
       signingKey: isMaskedSecretInput(body.signingKey)
         ? existing.instapay.signingKey || ''
         : String(body.signingKey).trim(),
@@ -4893,7 +4915,7 @@ export function createApiRouter(): express.Router {
       mode: nextMode,
     };
 
-    const validationErr = validateInstaPayConfig(nextInstaPay, { requireSecret: false });
+    const validationErr = validateInstaPayConfig(nextInstaPay);
     if (validationErr) {
       sendJson(req, res, { ok: false, error: validationErr }, 400);
       return;
@@ -4906,12 +4928,12 @@ export function createApiRouter(): express.Router {
     };
     const saved = await writeIntegrationsConfig(nextCfg);
     if (!saved) {
-      sendJson(req, res, { ok: false, error: 'Could not persist InstaPay settings.' }, 500);
+      sendJson(req, res, { ok: false, error: 'Could not persist IntesaPay settings.' }, 500);
       return;
     }
     sendJson(req, res, {
       ok: true,
-      message: 'InstaPay settings saved securely.',
+      message: 'IntesaPay settings saved securely.',
       ...buildSafeIntegrationsView(nextCfg),
     });
   });
@@ -4934,10 +4956,13 @@ export function createApiRouter(): express.Router {
     }
 
     const candidate: InstaPayConfig = {
-      apiKey: String(body.apiKey ?? existing.instapay.apiKey ?? '').trim(),
-      apiSecret: isMaskedSecretInput(body.apiSecret)
-        ? existing.instapay.apiSecret || ''
-        : String(body.apiSecret).trim(),
+      apiKey: isMaskedSecretInput(body.apiKey)
+        ? existing.instapay.apiKey || ''
+        : String(body.apiKey).trim(),
+      externalMerchantId: String(
+        body.externalMerchantId ?? existing.instapay.externalMerchantId ?? ''
+      ).trim(),
+      apiSecret: existing.instapay.apiSecret || '',
       signingKey: isMaskedSecretInput(body.signingKey)
         ? existing.instapay.signingKey || ''
         : String(body.signingKey).trim(),
@@ -5565,11 +5590,12 @@ export function createApiRouter(): express.Router {
     }
 
     const cfg = await readIntegrationsConfig(true);
-    if (validateInstaPayConfig(cfg.instapay, { requireSecret: true })) {
-      return { ok: false, approved: false, failed: false, row: existing, message: 'InstaPay not configured.' };
+    if (validateInstaPayConfig(cfg.instapay)) {
+      return { ok: false, approved: false, failed: false, row: existing, message: 'IntesaPay not configured.' };
     }
 
-    const lookupRef = existing.instaPayRef || existing.ref || existing.id;
+    const lookupRef =
+      existing.instaPayTransactionId || existing.instaPayRef || existing.ref || existing.id;
     const check = await checkInstaPayTransactionStatus(cfg.instapay, lookupRef);
 
     if (check.verified && check.completed) {
@@ -5608,7 +5634,7 @@ export function createApiRouter(): express.Router {
         approved: true,
         failed: false,
         row: updatedRow,
-        message: 'InstaPay payment confirmed automatically!',
+        message: 'IntesaPay payment confirmed automatically!',
       };
     }
 
@@ -5618,7 +5644,7 @@ export function createApiRouter(): express.Router {
         ok: true,
         approved: false,
         failed: true,
-        message: 'Your InstaPay transaction was cancelled or failed on your phone. Please try again.',
+        message: 'Your IntesaPay transaction was cancelled or failed on your phone. Please try again.',
       };
     }
 
@@ -5631,17 +5657,17 @@ export function createApiRouter(): express.Router {
     };
   }
 
-  async function signInstaPayCallbackRef(apiSecret: string, ref: string): Promise<string> {
+  async function signInstaPayCallbackRef(apiKey: string, ref: string): Promise<string> {
     const serverSecret = await getSharedSessionSecretBytes();
     return crypto
-      .createHmac('sha256', Buffer.concat([serverSecret, Buffer.from(`:${apiSecret}`, 'utf8')]))
-      .update(`instapay:${ref}`, 'utf8')
+      .createHmac('sha256', Buffer.concat([serverSecret, Buffer.from(`:${apiKey}`, 'utf8')]))
+      .update(`intesapay:${ref}`, 'utf8')
       .digest('hex');
   }
 
   router.get('/instapay/public-status', async (req: ExpressRequest, res: ExpressResponse) => {
     const cfg = await readIntegrationsConfig(false);
-    const enabled = !validateInstaPayConfig(cfg.instapay, { requireSecret: true });
+    const enabled = !validateInstaPayConfig(cfg.instapay);
     sendJson(req, res, {
       ok: true,
       enabled,
@@ -5726,14 +5752,14 @@ export function createApiRouter(): express.Router {
           : serverAmount;
 
       const cfg = await readIntegrationsConfig(true);
-      const cfgErr = validateInstaPayConfig(cfg.instapay, { requireSecret: true });
+      const cfgErr = validateInstaPayConfig(cfg.instapay);
       if (cfgErr) {
         sendJson(
           req,
           res,
           {
             ok: false,
-            error: 'InstaPay is not configured yet in Admin Settings. Save API Key and API Secret first, or pay with GosentePay.',
+            error: 'IntesaPay is not configured yet in Admin Settings. Save your IntesaPay API Key first, or pay with GosentePay.',
           },
           400
         );
@@ -5752,16 +5778,16 @@ export function createApiRouter(): express.Router {
       });
       const shortRef = generateShortPaymentRef(existingRows);
       const rowId = crypto.randomUUID();
-      const instaPayRef = `IP-${Date.now()}-${shortRef}`;
+      const instaPayRef = `ISP-${Date.now()}-${shortRef}`;
       const resolvedEmail =
         cleanEmail || `${normalizedPhone.replace(/[^a-zA-Z0-9]/g, '') || 'fan'}@vjemma.site`;
 
-      const sig = await signInstaPayCallbackRef(cfg.instapay.apiSecret, instaPayRef);
+      const sig = await signInstaPayCallbackRef(cfg.instapay.apiKey, instaPayRef);
       const origin = getRequestOrigin(req);
       const isLocalOrigin = /:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(origin);
       const callbackBase =
         origin && !isLocalOrigin
-          ? `${origin}/api/instapay/callback`
+          ? `${origin}/api/intesapay/callback`
           : normalizeInstaPayCallbackDisplay(cfg.instapay.callbackUrl);
       const sep = callbackBase.includes('?') ? '&' : '?';
       const signedCallbackUrl = `${callbackBase}${sep}sig=${encodeURIComponent(sig)}`;
@@ -5839,7 +5865,7 @@ export function createApiRouter(): express.Router {
         res,
         {
           ok: false,
-          error: err instanceof Error ? err.message : 'Could not initiate InstaPay payment.',
+          error: err instanceof Error ? err.message : 'Could not initiate IntesaPay payment.',
         },
         400
       );
@@ -5848,7 +5874,7 @@ export function createApiRouter(): express.Router {
 
   const handleInstaPayCallback = async (req: ExpressRequest, res: ExpressResponse) => {
     if (req.method.toUpperCase() === 'GET') {
-      sendJson(req, res, { ok: true, service: 'instapay-callback', domain: 'vjemma.site' });
+      sendJson(req, res, { ok: true, service: 'intesapay-callback', domain: 'vjemma.site' });
       return;
     }
 
@@ -5858,18 +5884,30 @@ export function createApiRouter(): express.Router {
       const nestedData =
         rawBodyObj.data && typeof rawBodyObj.data === 'object'
           ? (rawBodyObj.data as Record<string, unknown>)
-          : {};
-      const rawBodyStr = JSON.stringify(rawBodyObj);
+          : rawBodyObj.payment && typeof rawBodyObj.payment === 'object'
+            ? (rawBodyObj.payment as Record<string, unknown>)
+            : {};
+      const capturedRawBody = (req as unknown as { rawBody?: string }).rawBody;
+      const rawBodyStr =
+        typeof capturedRawBody === 'string' && capturedRawBody.length > 0
+          ? capturedRawBody
+          : JSON.stringify(rawBodyObj);
+
+      const eventType = String(rawBodyObj.event || rawBodyObj.type || '').trim().toLowerCase();
 
       const ref = String(
-        nestedData.merchantRef ||
+        nestedData.reference ||
+          rawBodyObj.reference ||
+          nestedData.paymentReference ||
+          rawBodyObj.paymentReference ||
+          nestedData.idempotencyKey ||
+          rawBodyObj.idempotencyKey ||
+          nestedData.merchantRef ||
           rawBodyObj.merchantRef ||
           nestedData.merchant_reference ||
           rawBodyObj.merchant_reference ||
           nestedData.ref ||
           rawBodyObj.ref ||
-          nestedData.reference ||
-          rawBodyObj.reference ||
           req.query.ref ||
           ''
       ).trim();
@@ -5877,6 +5915,8 @@ export function createApiRouter(): express.Router {
       const statusRaw = String(
         nestedData.status ||
           rawBodyObj.status ||
+          nestedData.paymentStatus ||
+          rawBodyObj.paymentStatus ||
           nestedData.transactionStatus ||
           rawBodyObj.transactionStatus ||
           nestedData.transaction_status ||
@@ -5889,7 +5929,11 @@ export function createApiRouter(): express.Router {
         .toLowerCase();
 
       const txId = String(
-        nestedData.transactionId ||
+        nestedData.reference ||
+          rawBodyObj.reference ||
+          nestedData.paymentId ||
+          rawBodyObj.paymentId ||
+          nestedData.transactionId ||
           rawBodyObj.transactionId ||
           nestedData.transaction_id ||
           rawBodyObj.transaction_id ||
@@ -5913,9 +5957,12 @@ export function createApiRouter(): express.Router {
         (r) =>
           (ref &&
             ((r.instaPayRef && r.instaPayRef === ref) ||
+              (r.instaPayTransactionId && r.instaPayTransactionId === ref) ||
               r.id === ref ||
               (r.ref && r.ref === ref))) ||
-          (txId && r.instaPayTransactionId && r.instaPayTransactionId === txId)
+          (txId &&
+            ((r.instaPayTransactionId && r.instaPayTransactionId === txId) ||
+              (r.instaPayRef && r.instaPayRef === txId)))
       );
 
       if (idx === -1) {
@@ -5936,13 +5983,15 @@ export function createApiRouter(): express.Router {
       }
 
       const cfg = await readIntegrationsConfig(true);
-      const lookupRef = existing.instaPayRef || ref;
+      const lookupRef = existing.instaPayTransactionId || existing.instaPayRef || ref;
 
-      // Verify webhook signature (header HMAC using signingKey OR signed callback ref) OR live enquiry
+      // Verify webhook signature (header HMAC using whsec_ signingKey OR signed callback ref) OR live GET /api/v1/payments/{ref}
       const headerSig = String(
-        req.headers['x-instapay-signature'] ||
+        req.headers['x-intesapay-signature'] ||
+          req.headers['intesapay-signature'] ||
           req.headers['x-webhook-signature'] ||
           req.headers['x-signature'] ||
+          req.headers['x-instapay-signature'] ||
           ''
       ).trim();
 
@@ -5952,8 +6001,11 @@ export function createApiRouter(): express.Router {
       }
       if (!sigVerified) {
         const sigParam = String(req.query.sig || rawBodyObj.sig || '').trim();
-        if (sigParam && cfg.instapay.apiSecret) {
-          const expectedSig = await signInstaPayCallbackRef(cfg.instapay.apiSecret, lookupRef);
+        if (sigParam && cfg.instapay.apiKey) {
+          const expectedSig = await signInstaPayCallbackRef(
+            cfg.instapay.apiKey,
+            existing.instaPayRef || lookupRef
+          );
           sigVerified = timingSafeEqualStrings(sigParam, expectedSig);
         }
       }
@@ -5964,7 +6016,7 @@ export function createApiRouter(): express.Router {
       let upstreamCurrency = 'UGX';
       let upstreamTxId = txId;
 
-      if (!validateInstaPayConfig(cfg.instapay, { requireSecret: true })) {
+      if (!validateInstaPayConfig(cfg.instapay)) {
         try {
           const check = await checkInstaPayTransactionStatus(cfg.instapay, lookupRef);
           if (check.verified) {
@@ -5983,7 +6035,10 @@ export function createApiRouter(): express.Router {
         statusRaw === 'successful' ||
         statusRaw === 'completed' ||
         statusRaw === 'success' ||
-        statusRaw === 'paid';
+        statusRaw === 'paid' ||
+        eventType === 'payment.succeeded' ||
+        eventType === 'payment.successful' ||
+        eventType === 'payment.completed';
 
       const verifiedSuccess =
         upstreamCompleted || (sigVerified && isCallbackSuccessful && !upstreamFailed);
@@ -5993,7 +6048,7 @@ export function createApiRouter(): express.Router {
           sendJson(req, res, { ok: false, approved: false, error: 'Webhook verification failed.' }, 403);
           return;
         }
-        sendJson(req, res, { ok: true, approved: false, status: statusRaw || 'pending' });
+        sendJson(req, res, { ok: true, approved: false, status: statusRaw || eventType || 'pending' });
         return;
       }
 
@@ -6048,13 +6103,15 @@ export function createApiRouter(): express.Router {
         res,
         {
           ok: false,
-          error: err instanceof Error ? err.message : 'InstaPay callback error.',
+          error: err instanceof Error ? err.message : 'IntesaPay callback error.',
         },
         400
       );
     }
   };
 
+  router.get('/intesapay/callback', handleInstaPayCallback);
+  router.post('/intesapay/callback', handleInstaPayCallback);
   router.get('/instapay/callback', handleInstaPayCallback);
   router.post('/instapay/callback', handleInstaPayCallback);
 
@@ -6071,7 +6128,7 @@ export function createApiRouter(): express.Router {
           ok: false,
           approved: false,
           failed: false,
-          message: err instanceof Error ? err.message : 'Could not verify InstaPay payment.',
+          message: err instanceof Error ? err.message : 'Could not verify IntesaPay payment.',
         },
         400
       );

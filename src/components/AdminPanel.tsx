@@ -315,16 +315,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [r2StatusMsg, setR2StatusMsg] = useState('');
   const [r2StatusOk, setR2StatusOk] = useState<boolean | null>(null);
 
-  /* --- INSTAPAY GATEWAY SETTINGS --- */
+  /* --- INTESAPAY GATEWAY SETTINGS --- */
   const [ipApiKey, setIpApiKey] = useState('');
-  const [ipApiSecret, setIpApiSecret] = useState('');
-  const [ipHasSecret, setIpHasSecret] = useState(false);
-  const [ipSecretMasked, setIpSecretMasked] = useState('');
+  const [ipHasApiKey, setIpHasApiKey] = useState(false);
+  const [ipApiKeyMasked, setIpApiKeyMasked] = useState('');
+  const [ipMerchantId, setIpMerchantId] = useState('');
   const [ipSigningKey, setIpSigningKey] = useState('');
   const [ipHasSigningKey, setIpHasSigningKey] = useState(false);
   const [ipSigningKeyMasked, setIpSigningKeyMasked] = useState('');
-  const [ipCallbackUrl, setIpCallbackUrl] = useState('https://vjemma.site/api/instapay/callback');
-  const [ipBaseUrl, setIpBaseUrl] = useState('https://sandbox-api.govbill.ug/v1');
+  const [ipCallbackUrl, setIpCallbackUrl] = useState('https://vjemma.site/api/intesapay/callback');
+  const [ipBaseUrl, setIpBaseUrl] = useState('https://api-test.intesapay.io');
   const [ipMode, setIpMode] = useState<'test' | 'live'>('test');
   const [ipSaving, setIpSaving] = useState(false);
   const [ipTesting, setIpTesting] = useState(false);
@@ -438,25 +438,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setR2StatusMsg(`Connected to bucket ${r2.bucketName || 'vjemma-movies'}`);
     }
     if (instapay) {
-      setIpApiKey(instapay.apiKey || '');
-      setIpHasSecret(Boolean(instapay.hasApiSecret));
-      setIpSecretMasked(instapay.apiSecretMasked || '');
-      setIpApiSecret(instapay.hasApiSecret ? SECRET_MASK : '');
+      setIpHasApiKey(Boolean(instapay.hasApiKey));
+      setIpApiKeyMasked(instapay.apiKeyMasked || '');
+      setIpApiKey(instapay.hasApiKey ? SECRET_MASK : '');
+      setIpMerchantId(instapay.externalMerchantId || '');
       setIpHasSigningKey(Boolean(instapay.hasSigningKey));
       setIpSigningKeyMasked(instapay.signingKeyMasked || '');
       setIpSigningKey(instapay.hasSigningKey ? SECRET_MASK : '');
-      setIpCallbackUrl(instapay.callbackUrl || 'https://vjemma.site/api/instapay/callback');
+      setIpCallbackUrl(instapay.callbackUrl || 'https://vjemma.site/api/intesapay/callback');
       setIpBaseUrl(
         instapay.baseUrl ||
           (instapay.mode === 'live'
-            ? 'https://ug.api.govbill.africa/v1'
-            : 'https://sandbox-api.govbill.ug/v1')
+            ? 'https://api.intesapay.io'
+            : 'https://api-test.intesapay.io')
       );
       setIpMode(instapay.mode === 'live' ? 'live' : 'test');
-      if (instapay.configured && instapay.hasApiSecret) {
+      if (instapay.configured && instapay.hasApiKey) {
         setIpStatusOk(true);
         setIpStatusMsg(
-          `InstaPay (${instapay.mode === 'live' ? 'Live' : 'Test'}) saved on server.`
+          `IntesaPay (${instapay.mode === 'live' ? 'Live' : 'Test'}) saved on server.`
         );
       }
     }
@@ -2447,7 +2447,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     try {
       const res = await saveInstaPaySettings({
         apiKey: ipApiKey,
-        apiSecret: ipApiSecret,
+        externalMerchantId: ipMerchantId,
         signingKey: ipSigningKey,
         callbackUrl: ipCallbackUrl,
         baseUrl: ipBaseUrl,
@@ -2455,14 +2455,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       });
       if (!res.ok) {
         setIpStatusOk(false);
-        setIpStatusMsg(res.error || 'Could not save InstaPay settings.');
-        onNotify(res.error || 'Could not save InstaPay settings.');
+        setIpStatusMsg(res.error || 'Could not save IntesaPay settings.');
+        onNotify(res.error || 'Could not save IntesaPay settings.');
         return;
       }
       if (res.data?.instapay) {
-        setIpHasSecret(res.data.instapay.hasApiSecret);
-        setIpSecretMasked(res.data.instapay.apiSecretMasked);
-        setIpApiSecret(res.data.instapay.hasApiSecret ? SECRET_MASK : '');
+        setIpHasApiKey(res.data.instapay.hasApiKey);
+        setIpApiKeyMasked(res.data.instapay.apiKeyMasked);
+        setIpApiKey(res.data.instapay.hasApiKey ? SECRET_MASK : '');
+        setIpMerchantId(res.data.instapay.externalMerchantId || '');
         setIpHasSigningKey(res.data.instapay.hasSigningKey);
         setIpSigningKeyMasked(res.data.instapay.signingKeyMasked);
         setIpSigningKey(res.data.instapay.hasSigningKey ? SECRET_MASK : '');
@@ -2471,8 +2472,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         setIpMode(res.data.instapay.mode);
       }
       setIpStatusOk(true);
-      setIpStatusMsg(res.message || 'InstaPay settings saved securely.');
-      onNotify(res.message || 'InstaPay settings saved!');
+      setIpStatusMsg(res.message || 'IntesaPay settings saved securely.');
+      onNotify(res.message || 'IntesaPay settings saved!');
     } finally {
       setIpSaving(false);
     }
@@ -2482,11 +2483,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     if (ipTesting || ipSaving) return;
     setIpTesting(true);
     setIpStatusOk(null);
-    setIpStatusMsg('Testing connection to InstaPay...');
+    setIpStatusMsg('Testing connection to IntesaPay...');
     try {
       const res = await testInstaPaySettings({
         apiKey: ipApiKey,
-        apiSecret: ipApiSecret,
+        externalMerchantId: ipMerchantId,
         signingKey: ipSigningKey,
         callbackUrl: ipCallbackUrl,
         baseUrl: ipBaseUrl,
@@ -2494,15 +2495,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       });
       if (!res.ok) {
         setIpStatusOk(false);
-        const failMsg = res.error || 'InstaPay Not Working - Check Keys';
+        const failMsg = res.error || 'IntesaPay Not Working - Check Keys';
         setIpStatusMsg(failMsg);
         onNotify(failMsg);
         return;
       }
       if (res.data?.instapay) {
-        setIpHasSecret(res.data.instapay.hasApiSecret);
-        setIpSecretMasked(res.data.instapay.apiSecretMasked);
-        setIpApiSecret(res.data.instapay.hasApiSecret ? SECRET_MASK : '');
+        setIpHasApiKey(res.data.instapay.hasApiKey);
+        setIpApiKeyMasked(res.data.instapay.apiKeyMasked);
+        setIpApiKey(res.data.instapay.hasApiKey ? SECRET_MASK : '');
+        setIpMerchantId(res.data.instapay.externalMerchantId || '');
         setIpHasSigningKey(res.data.instapay.hasSigningKey);
         setIpSigningKeyMasked(res.data.instapay.signingKeyMasked);
         setIpSigningKey(res.data.instapay.hasSigningKey ? SECRET_MASK : '');
@@ -2510,7 +2512,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         setIpBaseUrl(res.data.instapay.baseUrl);
         setIpMode(res.data.instapay.mode);
       }
-      const okMsg = res.message || 'InstaPay Connected - Working';
+      const okMsg = res.message || 'IntesaPay Connected - Working';
       setIpStatusOk(true);
       setIpStatusMsg(okMsg);
       onNotify(okMsg);
@@ -3509,7 +3511,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
             {state.users.length === 0 ? (
               <p className="text-xs text-[#b0aab8]">
-                No payment records yet. Verified GosentePay / InstaPay orders and Admin-activated clients appear here newest-first.
+                No payment records yet. Verified GosentePay / IntesaPay orders and Admin-activated clients appear here newest-first.
               </p>
             ) : (
               <div className="space-y-2.5">
@@ -6546,62 +6548,24 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </div>
           </div>
 
-          {/* 2B. INSTAPAY SETTINGS (AUTO-APPROVE PAYMENTS 24/7) */}
+          {/* 2B. INTESAPAY SETTINGS (AUTO-APPROVE PAYMENTS 24/7) */}
           <div className="rounded-xl border-2 border-[#d4af37]/60 bg-[#111018] p-4">
             <h3 className="mb-1 font-display text-base font-extrabold text-[#d4af37]">
-              INSTAPAY SETTINGS (Auto-Approve Payments · MTN / Airtel)
+              INTESAPAY SETTINGS (Auto-Approve Payments · MTN / Airtel)
             </h3>
             <p className="mb-3 text-xs text-[#d3cce0]">
-              Customers can pay via MTN MoMo or Airtel Money using InstaPay and unlock the site automatically 24/7 on webhook confirmation. Secret keys stay encrypted on the server.
+              Sends instant MTN MoMo / Airtel Money prompts through IntesaPay (intesapay.io) and unlocks accounts automatically on webhook confirmation. Your API Key and Signing Secret stay encrypted on the server.
             </p>
             <div className="space-y-3">
-              {/* 1. API Key */}
+              {/* 1. API Key (secret — masked) */}
               <div className="rounded-lg border border-[#6a0dad]/55 bg-[#0a0812] p-3">
                 <div className="mb-1.5 flex items-center justify-between gap-2">
-                  <span className="text-sm font-black text-[#f0cf65]">1. InstaPay API Key</span>
-                  {ipApiKey.trim().length >= 6 ? (
+                  <span className="text-sm font-black text-[#f0cf65]">1. IntesaPay API Key</span>
+                  {ipApiKey.trim().length >= 8 ||
+                  (ipHasApiKey && (!ipApiKey.trim() || ipApiKey.trim() === SECRET_MASK)) ? (
                     <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-400">
                       <CheckCircle2 className="h-4 w-4" />
-                      <span>Entered</span>
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-300/80">
-                      <AlertCircle className="h-4 w-4" />
-                      <span>Required</span>
-                    </span>
-                  )}
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <input
-                    type="text"
-                    value={ipApiKey}
-                    onChange={(e) => {
-                      setIpApiKey(e.target.value);
-                      setIpStatusOk(null);
-                    }}
-                    placeholder="Paste your InstaPay API Key"
-                    className={`${inputCls} min-w-[200px] flex-1`}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => copyAdminText('ip-key', ipApiKey, 'InstaPay API Key')}
-                    className="inline-flex min-h-[42px] shrink-0 items-center gap-1 rounded-lg border border-[#d4af37]/60 bg-[#1a1328] px-3 text-xs font-bold text-[#f0cf65]"
-                  >
-                    {copiedKeyId === 'ip-key' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                    <span>{copiedKeyId === 'ip-key' ? 'Copied' : 'Copy'}</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* 2. API Secret */}
-              <div className="rounded-lg border border-[#6a0dad]/55 bg-[#0a0812] p-3">
-                <div className="mb-1.5 flex items-center justify-between gap-2">
-                  <span className="text-sm font-black text-[#f0cf65]">2. InstaPay API Secret</span>
-                  {ipApiSecret.trim().length >= 6 ||
-                  (ipHasSecret && (!ipApiSecret.trim() || ipApiSecret.trim() === SECRET_MASK)) ? (
-                    <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-400">
-                      <CheckCircle2 className="h-4 w-4" />
-                      <span>{ipHasSecret ? 'Saved on server' : 'Entered'}</span>
+                      <span>{ipHasApiKey ? 'Saved on server' : 'Entered'}</span>
                     </span>
                   ) : (
                     <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-300/80">
@@ -6612,27 +6576,67 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </div>
                 <input
                   type="password"
-                  value={ipApiSecret === ipSecretMasked && ipHasSecret ? SECRET_MASK : ipApiSecret}
+                  value={ipApiKey === ipApiKeyMasked && ipHasApiKey ? SECRET_MASK : ipApiKey}
                   onChange={(e) => {
-                    setIpApiSecret(e.target.value);
+                    setIpApiKey(e.target.value);
                     setIpStatusOk(null);
                   }}
                   placeholder={
-                    ipHasSecret
-                      ? `Saved on server (${SECRET_MASK}) — paste new API Secret to replace`
-                      : 'Paste your InstaPay API Secret (kept on server only)'
+                    ipHasApiKey
+                      ? `Saved on server (${SECRET_MASK}) — paste new intesapay_... key to replace`
+                      : 'Paste your IntesaPay API Key (intesapay_...)'
                   }
                   className={inputCls}
                 />
                 <p className="mt-1.5 text-[11px] text-[#b8b0cc]">
-                  Hidden (**** only). Stored encrypted on the server and never sent to browsers.
+                  Hidden (**** only). Sent as X-API-Key strictly from the server and never exposed to browsers.
                 </p>
               </div>
 
-              {/* 3. Signing Key / Webhook Secret */}
+              {/* 2. Merchant / Account ID */}
               <div className="rounded-lg border border-[#6a0dad]/55 bg-[#0a0812] p-3">
                 <div className="mb-1.5 flex items-center justify-between gap-2">
-                  <span className="text-sm font-black text-[#f0cf65]">3. Signing Key / Webhook Secret</span>
+                  <span className="text-sm font-black text-[#f0cf65]">2. Merchant / Account ID (externalMerchantId)</span>
+                  {ipMerchantId.trim().length >= 3 ? (
+                    <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-400">
+                      <CheckCircle2 className="h-4 w-4" />
+                      <span>Entered</span>
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-white/60">
+                      <span>Recommended</span>
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    type="text"
+                    value={ipMerchantId}
+                    onChange={(e) => {
+                      setIpMerchantId(e.target.value);
+                      setIpStatusOk(null);
+                    }}
+                    placeholder="e.g. acct_... or shop-001"
+                    className={`${inputCls} min-w-[200px] flex-1`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => copyAdminText('ip-mid', ipMerchantId, 'IntesaPay Merchant ID')}
+                    className="inline-flex min-h-[42px] shrink-0 items-center gap-1 rounded-lg border border-[#d4af37]/60 bg-[#1a1328] px-3 text-xs font-bold text-[#f0cf65]"
+                  >
+                    {copiedKeyId === 'ip-mid' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                    <span>{copiedKeyId === 'ip-mid' ? 'Copied' : 'Copy'}</span>
+                  </button>
+                </div>
+                <p className="mt-1.5 text-[11px] text-[#b8b0cc]">
+                  Found on your IntesaPay account page (starts with acct_... or your external shop ID).
+                </p>
+              </div>
+
+              {/* 3. Webhook Signing Secret */}
+              <div className="rounded-lg border border-[#6a0dad]/55 bg-[#0a0812] p-3">
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <span className="text-sm font-black text-[#f0cf65]">3. Webhook Signing Secret (whsec_...)</span>
                   {ipSigningKey.trim().length >= 6 ||
                   (ipHasSigningKey && (!ipSigningKey.trim() || ipSigningKey.trim() === SECRET_MASK)) ? (
                     <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-400">
@@ -6654,21 +6658,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   }}
                   placeholder={
                     ipHasSigningKey
-                      ? `Saved on server (${SECRET_MASK}) — paste new Signing Key to replace`
-                      : 'Paste Signing Key / Webhook Secret if provided by InstaPay'
+                      ? `Saved on server (${SECRET_MASK}) — paste new whsec_... secret to replace`
+                      : 'Paste Webhook Signing Secret (whsec_...) from IntesaPay console'
                   }
                   className={inputCls}
                 />
                 <p className="mt-1.5 text-[11px] text-[#b8b0cc]">
-                  Used to sign requests and verify InstaPay webhook signatures before unlocking any account.
+                  Verifies incoming IntesaPay webhooks before unlocking any account.
                 </p>
               </div>
 
-              {/* 4. Webhook / Callback URL & 5. Base URL */}
+              {/* 4. Webhook URL & 5. API Base URL */}
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="rounded-lg border border-[#6a0dad]/55 bg-[#0a0812] p-3">
                   <div className="mb-1.5 flex items-center justify-between gap-2">
-                    <span className="text-sm font-black text-[#f0cf65]">4. Webhook / Callback URL</span>
+                    <span className="text-sm font-black text-[#f0cf65]">4. Webhook URL</span>
                     <span className="text-[11px] font-bold text-emerald-400">vjemma.site</span>
                   </div>
                   <div className="flex gap-2">
@@ -6676,12 +6680,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       type="text"
                       value={ipCallbackUrl}
                       onChange={(e) => setIpCallbackUrl(e.target.value)}
-                      placeholder="https://vjemma.site/api/instapay/callback"
+                      placeholder="https://vjemma.site/api/intesapay/callback"
                       className={`${inputCls} min-w-0 flex-1`}
                     />
                     <button
                       type="button"
-                      onClick={() => copyAdminText('ip-cb', ipCallbackUrl, 'InstaPay Webhook URL')}
+                      onClick={() => copyAdminText('ip-cb', ipCallbackUrl, 'IntesaPay Webhook URL')}
                       className="inline-flex min-h-[42px] shrink-0 items-center gap-1 rounded-lg border border-[#d4af37]/60 bg-[#1a1328] px-2.5 text-xs font-bold text-[#f0cf65]"
                     >
                       {copiedKeyId === 'ip-cb' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
@@ -6701,7 +6705,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       setIpBaseUrl(e.target.value);
                       setIpStatusOk(null);
                     }}
-                    placeholder="https://ug.api.govbill.africa/v1"
+                    placeholder="https://api-test.intesapay.io"
                     className={inputCls}
                   />
                 </div>
@@ -6716,7 +6720,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       ipMode === 'live' ? 'text-emerald-400' : 'text-amber-300'
                     }`}
                   >
-                    {ipMode === 'live' ? 'Live (Real Money)' : 'Test Mode (Sandbox)'}
+                    {ipMode === 'live' ? 'Live (Needs KYC ACTIVE)' : 'Test Mode (Sandbox)'}
                   </span>
                 </div>
                 <div className="grid grid-cols-2 gap-2">
@@ -6726,9 +6730,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       setIpMode('test');
                       if (
                         !ipBaseUrl.trim() ||
-                        ipBaseUrl.includes('ug.api.govbill.africa')
+                        ipBaseUrl.includes('api.intesapay.io')
                       ) {
-                        setIpBaseUrl('https://sandbox-api.govbill.ug/v1');
+                        setIpBaseUrl('https://api-test.intesapay.io');
                       }
                       setIpStatusOk(null);
                     }}
@@ -6746,9 +6750,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       setIpMode('live');
                       if (
                         !ipBaseUrl.trim() ||
-                        ipBaseUrl.includes('sandbox-api.govbill.ug')
+                        ipBaseUrl.includes('api-test.intesapay.io')
                       ) {
-                        setIpBaseUrl('https://ug.api.govbill.africa/v1');
+                        setIpBaseUrl('https://api.intesapay.io');
                       }
                       setIpStatusOk(null);
                     }}
@@ -6791,7 +6795,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   onClick={handleTestInstaPayCredentials}
                   className="min-h-[44px] rounded-lg border border-[#d4af37] bg-gradient-to-br from-[#6a0dad] to-[#4b077e] px-4 py-2 text-xs font-extrabold text-white disabled:opacity-60"
                 >
-                  {ipTesting ? 'Testing InstaPay...' : 'Test InstaPay Connection'}
+                  {ipTesting ? 'Testing IntesaPay...' : 'Test IntesaPay Connection'}
                 </button>
                 <button
                   type="button"
@@ -6799,7 +6803,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   onClick={handleSaveInstaPayCredentials}
                   className="min-h-[44px] rounded-lg bg-gradient-to-br from-[#d4af37] to-[#b58d1e] px-5 py-2 text-xs font-black text-black disabled:opacity-60"
                 >
-                  {ipSaving ? 'Saving...' : 'Save InstaPay Settings'}
+                  {ipSaving ? 'Saving...' : 'Save IntesaPay Settings'}
                 </button>
               </div>
             </div>

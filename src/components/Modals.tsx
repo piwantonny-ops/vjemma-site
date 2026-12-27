@@ -350,7 +350,7 @@ export const PlansModal: React.FC<PlansModalProps> = ({
       <p className="mb-4 text-sm text-white/85">
         Any subscription plan unlocks the <span className="font-bold text-[#f0cf65]">WHOLE site</span> (all movies, series, VVIP titles &amp; Live TV). Pay with{' '}
         <span className="font-bold text-teal-300">GosentePay</span> (Mobile Money instant prompt) or{' '}
-        <span className="font-bold text-emerald-300">InstaPay</span> (MTN / Airtel Mobile Money · instant auto-unlock).
+        <span className="font-bold text-emerald-300">IntesaPay</span> (MTN / Airtel Mobile Money · instant auto-unlock).
       </p>
       <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
         {plans.map((planItem, idx) => {
@@ -582,7 +582,7 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
       return;
     }
     if (!onInstaPayPayment) {
-      setErrorMsg('InstaPay checkout is unavailable right now.');
+      setErrorMsg('IntesaPay checkout is unavailable right now.');
       return;
     }
 
@@ -596,7 +596,7 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
         customerName.trim() || undefined
       );
       if (!res.ok) {
-        setErrorMsg(res.error || 'Could not start InstaPay payment.');
+        setErrorMsg(res.error || 'Could not start IntesaPay payment.');
         return;
       }
       if (res.redirectUrl) {
@@ -604,7 +604,7 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
         return;
       }
       if (!res.ref) {
-        setErrorMsg('Could not get InstaPay payment reference.');
+        setErrorMsg('Could not get IntesaPay payment reference.');
         return;
       }
 
@@ -622,7 +622,7 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
         res.message || 'Check your phone and enter your PIN to confirm. Auto-unlocking shortly...'
       );
       setViewMode('waiting');
-      onNotify('InstaPay payment prompt sent! Enter your PIN to confirm.');
+      onNotify('IntesaPay payment prompt sent! Enter your PIN to confirm.');
     } finally {
       setInstaPaySubmitting(false);
     }
@@ -702,7 +702,7 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
           ? 'Payment Not Approved'
           : selectedMethod === 'gosentepay'
             ? 'Pay with GosentePay'
-            : 'Pay with InstaPay (Auto Unlock)';
+            : 'Pay with IntesaPay (Auto Unlock)';
 
   return (
     <ModalShell open={open} onClose={onClose} title={modalTitle} maxWidthClass="max-w-[540px]">
@@ -886,7 +886,7 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
               }`}
             >
               <CreditCard className="h-4 w-4 shrink-0" />
-              <span>InstaPay (MTN / Airtel)</span>
+              <span>IntesaPay (MTN / Airtel)</span>
             </button>
           </div>
 
@@ -916,7 +916,7 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
             <div className="mb-3.5 rounded-xl border-2 border-[#d4af37]/70 bg-gradient-to-br from-[#231906] via-[#120d1f] to-[#0b0912] p-4">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-extrabold uppercase tracking-wider text-[#f0cf65]">
-                  InstaPay · Instant 24/7 Auto-Unlock
+                  IntesaPay · Instant 24/7 Auto-Unlock
                 </span>
                 <span className="rounded bg-[#d4af37]/25 px-2 py-0.5 text-[11px] font-bold text-[#f0cf65]">
                   {plan.planName} ({plan.days} {plan.days === 1 ? 'Day' : 'Days'})
@@ -929,7 +929,7 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
                 </span>
               </div>
               <p className="mt-2 text-xs leading-relaxed text-amber-100/85">
-                Supports MTN MoMo and Airtel Money via InstaPay. Enter your number to receive a prompt and unlock automatically for {plan.days} {plan.days === 1 ? 'day' : 'days'} once confirmed.
+                Supports MTN MoMo and Airtel Money via IntesaPay. Enter your number to receive a prompt and unlock automatically for {plan.days} {plan.days === 1 ? 'day' : 'days'} once confirmed.
               </p>
             </div>
           )}
@@ -1085,12 +1085,12 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
                 {instaPaySubmitting ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
-                    <span>Connecting to InstaPay...</span>
+                    <span>Connecting to IntesaPay...</span>
                   </>
                 ) : (
                   <>
                     <CreditCard className="h-4 w-4 shrink-0" />
-                    <span>PAY WITH INSTAPAY (MTN / Airtel)</span>
+                    <span>PAY WITH INTESAPAY (MTN / Airtel)</span>
                   </>
                 )}
               </button>
@@ -1161,7 +1161,7 @@ export const VipPaymentPopupModal: React.FC<VipPaymentPopupModalProps> = ({
               {itemTitle ? `Unlock "${itemTitle}"` : 'Subscribe to unlock the WHOLE site'}
             </div>
             <p className="mt-1 text-xs font-medium text-white/85">
-              Choose any plan below to unlock all movies, series, VVIP titles &amp; Live TV. Pay fast with GosentePay or InstaPay (auto-unlock 24/7).
+              Choose any plan below to unlock all movies, series, VVIP titles &amp; Live TV. Pay fast with GosentePay or IntesaPay (auto-unlock 24/7).
             </p>
           </div>
         </div>
@@ -1237,7 +1237,7 @@ export const VipPaymentPopupModal: React.FC<VipPaymentPopupModalProps> = ({
             className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-lg border-2 border-[#d4af37]/80 bg-gradient-to-r from-[#d4af37] to-[#f0cf65] px-4 py-2.5 text-xs font-black uppercase tracking-wide text-black shadow transition-transform active:scale-[0.98] disabled:opacity-65"
           >
             <CreditCard className="h-4 w-4 shrink-0" />
-            <span>PAY WITH INSTAPAY (MTN / Airtel)</span>
+            <span>PAY WITH INTESAPAY (MTN / Airtel)</span>
           </button>
         </div>
       </div>

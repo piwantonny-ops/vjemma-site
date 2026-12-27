@@ -1217,7 +1217,7 @@ export default function App() {
       name: name?.trim() || undefined,
     });
     if (!res.ok || (!res.ref && !res.redirectUrl)) {
-      const errMsg = res.error || 'Could not start InstaPay payment.';
+      const errMsg = res.error || 'Could not start IntesaPay payment.';
       showToast(errMsg);
       return { ok: false, error: errMsg };
     }
@@ -1518,7 +1518,7 @@ export default function App() {
       if (isPendingApproval) {
         setVipPopupTitle(itemTitle);
         setVipPopupOpen(true);
-        showToast('Payment pending confirmation — pay with GosentePay or InstaPay to unlock automatically.');
+        showToast('Payment pending confirmation — pay with GosentePay or IntesaPay to unlock automatically.');
         return false;
       }
       if (isVipPoster || isVvipPoster) {
