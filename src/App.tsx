@@ -42,7 +42,6 @@ import {
 } from './storage';
 import { checkForAppBuildUpdate, clearOldCachesAndCheckUpdates } from './cacheSync';
 import {
-  clearPesapalPendingServer,
   createMovieRequestApi,
   deletePaymentRequest,
   fetchAppVersion,
@@ -52,11 +51,10 @@ import {
   fetchMyListApi,
   fetchNotificationsApi,
   fetchPaymentRequests,
-  fetchPesapalPendingServer,
   fetchPublicCatalog,
   fetchWatchProgressList,
   initiateGosentePayDeposit,
-  initiatePesapalPayment,
+  initiateInstaPayPayment,
   insertPaymentRequest,
   loginAdmin,
   loginCustomer,
@@ -64,7 +62,6 @@ import {
   postCommentApi,
   recordDownloadStatApi,
   requestPresignedDownloadUrl,
-  savePesapalPendingServer,
   setUnauthorizedHandler,
   syncStateChangesToServer,
   toggleComingSoonNotifyApi,
@@ -73,7 +70,6 @@ import {
   toggleMyListApi,
   triggerAdminCheckUpdates,
   updatePaymentRequest,
-  verifyPesapalPayment,
 } from './apiClient';
 import type {
   AppState,
@@ -109,7 +105,7 @@ export default function App() {
   const [vipPopupTitle, setVipPopupTitle] = useState<string | undefined>(undefined);
   const [vipPopupRequiresVvip, setVipPopupRequiresVvip] = useState(false);
   const [pendingPlan, setPendingPlan] = useState<PendingPlan | null>(null);
-  const [pendingCheckoutMode, setPendingCheckoutMode] = useState<'pesapal' | 'gosentepay'>('gosentepay');
+  const [pendingCheckoutMode, setPendingCheckoutMode] = useState<'instapay' | 'gosentepay'>('gosentepay');
   const [pendingTargetMedia, setPendingTargetMedia] = useState<{
     kind: 'movie' | 'episode' | 'livetv';
     id: string;
@@ -744,12 +740,6 @@ export default function App() {
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search);
-    const trackingId =
-      params.get('OrderTrackingId') ||
-      params.get('orderTrackingId') ||
-      '';
-    const isCallback = params.get('pesapal_callback') === '1' || Boolean(trackingId);
-    if (isCallback) return;
 
     const pathMatch = window.location.pathname.match(/^\/share\/([^/]+)/i);
     const rawFromQuery =
@@ -802,100 +792,6 @@ export default function App() {
     state.liveTvChannels,
   ]);
 
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const params = new URLSearchParams(window.location.search);
-    const trackingId =
-      params.get('OrderTrackingId') ||
-      params.get('orderTrackingId') ||
-      '';
-    const merchantRef =
-      params.get('OrderMerchantReference') ||
-      params.get('merchantReference') ||
-      '';
-    const isCallback = params.get('pesapal_callback') === '1' || Boolean(trackingId);
-    if (!isCallback) return;
-
-    try {
-      window.history.replaceState({}, '', window.location.pathname || '/');
-    } catch {
-      // Ignore history API errors
-    }
-
-    let cancelled = false;
-    setToastMessage('Confirming Pesapal payment...');
-
-    (async () => {
-      let resolvedTrackingId = trackingId;
-      let resolvedMerchantRef = merchantRef;
-      if (!resolvedTrackingId) {
-        const pendingServer = await fetchPesapalPendingServer();
-        if (cancelled) return;
-        if (pendingServer) {
-          resolvedTrackingId = pendingServer.orderTrackingId || '';
-          resolvedMerchantRef = resolvedMerchantRef || pendingServer.merchantReference || '';
-        }
-      }
-      if (!resolvedTrackingId) return;
-
-      for (let attempt = 0; attempt < 4 && !cancelled; attempt++) {
-        if (attempt > 0) {
-          await new Promise((resolve) => window.setTimeout(resolve, 2500));
-          if (cancelled) return;
-        }
-
-        const verification = await verifyPesapalPayment(resolvedTrackingId, resolvedMerchantRef || undefined);
-        if (cancelled) return;
-
-        if (verification.approved && verification.user) {
-          void clearPesapalPendingServer();
-          const approvedRow = verification.user;
-          setState((prev) => {
-            const nextCurrentUser = {
-              id: approvedRow.id,
-              name: approvedRow.name || prev.currentUser?.name,
-              phone: approvedRow.phone || prev.currentUser?.phone || '',
-              email: approvedRow.email || prev.currentUser?.email || '',
-              role: 'customer' as const,
-              subscribed: true,
-              plan: approvedRow.plan || 'VIP',
-              status: 'approved' as const,
-              expiry: approvedRow.expiry > Date.now() ? approvedRow.expiry : Date.now() + Math.max(1, Number(approvedRow.pendingDays || 30)) * 86400000,
-            };
-            const existingIdx = prev.users.findIndex((u) => u.id === approvedRow.id);
-            const nextUsers =
-              existingIdx >= 0
-                ? prev.users.map((u, idx) => (idx === existingIdx ? approvedRow : u))
-                : [approvedRow, ...prev.users];
-            const next: AppState = {
-              ...prev,
-              users: nextUsers,
-              currentUser: nextCurrentUser,
-            };
-            latestStateRef.current = next;
-            saveState(next);
-            return next;
-          });
-          refreshPaymentRequests({ phone: approvedRow.phone, email: approvedRow.email });
-          setToastMessage(verification.message || 'Pesapal payment confirmed! Whole site unlocked.');
-          return;
-        }
-
-        if (verification.failed) {
-          void clearPesapalPendingServer();
-          setToastMessage(verification.message || 'Pesapal payment failed or was cancelled.');
-          return;
-        }
-      }
-
-      refreshPaymentRequests();
-      setToastMessage('Pesapal payment is still confirming. Check Profile shortly to unlock.');
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [refreshPaymentRequests]);
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -1302,24 +1198,26 @@ export default function App() {
     []
   );
 
-  const handlePesapalPayment = async (
+  const handleInstaPayPayment = async (
     phone: string,
+    amount: number,
     email = '',
     name?: string
-  ): Promise<{ ok: boolean; error?: string }> => {
+  ): Promise<{ ok: boolean; ref?: string; redirectUrl?: string; message?: string; error?: string }> => {
     if (!pendingPlan) {
       return { ok: false, error: 'No subscription plan selected.' };
     }
     const cleanPhone = phone.trim();
     const cleanEmail = email.trim();
-    const res = await initiatePesapalPayment({
+    const res = await initiateInstaPayPayment({
       planName: pendingPlan.planName,
       phone: cleanPhone,
+      amount,
       email: cleanEmail || undefined,
       name: name?.trim() || undefined,
     });
-    if (!res.ok || !res.redirectUrl) {
-      const errMsg = res.error || 'Could not start Pesapal payment.';
+    if (!res.ok || (!res.ref && !res.redirectUrl)) {
+      const errMsg = res.error || 'Could not start InstaPay payment.';
       showToast(errMsg);
       return { ok: false, error: errMsg };
     }
@@ -1365,15 +1263,12 @@ export default function App() {
       });
     }
 
-    await savePesapalPendingServer({
-      orderTrackingId: res.orderTrackingId || '',
-      merchantReference: res.merchantReference || '',
-      planName: pendingPlan.planName,
-    });
-
-    showToast('Redirecting to Pesapal checkout...');
-    window.location.href = res.redirectUrl;
-    return { ok: true };
+    return {
+      ok: true,
+      ref: res.ref,
+      redirectUrl: res.redirectUrl,
+      message: res.message,
+    };
   };
 
   const handleGosentePayPayment = async (
@@ -1623,7 +1518,7 @@ export default function App() {
       if (isPendingApproval) {
         setVipPopupTitle(itemTitle);
         setVipPopupOpen(true);
-        showToast('Payment pending confirmation — pay with GosentePay or Pesapal to unlock automatically.');
+        showToast('Payment pending confirmation — pay with GosentePay or InstaPay to unlock automatically.');
         return false;
       }
       if (isVipPoster || isVvipPoster) {
@@ -2739,10 +2634,10 @@ export default function App() {
           setVipPopupOpen(false);
           setVipPopupRequiresVvip(false);
         }}
-        onSelectPlanForPesapal={(plan) => {
+        onSelectPlanForInstaPay={(plan) => {
           setVipPopupOpen(false);
           setVipPopupRequiresVvip(false);
-          setPendingCheckoutMode('pesapal');
+          setPendingCheckoutMode('instapay');
           setPendingPlan(plan);
         }}
         onSelectPlanForGosentePay={(plan) => {
@@ -2760,7 +2655,7 @@ export default function App() {
         currentUser={state.currentUser}
         initialMethod={pendingCheckoutMode}
         targetMediaTitle={pendingTargetMedia?.title || state.movies[0]?.title}
-        onPesapalPayment={handlePesapalPayment}
+        onInstaPayPayment={handleInstaPayPayment}
         onGosentePayPayment={handleGosentePayPayment}
         onPaymentApproved={handlePaymentApproved}
         onOpenVideoPlayer={openUnlockedTargetVideoPlayer}

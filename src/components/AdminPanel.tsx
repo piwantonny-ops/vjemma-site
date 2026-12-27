@@ -26,10 +26,10 @@ import {
   fetchAdminIntegrations,
   fetchMovieRequestsApi,
   saveGosentePaySettings,
-  savePesapalSettings,
+  saveInstaPaySettings,
   saveR2S3Settings,
   testGosentePaySettings,
-  testPesapalSettings,
+  testInstaPaySettings,
   testR2S3Settings,
   triggerAdminCheckUpdates,
   updateAdminPassword,
@@ -315,17 +315,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [r2StatusMsg, setR2StatusMsg] = useState('');
   const [r2StatusOk, setR2StatusOk] = useState<boolean | null>(null);
 
-  /* --- PESAPAL GATEWAY SETTINGS (4 CLEAR NUMBERED FIELDS) --- */
-  const [ppConsumerKey, setPpConsumerKey] = useState('');
-  const [ppConsumerSecret, setPpConsumerSecret] = useState('');
-  const [ppHasSecret, setPpHasSecret] = useState(false);
-  const [ppSecretMasked, setPpSecretMasked] = useState('');
-  const [ppIpnId, setPpIpnId] = useState('');
-  const [ppEnv, setPpEnv] = useState<'sandbox' | 'live'>('sandbox');
-  const [ppSaving, setPpSaving] = useState(false);
-  const [ppTesting, setPpTesting] = useState(false);
-  const [ppStatusMsg, setPpStatusMsg] = useState('');
-  const [ppStatusOk, setPpStatusOk] = useState<boolean | null>(null);
+  /* --- INSTAPAY GATEWAY SETTINGS --- */
+  const [ipApiKey, setIpApiKey] = useState('');
+  const [ipApiSecret, setIpApiSecret] = useState('');
+  const [ipHasSecret, setIpHasSecret] = useState(false);
+  const [ipSecretMasked, setIpSecretMasked] = useState('');
+  const [ipSigningKey, setIpSigningKey] = useState('');
+  const [ipHasSigningKey, setIpHasSigningKey] = useState(false);
+  const [ipSigningKeyMasked, setIpSigningKeyMasked] = useState('');
+  const [ipCallbackUrl, setIpCallbackUrl] = useState('https://vjemma.site/api/instapay/callback');
+  const [ipBaseUrl, setIpBaseUrl] = useState('https://sandbox-api.govbill.ug/v1');
+  const [ipMode, setIpMode] = useState<'test' | 'live'>('test');
+  const [ipSaving, setIpSaving] = useState(false);
+  const [ipTesting, setIpTesting] = useState(false);
+  const [ipStatusMsg, setIpStatusMsg] = useState('');
+  const [ipStatusOk, setIpStatusOk] = useState<boolean | null>(null);
 
   /* --- GOSENTEPAY GATEWAY SETTINGS --- */
   const [gsApiKey, setGsApiKey] = useState('');
@@ -421,7 +425,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const loadIntegrationsIntoForm = async () => {
     const res = await fetchAdminIntegrations();
     if (!res.ok || !res.data) return;
-    const { r2, pesapal, gosentepay } = res.data;
+    const { r2, instapay, gosentepay } = res.data;
     setR2AccountId(r2.accountId || '');
     setR2AccessKeyId(r2.accessKeyId || '');
     setR2HasSecretKey(Boolean(r2.hasSecretKey));
@@ -433,17 +437,28 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setR2StatusOk(true);
       setR2StatusMsg(`Connected to bucket ${r2.bucketName || 'vjemma-movies'}`);
     }
-    setPpConsumerKey(pesapal.consumerKey || '');
-    setPpHasSecret(Boolean(pesapal.hasConsumerSecret));
-    setPpSecretMasked(pesapal.consumerSecretMasked || '');
-    setPpConsumerSecret(pesapal.hasConsumerSecret ? SECRET_MASK : '');
-    setPpIpnId(pesapal.ipnId || '');
-    setPpEnv(pesapal.environment === 'live' ? 'live' : 'sandbox');
-    if (pesapal.configured) {
-      setPpStatusOk(true);
-      setPpStatusMsg(
-        `Pesapal (${pesapal.environment === 'live' ? 'Live' : 'Sandbox'}) saved & ready.`
+    if (instapay) {
+      setIpApiKey(instapay.apiKey || '');
+      setIpHasSecret(Boolean(instapay.hasApiSecret));
+      setIpSecretMasked(instapay.apiSecretMasked || '');
+      setIpApiSecret(instapay.hasApiSecret ? SECRET_MASK : '');
+      setIpHasSigningKey(Boolean(instapay.hasSigningKey));
+      setIpSigningKeyMasked(instapay.signingKeyMasked || '');
+      setIpSigningKey(instapay.hasSigningKey ? SECRET_MASK : '');
+      setIpCallbackUrl(instapay.callbackUrl || 'https://vjemma.site/api/instapay/callback');
+      setIpBaseUrl(
+        instapay.baseUrl ||
+          (instapay.mode === 'live'
+            ? 'https://ug.api.govbill.africa/v1'
+            : 'https://sandbox-api.govbill.ug/v1')
       );
+      setIpMode(instapay.mode === 'live' ? 'live' : 'test');
+      if (instapay.configured && instapay.hasApiSecret) {
+        setIpStatusOk(true);
+        setIpStatusMsg(
+          `InstaPay (${instapay.mode === 'live' ? 'Live' : 'Test'}) saved on server.`
+        );
+      }
     }
     if (gosentepay) {
       setGsApiKey(gosentepay.apiKey || '');
@@ -2425,69 +2440,82 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  const handleSavePesapalCredentials = async () => {
-    if (ppSaving || ppTesting) return;
-    setPpSaving(true);
-    setPpStatusMsg('');
+  const handleSaveInstaPayCredentials = async () => {
+    if (ipSaving || ipTesting) return;
+    setIpSaving(true);
+    setIpStatusMsg('');
     try {
-      const res = await savePesapalSettings({
-        consumerKey: ppConsumerKey,
-        consumerSecret: ppConsumerSecret,
-        ipnId: ppIpnId,
-        environment: ppEnv,
+      const res = await saveInstaPaySettings({
+        apiKey: ipApiKey,
+        apiSecret: ipApiSecret,
+        signingKey: ipSigningKey,
+        callbackUrl: ipCallbackUrl,
+        baseUrl: ipBaseUrl,
+        mode: ipMode,
       });
       if (!res.ok) {
-        setPpStatusOk(false);
-        setPpStatusMsg(res.error || 'Could not save Pesapal settings.');
-        onNotify(res.error || 'Could not save Pesapal settings.');
+        setIpStatusOk(false);
+        setIpStatusMsg(res.error || 'Could not save InstaPay settings.');
+        onNotify(res.error || 'Could not save InstaPay settings.');
         return;
       }
-      if (res.data?.pesapal) {
-        setPpHasSecret(res.data.pesapal.hasConsumerSecret);
-        setPpSecretMasked(res.data.pesapal.consumerSecretMasked);
-        setPpIpnId(res.data.pesapal.ipnId);
-        setPpEnv(res.data.pesapal.environment);
-        setPpConsumerSecret(res.data.pesapal.hasConsumerSecret ? SECRET_MASK : '');
+      if (res.data?.instapay) {
+        setIpHasSecret(res.data.instapay.hasApiSecret);
+        setIpSecretMasked(res.data.instapay.apiSecretMasked);
+        setIpApiSecret(res.data.instapay.hasApiSecret ? SECRET_MASK : '');
+        setIpHasSigningKey(res.data.instapay.hasSigningKey);
+        setIpSigningKeyMasked(res.data.instapay.signingKeyMasked);
+        setIpSigningKey(res.data.instapay.hasSigningKey ? SECRET_MASK : '');
+        setIpCallbackUrl(res.data.instapay.callbackUrl);
+        setIpBaseUrl(res.data.instapay.baseUrl);
+        setIpMode(res.data.instapay.mode);
       }
-      setPpStatusOk(true);
-      setPpStatusMsg(res.message || 'Pesapal settings saved!');
-      onNotify(res.message || 'Pesapal settings saved!');
+      setIpStatusOk(true);
+      setIpStatusMsg(res.message || 'InstaPay settings saved securely.');
+      onNotify(res.message || 'InstaPay settings saved!');
     } finally {
-      setPpSaving(false);
+      setIpSaving(false);
     }
   };
 
-  const handleTestPesapalCredentials = async () => {
-    if (ppTesting || ppSaving) return;
-    setPpTesting(true);
-    setPpStatusMsg('Testing connection to Pesapal...');
+  const handleTestInstaPayCredentials = async () => {
+    if (ipTesting || ipSaving) return;
+    setIpTesting(true);
+    setIpStatusOk(null);
+    setIpStatusMsg('Testing connection to InstaPay...');
     try {
-      const res = await testPesapalSettings({
-        consumerKey: ppConsumerKey,
-        consumerSecret: ppConsumerSecret,
-        ipnId: ppIpnId,
-        environment: ppEnv,
+      const res = await testInstaPaySettings({
+        apiKey: ipApiKey,
+        apiSecret: ipApiSecret,
+        signingKey: ipSigningKey,
+        callbackUrl: ipCallbackUrl,
+        baseUrl: ipBaseUrl,
+        mode: ipMode,
       });
       if (!res.ok) {
-        setPpStatusOk(false);
-        setPpStatusMsg(res.error || 'Pesapal connection failed.');
-        onNotify(res.error || 'Pesapal connection failed.');
+        setIpStatusOk(false);
+        const failMsg = res.error || 'InstaPay Not Working - Check Keys';
+        setIpStatusMsg(failMsg);
+        onNotify(failMsg);
         return;
       }
-      if (res.ipnId) setPpIpnId(res.ipnId);
-      if (res.data?.pesapal) {
-        setPpHasSecret(res.data.pesapal.hasConsumerSecret);
-        setPpSecretMasked(res.data.pesapal.consumerSecretMasked);
-        setPpIpnId(res.data.pesapal.ipnId);
-        setPpEnv(res.data.pesapal.environment);
-        setPpConsumerSecret(res.data.pesapal.hasConsumerSecret ? SECRET_MASK : '');
+      if (res.data?.instapay) {
+        setIpHasSecret(res.data.instapay.hasApiSecret);
+        setIpSecretMasked(res.data.instapay.apiSecretMasked);
+        setIpApiSecret(res.data.instapay.hasApiSecret ? SECRET_MASK : '');
+        setIpHasSigningKey(res.data.instapay.hasSigningKey);
+        setIpSigningKeyMasked(res.data.instapay.signingKeyMasked);
+        setIpSigningKey(res.data.instapay.hasSigningKey ? SECRET_MASK : '');
+        setIpCallbackUrl(res.data.instapay.callbackUrl);
+        setIpBaseUrl(res.data.instapay.baseUrl);
+        setIpMode(res.data.instapay.mode);
       }
-      const msg = res.message || 'Connected to Pesapal successfully!';
-      setPpStatusOk(true);
-      setPpStatusMsg(msg);
-      onNotify(msg);
+      const okMsg = res.message || 'InstaPay Connected - Working';
+      setIpStatusOk(true);
+      setIpStatusMsg(okMsg);
+      onNotify(okMsg);
     } finally {
-      setPpTesting(false);
+      setIpTesting(false);
     }
   };
 
@@ -3481,7 +3509,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
             {state.users.length === 0 ? (
               <p className="text-xs text-[#b0aab8]">
-                No payment records yet. Verified Pesapal orders and Admin-activated clients appear here newest-first.
+                No payment records yet. Verified GosentePay / InstaPay orders and Admin-activated clients appear here newest-first.
               </p>
             ) : (
               <div className="space-y-2.5">
@@ -6518,23 +6546,23 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </div>
           </div>
 
-          {/* 2B. PESAPAL SETTINGS (AUTOMATIC 24/7 PAYMENT APPROVAL) */}
+          {/* 2B. INSTAPAY SETTINGS (AUTO-APPROVE PAYMENTS 24/7) */}
           <div className="rounded-xl border-2 border-[#d4af37]/60 bg-[#111018] p-4">
             <h3 className="mb-1 font-display text-base font-extrabold text-[#d4af37]">
-              PESAPAL SETTINGS (Auto-Approve Payments Even When Asleep)
+              INSTAPAY SETTINGS (Auto-Approve Payments · MTN / Airtel)
             </h3>
             <p className="mb-3 text-xs text-[#d3cce0]">
-              Customers can pay via Visa / Mastercard / Airtel Money / MTN via Pesapal and unlock the site automatically 24/7.
+              Customers can pay via MTN MoMo or Airtel Money using InstaPay and unlock the site automatically 24/7 on webhook confirmation. Secret keys stay encrypted on the server.
             </p>
             <div className="space-y-3">
-              {/* 1. Consumer Key */}
+              {/* 1. API Key */}
               <div className="rounded-lg border border-[#6a0dad]/55 bg-[#0a0812] p-3">
                 <div className="mb-1.5 flex items-center justify-between gap-2">
-                  <span className="text-sm font-black text-[#f0cf65]">1. Pesapal Consumer Key</span>
-                  {ppConsumerKey.trim().length >= 8 ? (
+                  <span className="text-sm font-black text-[#f0cf65]">1. InstaPay API Key</span>
+                  {ipApiKey.trim().length >= 6 ? (
                     <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-400">
                       <CheckCircle2 className="h-4 w-4" />
-                      <span>OK</span>
+                      <span>Entered</span>
                     </span>
                   ) : (
                     <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-300/80">
@@ -6546,37 +6574,34 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <div className="flex flex-wrap gap-2">
                   <input
                     type="text"
-                    value={ppConsumerKey}
+                    value={ipApiKey}
                     onChange={(e) => {
-                      setPpConsumerKey(e.target.value);
-                      setPpStatusOk(null);
+                      setIpApiKey(e.target.value);
+                      setIpStatusOk(null);
                     }}
-                    placeholder="e.g. qkio1BGGYAXTu2JOfm7XSXNruoZsrqEW"
+                    placeholder="Paste your InstaPay API Key"
                     className={`${inputCls} min-w-[200px] flex-1`}
                   />
                   <button
                     type="button"
-                    onClick={() => copyAdminText('pp-key', ppConsumerKey, '1. Pesapal Consumer Key')}
+                    onClick={() => copyAdminText('ip-key', ipApiKey, 'InstaPay API Key')}
                     className="inline-flex min-h-[42px] shrink-0 items-center gap-1 rounded-lg border border-[#d4af37]/60 bg-[#1a1328] px-3 text-xs font-bold text-[#f0cf65]"
                   >
-                    {copiedKeyId === 'pp-key' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                    <span>{copiedKeyId === 'pp-key' ? 'Copied' : 'Copy'}</span>
+                    {copiedKeyId === 'ip-key' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                    <span>{copiedKeyId === 'ip-key' ? 'Copied' : 'Copy'}</span>
                   </button>
                 </div>
-                <p className="mt-1.5 text-[11px] text-[#b8b0cc]">
-                  Where to find: Pesapal Dashboard &gt; My Apps
-                </p>
               </div>
 
-              {/* 2. Consumer Secret */}
+              {/* 2. API Secret */}
               <div className="rounded-lg border border-[#6a0dad]/55 bg-[#0a0812] p-3">
                 <div className="mb-1.5 flex items-center justify-between gap-2">
-                  <span className="text-sm font-black text-[#f0cf65]">2. Pesapal Consumer Secret</span>
-                  {ppConsumerSecret.trim().length >= 8 ||
-                  (ppHasSecret && (!ppConsumerSecret.trim() || ppConsumerSecret.trim() === SECRET_MASK)) ? (
+                  <span className="text-sm font-black text-[#f0cf65]">2. InstaPay API Secret</span>
+                  {ipApiSecret.trim().length >= 6 ||
+                  (ipHasSecret && (!ipApiSecret.trim() || ipApiSecret.trim() === SECRET_MASK)) ? (
                     <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-400">
                       <CheckCircle2 className="h-4 w-4" />
-                      <span>{ppHasSecret ? 'Saved on server' : 'OK'}</span>
+                      <span>{ipHasSecret ? 'Saved on server' : 'Entered'}</span>
                     </span>
                   ) : (
                     <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-300/80">
@@ -6585,127 +6610,196 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     </span>
                   )}
                 </div>
-                <div className="flex flex-wrap gap-2">
-                  <input
-                    type="password"
-                    value={ppConsumerSecret === ppSecretMasked && ppHasSecret ? SECRET_MASK : ppConsumerSecret}
-                    onChange={(e) => {
-                      setPpConsumerSecret(e.target.value);
-                      setPpStatusOk(null);
-                    }}
-                    placeholder={
-                      ppHasSecret
-                        ? `Saved on server (${SECRET_MASK}) — paste new secret to replace`
-                        : 'Paste Consumer Secret from Pesapal Dashboard > My Apps'
-                    }
-                    className={`${inputCls} min-w-[200px] flex-1`}
-                  />
-                </div>
+                <input
+                  type="password"
+                  value={ipApiSecret === ipSecretMasked && ipHasSecret ? SECRET_MASK : ipApiSecret}
+                  onChange={(e) => {
+                    setIpApiSecret(e.target.value);
+                    setIpStatusOk(null);
+                  }}
+                  placeholder={
+                    ipHasSecret
+                      ? `Saved on server (${SECRET_MASK}) — paste new API Secret to replace`
+                      : 'Paste your InstaPay API Secret (kept on server only)'
+                  }
+                  className={inputCls}
+                />
                 <p className="mt-1.5 text-[11px] text-[#b8b0cc]">
-                  Hidden (**** only) for security. Paste a new secret only when rotating Pesapal credentials.
+                  Hidden (**** only). Stored encrypted on the server and never sent to browsers.
                 </p>
               </div>
 
-              {/* 3. Pesapal IPN ID */}
+              {/* 3. Signing Key / Webhook Secret */}
               <div className="rounded-lg border border-[#6a0dad]/55 bg-[#0a0812] p-3">
                 <div className="mb-1.5 flex items-center justify-between gap-2">
-                  <span className="text-sm font-black text-[#f0cf65]">3. Pesapal IPN ID</span>
-                  {ppIpnId.trim().length >= 8 ? (
+                  <span className="text-sm font-black text-[#f0cf65]">3. Signing Key / Webhook Secret</span>
+                  {ipSigningKey.trim().length >= 6 ||
+                  (ipHasSigningKey && (!ipSigningKey.trim() || ipSigningKey.trim() === SECRET_MASK)) ? (
                     <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-400">
                       <CheckCircle2 className="h-4 w-4" />
-                      <span>OK</span>
+                      <span>{ipHasSigningKey ? 'Saved on server' : 'Entered'}</span>
                     </span>
                   ) : (
-                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-300/80">
-                      <AlertCircle className="h-4 w-4" />
-                      <span>Auto-created on Test if empty</span>
+                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-white/60">
+                      <span>Optional</span>
                     </span>
                   )}
                 </div>
-                <div className="flex flex-wrap gap-2">
-                  <input
-                    type="text"
-                    value={ppIpnId}
-                    onChange={(e) => setPpIpnId(e.target.value)}
-                    placeholder="e.g. fef3491c-8f8b-4a80-... (or click Test Pesapal Connection)"
-                    className={`${inputCls} min-w-[200px] flex-1`}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => copyAdminText('pp-ipn', ppIpnId, '3. Pesapal IPN ID')}
-                    className="inline-flex min-h-[42px] shrink-0 items-center gap-1 rounded-lg border border-[#d4af37]/60 bg-[#1a1328] px-3 text-xs font-bold text-[#f0cf65]"
-                  >
-                    {copiedKeyId === 'pp-ipn' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                    <span>{copiedKeyId === 'pp-ipn' ? 'Copied' : 'Copy'}</span>
-                  </button>
-                </div>
+                <input
+                  type="password"
+                  value={ipSigningKey === ipSigningKeyMasked && ipHasSigningKey ? SECRET_MASK : ipSigningKey}
+                  onChange={(e) => {
+                    setIpSigningKey(e.target.value);
+                    setIpStatusOk(null);
+                  }}
+                  placeholder={
+                    ipHasSigningKey
+                      ? `Saved on server (${SECRET_MASK}) — paste new Signing Key to replace`
+                      : 'Paste Signing Key / Webhook Secret if provided by InstaPay'
+                  }
+                  className={inputCls}
+                />
                 <p className="mt-1.5 text-[11px] text-[#b8b0cc]">
-                  Where to find: Pesapal Dashboard &gt; IPN Settings (or leave blank and click Test Pesapal Connection to register automatically)
+                  Used to sign requests and verify InstaPay webhook signatures before unlocking any account.
                 </p>
               </div>
 
-              {/* 4. Pesapal Environment */}
+              {/* 4. Webhook / Callback URL & 5. Base URL */}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="rounded-lg border border-[#6a0dad]/55 bg-[#0a0812] p-3">
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <span className="text-sm font-black text-[#f0cf65]">4. Webhook / Callback URL</span>
+                    <span className="text-[11px] font-bold text-emerald-400">vjemma.site</span>
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={ipCallbackUrl}
+                      onChange={(e) => setIpCallbackUrl(e.target.value)}
+                      placeholder="https://vjemma.site/api/instapay/callback"
+                      className={`${inputCls} min-w-0 flex-1`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => copyAdminText('ip-cb', ipCallbackUrl, 'InstaPay Webhook URL')}
+                      className="inline-flex min-h-[42px] shrink-0 items-center gap-1 rounded-lg border border-[#d4af37]/60 bg-[#1a1328] px-2.5 text-xs font-bold text-[#f0cf65]"
+                    >
+                      {copiedKeyId === 'ip-cb' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-[#6a0dad]/55 bg-[#0a0812] p-3">
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <span className="text-sm font-black text-[#f0cf65]">5. API Base URL</span>
+                    <span className="text-[11px] font-bold text-emerald-400">HTTPS</span>
+                  </div>
+                  <input
+                    type="text"
+                    value={ipBaseUrl}
+                    onChange={(e) => {
+                      setIpBaseUrl(e.target.value);
+                      setIpStatusOk(null);
+                    }}
+                    placeholder="https://ug.api.govbill.africa/v1"
+                    className={inputCls}
+                  />
+                </div>
+              </div>
+
+              {/* 6. Mode Toggle (Test / Live) */}
               <div className="rounded-lg border border-[#6a0dad]/55 bg-[#0a0812] p-3">
-                <div className="mb-1.5 flex items-center justify-between gap-2">
-                  <span className="text-sm font-black text-[#f0cf65]">4. Pesapal Environment</span>
-                  <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-400">
-                    <CheckCircle2 className="h-4 w-4" />
-                    <span>{ppEnv === 'live' ? 'Live' : 'Sandbox'}</span>
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <span className="text-sm font-black text-[#f0cf65]">6. Mode</span>
+                  <span
+                    className={`text-xs font-bold ${
+                      ipMode === 'live' ? 'text-emerald-400' : 'text-amber-300'
+                    }`}
+                  >
+                    {ipMode === 'live' ? 'Live (Real Money)' : 'Test Mode (Sandbox)'}
                   </span>
                 </div>
-                <select
-                  value={ppEnv}
-                  onChange={(e) => {
-                    setPpEnv(e.target.value === 'live' ? 'live' : 'sandbox');
-                    setPpStatusOk(null);
-                  }}
-                  className={inputCls}
-                >
-                  <option value="sandbox">Sandbox (Testing)</option>
-                  <option value="live">Live (Real Money)</option>
-                </select>
-                <p className="mt-1.5 text-[11px] text-[#b8b0cc]">
-                  Where to find: Choose Sandbox (Testing) for test keys, or Live (Real Money) for your real Pesapal merchant account.
-                </p>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIpMode('test');
+                      if (
+                        !ipBaseUrl.trim() ||
+                        ipBaseUrl.includes('ug.api.govbill.africa')
+                      ) {
+                        setIpBaseUrl('https://sandbox-api.govbill.ug/v1');
+                      }
+                      setIpStatusOk(null);
+                    }}
+                    className={`min-h-[42px] rounded-lg border text-xs font-black uppercase tracking-wide transition-all ${
+                      ipMode === 'test'
+                        ? 'border-amber-400 bg-amber-500 text-black'
+                        : 'border-white/15 bg-[#121619] text-white/75 hover:border-white/30'
+                    }`}
+                  >
+                    Test
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIpMode('live');
+                      if (
+                        !ipBaseUrl.trim() ||
+                        ipBaseUrl.includes('sandbox-api.govbill.ug')
+                      ) {
+                        setIpBaseUrl('https://ug.api.govbill.africa/v1');
+                      }
+                      setIpStatusOk(null);
+                    }}
+                    className={`min-h-[42px] rounded-lg border text-xs font-black uppercase tracking-wide transition-all ${
+                      ipMode === 'live'
+                        ? 'border-emerald-400 bg-emerald-500 text-black'
+                        : 'border-white/15 bg-[#121619] text-white/75 hover:border-white/30'
+                    }`}
+                  >
+                    Live
+                  </button>
+                </div>
               </div>
 
-              {ppStatusMsg && (
+              {ipStatusMsg && (
                 <div
-                  className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-bold ${
-                    ppStatusOk === true
-                      ? 'border-emerald-500/60 bg-emerald-950/50 text-emerald-200'
-                      : ppStatusOk === false
-                        ? 'border-rose-500/60 bg-rose-950/50 text-rose-200'
+                  className={`flex items-center gap-2 rounded-lg border px-3 py-2.5 text-xs font-black ${
+                    ipStatusOk === true
+                      ? 'border-emerald-400 bg-emerald-950/75 text-emerald-200'
+                      : ipStatusOk === false
+                        ? 'border-rose-500 bg-rose-950/75 text-rose-200'
                         : 'border-[#d4af37]/50 bg-[#181226] text-[#f0cf65]'
                   }`}
                 >
-                  {ppStatusOk === true ? (
+                  {ipStatusOk === true ? (
                     <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
-                  ) : ppStatusOk === false ? (
+                  ) : ipStatusOk === false ? (
                     <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
                   ) : (
                     <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
                   )}
-                  <span>{ppStatusMsg}</span>
+                  <span>{ipStatusMsg}</span>
                 </div>
               )}
 
               <div className="flex flex-wrap gap-2 pt-1">
                 <button
                   type="button"
-                  disabled={ppTesting || ppSaving}
-                  onClick={handleTestPesapalCredentials}
+                  disabled={ipTesting || ipSaving}
+                  onClick={handleTestInstaPayCredentials}
                   className="min-h-[44px] rounded-lg border border-[#d4af37] bg-gradient-to-br from-[#6a0dad] to-[#4b077e] px-4 py-2 text-xs font-extrabold text-white disabled:opacity-60"
                 >
-                  {ppTesting ? 'Testing Pesapal...' : 'Test Pesapal Connection'}
+                  {ipTesting ? 'Testing InstaPay...' : 'Test InstaPay Connection'}
                 </button>
                 <button
                   type="button"
-                  disabled={ppSaving || ppTesting}
-                  onClick={handleSavePesapalCredentials}
+                  disabled={ipSaving || ipTesting}
+                  onClick={handleSaveInstaPayCredentials}
                   className="min-h-[44px] rounded-lg bg-gradient-to-br from-[#d4af37] to-[#b58d1e] px-5 py-2 text-xs font-black text-black disabled:opacity-60"
                 >
-                  {ppSaving ? 'Saving...' : 'Save Pesapal Settings'}
+                  {ipSaving ? 'Saving...' : 'Save InstaPay Settings'}
                 </button>
               </div>
             </div>

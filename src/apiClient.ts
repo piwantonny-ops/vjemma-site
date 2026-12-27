@@ -1647,12 +1647,15 @@ export interface AdminIntegrationsView {
     publicUrl: string;
     configured: boolean;
   };
-  pesapal: {
-    consumerKey: string;
-    hasConsumerSecret: boolean;
-    consumerSecretMasked: string;
-    ipnId: string;
-    environment: 'sandbox' | 'live';
+  instapay: {
+    apiKey: string;
+    hasApiSecret: boolean;
+    apiSecretMasked: string;
+    hasSigningKey: boolean;
+    signingKeyMasked: string;
+    callbackUrl: string;
+    baseUrl: string;
+    mode: 'test' | 'live';
     configured: boolean;
   };
   gosentepay: {
@@ -1666,6 +1669,18 @@ export interface AdminIntegrationsView {
   };
   updatedAt: string;
 }
+
+const DEFAULT_INSTAPAY_VIEW = {
+  apiKey: '',
+  hasApiSecret: false,
+  apiSecretMasked: '',
+  hasSigningKey: false,
+  signingKeyMasked: '',
+  callbackUrl: 'https://vjemma.site/api/instapay/callback',
+  baseUrl: 'https://sandbox-api.govbill.ug/v1',
+  mode: 'test' as const,
+  configured: false,
+};
 
 const DEFAULT_GOSENTEPAY_VIEW = {
   apiKey: '',
@@ -1691,14 +1706,14 @@ export async function fetchAdminIntegrations(): Promise<{
       ok?: boolean;
       error?: string;
     };
-    if (!res.ok || !parsed.ok || !parsed.r2 || !parsed.pesapal) {
+    if (!res.ok || !parsed.ok || !parsed.r2) {
       return { ok: false, error: parsed.error || `Failed to load integrations (HTTP ${res.status}).` };
     }
     return {
       ok: true,
       data: {
         r2: parsed.r2,
-        pesapal: parsed.pesapal,
+        instapay: parsed.instapay || DEFAULT_INSTAPAY_VIEW,
         gosentepay: parsed.gosentepay || DEFAULT_GOSENTEPAY_VIEW,
         updatedAt: parsed.updatedAt || '',
       },
@@ -1737,15 +1752,14 @@ export async function saveR2S3Settings(input: {
     return {
       ok: true,
       message: parsed.message,
-      data:
-        parsed.r2 && parsed.pesapal
-          ? {
-              r2: parsed.r2,
-              pesapal: parsed.pesapal,
-              gosentepay: parsed.gosentepay || DEFAULT_GOSENTEPAY_VIEW,
-              updatedAt: parsed.updatedAt || '',
-            }
-          : undefined,
+      data: parsed.r2
+        ? {
+            r2: parsed.r2,
+            instapay: parsed.instapay || DEFAULT_INSTAPAY_VIEW,
+            gosentepay: parsed.gosentepay || DEFAULT_GOSENTEPAY_VIEW,
+            updatedAt: parsed.updatedAt || '',
+          }
+        : undefined,
     };
   } catch (err) {
     return {
@@ -1789,15 +1803,14 @@ export async function testR2S3Settings(input: {
       ok: true,
       message: parsed.message,
       corsConfigured: parsed.corsConfigured,
-      data:
-        parsed.r2 && parsed.pesapal
-          ? {
-              r2: parsed.r2,
-              pesapal: parsed.pesapal,
-              gosentepay: parsed.gosentepay || DEFAULT_GOSENTEPAY_VIEW,
-              updatedAt: parsed.updatedAt || '',
-            }
-          : undefined,
+      data: parsed.r2
+        ? {
+            r2: parsed.r2,
+            instapay: parsed.instapay || DEFAULT_INSTAPAY_VIEW,
+            gosentepay: parsed.gosentepay || DEFAULT_GOSENTEPAY_VIEW,
+            updatedAt: parsed.updatedAt || '',
+          }
+        : undefined,
     };
   } catch (err) {
     return {
@@ -1807,14 +1820,16 @@ export async function testR2S3Settings(input: {
   }
 }
 
-export async function savePesapalSettings(input: {
-  consumerKey: string;
-  consumerSecret: string;
-  ipnId: string;
-  environment: 'sandbox' | 'live';
+export async function saveInstaPaySettings(input: {
+  apiKey: string;
+  apiSecret: string;
+  signingKey: string;
+  callbackUrl: string;
+  baseUrl: string;
+  mode: 'test' | 'live';
 }): Promise<{ ok: boolean; message?: string; data?: AdminIntegrationsView; error?: string }> {
   try {
-    const res = await fetch('/api/admin/pesapal-settings', {
+    const res = await fetch('/api/admin/instapay-settings', {
       method: 'POST',
       credentials: 'include',
       headers: authHeaders(),
@@ -1829,44 +1844,45 @@ export async function savePesapalSettings(input: {
     if (!res.ok || !parsed.ok) {
       return {
         ok: false,
-        error: parsed.error || `Failed to save Pesapal settings (HTTP ${res.status}).`,
+        error: parsed.error || `Failed to save InstaPay settings (HTTP ${res.status}).`,
       };
     }
     return {
       ok: true,
       message: parsed.message,
-      data:
-        parsed.r2 && parsed.pesapal
-          ? {
-              r2: parsed.r2,
-              pesapal: parsed.pesapal,
-              gosentepay: parsed.gosentepay || DEFAULT_GOSENTEPAY_VIEW,
-              updatedAt: parsed.updatedAt || '',
-            }
-          : undefined,
+      data: parsed.r2
+        ? {
+            r2: parsed.r2,
+            instapay: parsed.instapay || DEFAULT_INSTAPAY_VIEW,
+            gosentepay: parsed.gosentepay || DEFAULT_GOSENTEPAY_VIEW,
+            updatedAt: parsed.updatedAt || '',
+          }
+        : undefined,
     };
   } catch (err) {
     return {
       ok: false,
-      error: err instanceof Error ? err.message : 'Could not save Pesapal settings.',
+      error: err instanceof Error ? err.message : 'Could not save InstaPay settings.',
     };
   }
 }
 
-export async function testPesapalSettings(input: {
-  consumerKey: string;
-  consumerSecret: string;
-  ipnId: string;
-  environment: 'sandbox' | 'live';
+export async function testInstaPaySettings(input: {
+  apiKey: string;
+  apiSecret: string;
+  signingKey: string;
+  callbackUrl: string;
+  baseUrl: string;
+  mode: 'test' | 'live';
 }): Promise<{
   ok: boolean;
   message?: string;
-  ipnId?: string;
+  details?: string;
   data?: AdminIntegrationsView;
   error?: string;
 }> {
   try {
-    const res = await fetch('/api/admin/pesapal-test', {
+    const res = await fetch('/api/admin/instapay-test', {
       method: 'POST',
       credentials: 'include',
       headers: authHeaders(),
@@ -1876,33 +1892,33 @@ export async function testPesapalSettings(input: {
     const parsed = (await res.json().catch(() => ({}))) as Partial<AdminIntegrationsView> & {
       ok?: boolean;
       message?: string;
-      ipnId?: string;
+      details?: string;
       error?: string;
     };
     if (!res.ok || !parsed.ok) {
       return {
         ok: false,
-        error: parsed.error || `Pesapal connection test failed (HTTP ${res.status}).`,
+        error: parsed.error || `InstaPay connection test failed (HTTP ${res.status}).`,
+        details: parsed.details,
       };
     }
     return {
       ok: true,
-      message: parsed.message,
-      ipnId: parsed.ipnId,
-      data:
-        parsed.r2 && parsed.pesapal
-          ? {
-              r2: parsed.r2,
-              pesapal: parsed.pesapal,
-              gosentepay: parsed.gosentepay || DEFAULT_GOSENTEPAY_VIEW,
-              updatedAt: parsed.updatedAt || '',
-            }
-          : undefined,
+      message: parsed.message || 'InstaPay Connected - Working',
+      details: parsed.details,
+      data: parsed.r2
+        ? {
+            r2: parsed.r2,
+            instapay: parsed.instapay || DEFAULT_INSTAPAY_VIEW,
+            gosentepay: parsed.gosentepay || DEFAULT_GOSENTEPAY_VIEW,
+            updatedAt: parsed.updatedAt || '',
+          }
+        : undefined,
     };
   } catch (err) {
     return {
       ok: false,
-      error: err instanceof Error ? err.message : 'Pesapal connection test failed.',
+      error: err instanceof Error ? err.message : 'InstaPay connection test failed.',
     };
   }
 }
@@ -1936,15 +1952,14 @@ export async function saveGosentePaySettings(input: {
     return {
       ok: true,
       message: parsed.message,
-      data:
-        parsed.r2 && parsed.pesapal
-          ? {
-              r2: parsed.r2,
-              pesapal: parsed.pesapal,
-              gosentepay: parsed.gosentepay || DEFAULT_GOSENTEPAY_VIEW,
-              updatedAt: parsed.updatedAt || '',
-            }
-          : undefined,
+      data: parsed.r2
+        ? {
+            r2: parsed.r2,
+            instapay: parsed.instapay || DEFAULT_INSTAPAY_VIEW,
+            gosentepay: parsed.gosentepay || DEFAULT_GOSENTEPAY_VIEW,
+            updatedAt: parsed.updatedAt || '',
+          }
+        : undefined,
     };
   } catch (err) {
     return {
@@ -1989,15 +2004,14 @@ export async function testGosentePaySettings(input: {
     return {
       ok: true,
       message: parsed.message || 'GosentePay Connected - Working',
-      data:
-        parsed.r2 && parsed.pesapal
-          ? {
-              r2: parsed.r2,
-              pesapal: parsed.pesapal,
-              gosentepay: parsed.gosentepay || DEFAULT_GOSENTEPAY_VIEW,
-              updatedAt: parsed.updatedAt || '',
-            }
-          : undefined,
+      data: parsed.r2
+        ? {
+            r2: parsed.r2,
+            instapay: parsed.instapay || DEFAULT_INSTAPAY_VIEW,
+            gosentepay: parsed.gosentepay || DEFAULT_GOSENTEPAY_VIEW,
+            updatedAt: parsed.updatedAt || '',
+          }
+        : undefined,
     };
   } catch {
     return {
@@ -2067,21 +2081,25 @@ export async function initiateGosentePayDeposit(input: {
   }
 }
 
-export async function initiatePesapalPayment(input: {
+export async function initiateInstaPayPayment(input: {
   planName: string;
   phone: string;
+  amount: number;
   email?: string;
   name?: string;
 }): Promise<{
   ok: boolean;
+  ref?: string;
+  transactionRef?: string;
+  amount?: number;
+  days?: number;
   redirectUrl?: string;
-  orderTrackingId?: string;
-  merchantReference?: string;
+  message?: string;
   user?: UserAccount;
   error?: string;
 }> {
   try {
-    const res = await fetch('/api/pesapal/initiate', {
+    const res = await fetch('/api/instapay/initiate', {
       method: 'POST',
       credentials: 'include',
       headers: {
@@ -2093,96 +2111,35 @@ export async function initiatePesapalPayment(input: {
     });
     const data = (await res.json().catch(() => ({}))) as {
       ok?: boolean;
+      ref?: string;
+      transactionRef?: string;
+      amount?: number;
+      days?: number;
       redirectUrl?: string;
-      orderTrackingId?: string;
-      merchantReference?: string;
+      message?: string;
       row?: PaymentRequestRecord;
       error?: string;
     };
-    if (!res.ok || !data.ok || !data.redirectUrl) {
+    if (!res.ok || !data.ok || !data.ref) {
       return {
         ok: false,
-        error: data.error || `Could not start Pesapal checkout (HTTP ${res.status}).`,
+        error: data.error || `Could not start InstaPay payment (HTTP ${res.status}).`,
       };
     }
     return {
       ok: true,
+      ref: data.ref,
+      transactionRef: data.transactionRef,
+      amount: data.amount,
+      days: data.days,
       redirectUrl: data.redirectUrl,
-      orderTrackingId: data.orderTrackingId,
-      merchantReference: data.merchantReference,
+      message: data.message,
       user: data.row ? mapPaymentRequestRowToUser(data.row) : undefined,
     };
   } catch (err) {
     return {
       ok: false,
-      error: err instanceof Error ? err.message : 'Could not connect to Pesapal payment service.',
-    };
-  }
-}
-
-export async function verifyPesapalPayment(
-  orderTrackingId: string,
-  merchantReference?: string
-): Promise<{
-  ok: boolean;
-  approved: boolean;
-  failed: boolean;
-  statusDescription?: string;
-  token?: string;
-  user?: UserAccount;
-  message?: string;
-}> {
-  try {
-    const params = new URLSearchParams({
-      orderTrackingId,
-      t: String(Date.now()),
-    });
-    if (merchantReference) params.set('merchantReference', merchantReference);
-    const res = await fetch(`/api/pesapal/verify?${params.toString()}`, {
-      method: 'GET',
-      credentials: 'include',
-      cache: 'no-store',
-    });
-    const data = (await res.json().catch(() => ({}))) as {
-      ok?: boolean;
-      approved?: boolean;
-      failed?: boolean;
-      statusDescription?: string;
-      token?: string;
-      row?: PaymentRequestRecord;
-      message?: string;
-      error?: string;
-    };
-    const mappedUser = data.row ? mapPaymentRequestRowToUser(data.row) : undefined;
-    if (data.approved && data.token && mappedUser) {
-      setCustomerBearerToken(data.token);
-      saveStoredAuth(
-        data.token,
-        {
-          ...mappedUser,
-          role: 'customer',
-          subscribed: true,
-          status: 'approved',
-        },
-        false,
-        true
-      );
-    }
-    return {
-      ok: Boolean(data.ok),
-      approved: Boolean(data.approved),
-      failed: Boolean(data.failed),
-      statusDescription: data.statusDescription,
-      token: data.token,
-      user: mappedUser,
-      message: data.message || data.error,
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      approved: false,
-      failed: false,
-      message: err instanceof Error ? err.message : 'Could not verify Pesapal payment.',
+      error: err instanceof Error ? err.message : 'Could not connect to InstaPay payment service.',
     };
   }
 }
@@ -2602,54 +2559,7 @@ export async function saveUserCart(items: string[]): Promise<void> {
   }
 }
 
-export interface PendingPesapalRef {
-  orderTrackingId?: string;
-  merchantReference?: string;
-  planName?: string;
-  createdAt?: number;
-}
 
-export async function fetchPesapalPendingServer(): Promise<PendingPesapalRef | null> {
-  try {
-    const res = await fetch('/api/pesapal/pending', {
-      method: 'GET',
-      credentials: 'include',
-      cache: 'no-store',
-    });
-    if (!res.ok) return null;
-    const data = (await res.json().catch(() => ({}))) as { pending?: PendingPesapalRef | null };
-    return data.pending || null;
-  } catch {
-    return null;
-  }
-}
-
-export async function savePesapalPendingServer(pending: PendingPesapalRef): Promise<void> {
-  try {
-    await fetch('/api/pesapal/pending', {
-      method: 'POST',
-      credentials: 'include',
-      cache: 'no-store',
-      headers: authHeaders(),
-      body: JSON.stringify(pending),
-    });
-  } catch {
-    // Non-fatal
-  }
-}
-
-export async function clearPesapalPendingServer(): Promise<void> {
-  try {
-    await fetch('/api/pesapal/pending', {
-      method: 'DELETE',
-      credentials: 'include',
-      cache: 'no-store',
-      headers: authHeaders(),
-    });
-  } catch {
-    // Non-fatal
-  }
-}
 
 export async function triggerAdminCheckUpdates(): Promise<{
   ok: boolean;

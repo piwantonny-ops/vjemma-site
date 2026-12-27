@@ -38,15 +38,20 @@ import {
   validateR2Config,
 } from './r2S3.js';
 import {
-  type PesapalConfig,
-  type PesapalEnv,
-  getPesapalTransactionStatus,
-  normalizePesapalEnv,
-  registerPesapalIpn,
-  requestPesapalToken,
-  submitPesapalOrder,
-  validatePesapalConfig,
-} from './pesapal.js';
+  type InstaPayConfig,
+  type InstaPayMode,
+  DEFAULT_INSTAPAY_CALLBACK_URL,
+  DEFAULT_INSTAPAY_SANDBOX_BASE_URL,
+  checkInstaPayTransactionStatus,
+  getDefaultInstaPayBaseUrl,
+  normalizeInstaPayCallbackDisplay,
+  normalizeInstaPayMode,
+  submitInstaPayCollection,
+  testInstaPayConnection,
+  validateInstaPayBaseUrl,
+  validateInstaPayConfig,
+  verifyInstaPayWebhookSignature,
+} from './instapay.js';
 import {
   type GosentePayConfig,
   type GosentePayMode,
@@ -83,7 +88,6 @@ const R2_KEYS = {
   stats: 'vjemma_db_stats_v1.json',
   watchProgress: 'vjemma_db_watch_progress_v1.json',
   userLists: 'vjemma_db_user_lists_v1.json',
-  pesapalPending: 'vjemma_db_pesapal_pending_v1.json',
   uploadResumes: 'vjemma_db_upload_resumes_v1.json',
 } as const;
 
@@ -249,16 +253,15 @@ interface PaymentRow {
   status: 'pending' | 'approved' | 'blocked';
   expiry: number;
   created_at: string;
-  pesapalOrderTrackingId?: string;
-  pesapalMerchantRef?: string;
-  pesapalConfirmationCode?: string;
+  instaPayRef?: string;
+  instaPayTransactionId?: string;
   gosentePayRef?: string;
   gosentePayTransactionId?: string;
 }
 
 interface IntegrationsConfig {
   r2: R2S3Config;
-  pesapal: PesapalConfig;
+  instapay: InstaPayConfig;
   gosentepay: GosentePayConfig;
   updatedAt: string;
 }
@@ -388,19 +391,6 @@ interface UserListsDoc {
   version?: number;
   updatedAt?: number;
   lists: Record<string, string[]>;
-}
-
-interface PesapalPendingRecord {
-  orderTrackingId?: string;
-  merchantReference?: string;
-  planName?: string;
-  createdAt?: number;
-}
-
-interface PesapalPendingDoc {
-  version?: number;
-  updatedAt?: number;
-  byOwner: Record<string, PesapalPendingRecord>;
 }
 
 interface UploadResumesDoc {
@@ -972,14 +962,11 @@ function normalizePaymentRow(row: Record<string, unknown>): PaymentRow {
     status,
     expiry,
     created_at: createdAtStr,
-    ...(typeof row.pesapalOrderTrackingId === 'string'
-      ? { pesapalOrderTrackingId: row.pesapalOrderTrackingId }
+    ...(typeof row.instaPayRef === 'string'
+      ? { instaPayRef: row.instaPayRef }
       : {}),
-    ...(typeof row.pesapalMerchantRef === 'string'
-      ? { pesapalMerchantRef: row.pesapalMerchantRef }
-      : {}),
-    ...(typeof row.pesapalConfirmationCode === 'string'
-      ? { pesapalConfirmationCode: row.pesapalConfirmationCode }
+    ...(typeof row.instaPayTransactionId === 'string'
+      ? { instaPayTransactionId: row.instaPayTransactionId }
       : {}),
     ...(typeof row.gosentePayRef === 'string'
       ? { gosentePayRef: row.gosentePayRef }
@@ -1003,11 +990,13 @@ function emptyIntegrationsConfig(): IntegrationsConfig {
       bucketName: resolveR2BucketName(),
       publicUrl: '',
     },
-    pesapal: {
-      consumerKey: '',
-      consumerSecret: '',
-      ipnId: '',
-      environment: 'sandbox',
+    instapay: {
+      apiKey: '',
+      apiSecret: '',
+      signingKey: '',
+      callbackUrl: DEFAULT_INSTAPAY_CALLBACK_URL,
+      baseUrl: DEFAULT_INSTAPAY_SANDBOX_BASE_URL,
+      mode: 'test',
     },
     gosentepay: {
       apiKey: '',
@@ -1104,18 +1093,21 @@ async function readIntegrationsConfig(bypassCache = false): Promise<Integrations
     }
   } else if (
     'r2' in (raw as Record<string, unknown>) ||
-    'pesapal' in (raw as Record<string, unknown>) ||
-    'gosentepay' in (raw as Record<string, unknown>)
+    'instapay' in (raw as Record<string, unknown>) ||
+    'gosentepay' in (raw as Record<string, unknown>) ||
+    'pesapal' in (raw as Record<string, unknown>)
   ) {
     parsed = raw as Partial<IntegrationsConfig>;
   }
 
   if (!parsed || typeof parsed !== 'object') return def;
   const r2 = parsed.r2 && typeof parsed.r2 === 'object' ? parsed.r2 : ({} as Partial<R2S3Config>);
-  const pp =
-    parsed.pesapal && typeof parsed.pesapal === 'object'
-      ? parsed.pesapal
-      : ({} as Partial<PesapalConfig>);
+  const ip =
+    parsed.instapay && typeof parsed.instapay === 'object'
+      ? parsed.instapay
+      : ({} as Partial<InstaPayConfig>);
+  const ipMode = normalizeInstaPayMode(ip.mode);
+  const ipBaseCheck = validateInstaPayBaseUrl(ip.baseUrl, ipMode);
   const gs =
     parsed.gosentepay && typeof parsed.gosentepay === 'object'
       ? parsed.gosentepay
@@ -1134,11 +1126,13 @@ async function readIntegrationsConfig(bypassCache = false): Promise<Integrations
         resolveR2BucketName(),
       publicUrl: normalizeR2PublicUrl(String(r2.publicUrl || process.env.R2_PUBLIC_URL || '')),
     },
-    pesapal: {
-      consumerKey: String(pp.consumerKey || '').trim(),
-      consumerSecret: String(pp.consumerSecret || '').trim(),
-      ipnId: String(pp.ipnId || '').trim(),
-      environment: normalizePesapalEnv(pp.environment),
+    instapay: {
+      apiKey: String(ip.apiKey || '').trim(),
+      apiSecret: String(ip.apiSecret || '').trim(),
+      signingKey: String(ip.signingKey || '').trim(),
+      callbackUrl: String(ip.callbackUrl || DEFAULT_INSTAPAY_CALLBACK_URL).trim(),
+      baseUrl: ipBaseCheck.ok ? ipBaseCheck.displayUrl : getDefaultInstaPayBaseUrl(ipMode),
+      mode: ipMode,
     },
     gosentepay: {
       apiKey: String(gs.apiKey || '').trim(),
@@ -2218,7 +2212,7 @@ export function createApiRouter(): express.Router {
       next();
       return;
     }
-    if (req.path === '/pesapal/ipn' || req.path === '/gosentepay/callback') {
+    if (req.path === '/instapay/callback' || req.path === '/gosentepay/callback') {
       next();
       return;
     }
@@ -2475,6 +2469,20 @@ export function createApiRouter(): express.Router {
       ) {
         const settled = await settleGosentePayTransaction(
           pendingPr.gosentePayRef || pendingPr.id
+        ).catch(() => ({ ok: false, approved: false, failed: false, row: undefined }));
+        if (settled.approved && settled.row) {
+          activePr = settled.row;
+          pendingPr = undefined;
+        } else if (settled.failed) {
+          pendingPr = undefined;
+        }
+      } else if (
+        !activePr &&
+        pendingPr &&
+        (pendingPr.method === 'instapay' || Boolean(pendingPr.instaPayRef))
+      ) {
+        const settled = await settleInstaPayTransaction(
+          pendingPr.instaPayRef || pendingPr.id
         ).catch(() => ({ ok: false, approved: false, failed: false, row: undefined }));
         if (settled.approved && settled.row) {
           activePr = settled.row;
@@ -2938,6 +2946,20 @@ export function createApiRouter(): express.Router {
         } else if (settled.failed) {
           pendingPr = undefined;
         }
+      } else if (
+        !activePr &&
+        pendingPr &&
+        (pendingPr.method === 'instapay' || Boolean(pendingPr.instaPayRef))
+      ) {
+        const settled = await settleInstaPayTransaction(
+          pendingPr.instaPayRef || pendingPr.id
+        ).catch(() => ({ ok: false, approved: false, failed: false, row: undefined }));
+        if (settled.approved && settled.row) {
+          activePr = settled.row;
+          pendingPr = undefined;
+        } else if (settled.failed) {
+          pendingPr = undefined;
+        }
       }
 
       const token = await issueCustomerToken({
@@ -3203,6 +3225,18 @@ export function createApiRouter(): express.Router {
           );
           rows = await loadPaymentsList(true);
         }
+        const latestPendingIp = rows.find(
+          (r) =>
+            matchesUser(r) &&
+            r.status === 'pending' &&
+            (r.method === 'instapay' || Boolean(r.instaPayRef))
+        );
+        if (latestPendingIp) {
+          await settleInstaPayTransaction(latestPendingIp.instaPayRef || latestPendingIp.id).catch(
+            () => undefined
+          );
+          rows = await loadPaymentsList(true);
+        }
         rows = rows.filter(matchesUser);
       }
 
@@ -3236,7 +3270,7 @@ export function createApiRouter(): express.Router {
           {
             ok: false,
             error:
-              'Direct payment self-submission is disabled. Use Pesapal checkout or contact Admin for manual activation.',
+              'Direct payment self-submission is disabled. Use GosentePay or InstaPay checkout, or contact Admin for manual activation.',
           },
           401
         );
@@ -3390,6 +3424,32 @@ export function createApiRouter(): express.Router {
             error:
               settled.message ||
               'Your GosentePay transaction was cancelled or failed on your phone. Please try again.',
+          });
+          return;
+        }
+      } else if (
+        match.status === 'pending' &&
+        (match.method === 'instapay' || Boolean(match.instaPayRef))
+      ) {
+        const settled = await settleInstaPayTransaction(match.instaPayRef || match.id).catch(
+          () => ({
+            ok: false,
+            approved: false,
+            failed: false,
+            row: undefined as PaymentRow | undefined,
+            message: '',
+          })
+        );
+        if (settled.approved && settled.row) {
+          resolvedMatch = settled.row;
+        } else if (settled.failed) {
+          sendJson(req, res, {
+            ok: true,
+            found: true,
+            status: 'failed',
+            error:
+              settled.message ||
+              'Your InstaPay transaction was cancelled or failed on your phone. Please try again.',
           });
           return;
         }
@@ -4666,9 +4726,10 @@ export function createApiRouter(): express.Router {
   });
 
   // =========================================================================
-  // ADMIN INTEGRATIONS: CLOUDFLARE R2 S3 & PESAPAL SETTINGS
+  // ADMIN INTEGRATIONS: CLOUDFLARE R2 S3, INSTAPAY & GOSENTEPAY SETTINGS
   // =========================================================================
   function buildSafeIntegrationsView(cfg: IntegrationsConfig) {
+    const ipMode = normalizeInstaPayMode(cfg.instapay.mode);
     return {
       r2: {
         accountId: cfg.r2.accountId,
@@ -4679,13 +4740,16 @@ export function createApiRouter(): express.Router {
         publicUrl: cfg.r2.publicUrl,
         configured: !validateR2Config(cfg.r2),
       },
-      pesapal: {
-        consumerKey: cfg.pesapal.consumerKey,
-        hasConsumerSecret: Boolean(cfg.pesapal.consumerSecret),
-        consumerSecretMasked: maskSecretHint(cfg.pesapal.consumerSecret),
-        ipnId: cfg.pesapal.ipnId,
-        environment: normalizePesapalEnv(cfg.pesapal.environment),
-        configured: !validatePesapalConfig(cfg.pesapal, { requireIpnId: false }),
+      instapay: {
+        apiKey: cfg.instapay.apiKey,
+        hasApiSecret: Boolean(cfg.instapay.apiSecret),
+        apiSecretMasked: maskSecretHint(cfg.instapay.apiSecret),
+        hasSigningKey: Boolean(cfg.instapay.signingKey),
+        signingKeyMasked: maskSecretHint(cfg.instapay.signingKey),
+        callbackUrl: cfg.instapay.callbackUrl || DEFAULT_INSTAPAY_CALLBACK_URL,
+        baseUrl: cfg.instapay.baseUrl || getDefaultInstaPayBaseUrl(ipMode),
+        mode: ipMode,
+        configured: !validateInstaPayConfig(cfg.instapay, { requireSecret: true }),
       },
       gosentepay: {
         apiKey: cfg.gosentepay.apiKey,
@@ -4796,27 +4860,40 @@ export function createApiRouter(): express.Router {
     });
   });
 
-  router.post('/admin/pesapal-settings', async (req: ExpressRequest, res: ExpressResponse) => {
+  router.post('/admin/instapay-settings', async (req: ExpressRequest, res: ExpressResponse) => {
     const auth = await verifyAdminToken(req);
     if (!auth.ok) {
       sendJson(req, res, { ok: false, error: 'Admin authentication required.' }, 401);
       return;
     }
-    const body = (req.body || {}) as Partial<PesapalConfig>;
+    const body = (req.body || {}) as Partial<InstaPayConfig>;
     const existing = await readIntegrationsConfig(true);
+    const nextMode = normalizeInstaPayMode(
+      (body.mode as InstaPayMode | undefined) ?? existing.instapay.mode
+    );
+    const baseCheck = validateInstaPayBaseUrl(body.baseUrl ?? existing.instapay.baseUrl, nextMode);
+    if (!baseCheck.ok) {
+      sendJson(req, res, { ok: false, error: baseCheck.error }, 400);
+      return;
+    }
 
-    const nextPesapal: PesapalConfig = {
-      consumerKey: String(body.consumerKey ?? existing.pesapal.consumerKey ?? '').trim(),
-      consumerSecret: isMaskedSecretInput(body.consumerSecret)
-        ? existing.pesapal.consumerSecret || ''
-        : String(body.consumerSecret).trim(),
-      ipnId: String(body.ipnId ?? existing.pesapal.ipnId ?? '').trim(),
-      environment: normalizePesapalEnv(
-        (body.environment as PesapalEnv | undefined) ?? existing.pesapal.environment
-      ),
+    const nextInstaPay: InstaPayConfig = {
+      apiKey: String(body.apiKey ?? existing.instapay.apiKey ?? '').trim(),
+      apiSecret: isMaskedSecretInput(body.apiSecret)
+        ? existing.instapay.apiSecret || ''
+        : String(body.apiSecret).trim(),
+      signingKey: isMaskedSecretInput(body.signingKey)
+        ? existing.instapay.signingKey || ''
+        : String(body.signingKey).trim(),
+      callbackUrl:
+        normalizeInstaPayCallbackDisplay(
+          body.callbackUrl ?? existing.instapay.callbackUrl ?? DEFAULT_INSTAPAY_CALLBACK_URL
+        ),
+      baseUrl: baseCheck.displayUrl,
+      mode: nextMode,
     };
 
-    const validationErr = validatePesapalConfig(nextPesapal, { requireIpnId: false });
+    const validationErr = validateInstaPayConfig(nextInstaPay, { requireSecret: false });
     if (validationErr) {
       sendJson(req, res, { ok: false, error: validationErr }, 400);
       return;
@@ -4824,89 +4901,78 @@ export function createApiRouter(): express.Router {
 
     const nextCfg: IntegrationsConfig = {
       ...existing,
-      pesapal: nextPesapal,
+      instapay: nextInstaPay,
       updatedAt: new Date().toISOString(),
     };
     const saved = await writeIntegrationsConfig(nextCfg);
     if (!saved) {
-      sendJson(req, res, { ok: false, error: 'Could not persist Pesapal settings.' }, 500);
+      sendJson(req, res, { ok: false, error: 'Could not persist InstaPay settings.' }, 500);
       return;
     }
     sendJson(req, res, {
       ok: true,
-      message: 'Pesapal settings saved securely.',
+      message: 'InstaPay settings saved securely.',
       ...buildSafeIntegrationsView(nextCfg),
     });
   });
 
-  router.post('/admin/pesapal-test', async (req: ExpressRequest, res: ExpressResponse) => {
+  router.post('/admin/instapay-test', async (req: ExpressRequest, res: ExpressResponse) => {
     const auth = await verifyAdminToken(req);
     if (!auth.ok) {
       sendJson(req, res, { ok: false, error: 'Admin authentication required.' }, 401);
       return;
     }
-    const body = (req.body || {}) as Partial<PesapalConfig>;
+    const body = (req.body || {}) as Partial<InstaPayConfig>;
     const existing = await readIntegrationsConfig(true);
-
-    const candidate: PesapalConfig = {
-      consumerKey: String(body.consumerKey ?? existing.pesapal.consumerKey ?? '').trim(),
-      consumerSecret: isMaskedSecretInput(body.consumerSecret)
-        ? existing.pesapal.consumerSecret || ''
-        : String(body.consumerSecret).trim(),
-      ipnId: String(body.ipnId ?? existing.pesapal.ipnId ?? '').trim(),
-      environment: normalizePesapalEnv(
-        (body.environment as PesapalEnv | undefined) ?? existing.pesapal.environment
-      ),
-    };
-
-    const validationErr = validatePesapalConfig(candidate, { requireIpnId: false });
-    if (validationErr) {
-      sendJson(req, res, { ok: false, error: validationErr }, 400);
+    const nextMode = normalizeInstaPayMode(
+      (body.mode as InstaPayMode | undefined) ?? existing.instapay.mode
+    );
+    const baseCheck = validateInstaPayBaseUrl(body.baseUrl ?? existing.instapay.baseUrl, nextMode);
+    if (!baseCheck.ok) {
+      sendJson(req, res, { ok: false, error: baseCheck.error }, 400);
       return;
     }
 
-    try {
-      const token = await requestPesapalToken(candidate);
-      let ipnId = candidate.ipnId;
-      let autoRegistered = false;
-      if (!ipnId) {
-        const origin = getRequestOrigin(req);
-        const reg = await registerPesapalIpn(candidate, token, `${origin}/api/pesapal/ipn`);
-        ipnId = reg.ipnId;
-        autoRegistered = true;
-      }
+    const candidate: InstaPayConfig = {
+      apiKey: String(body.apiKey ?? existing.instapay.apiKey ?? '').trim(),
+      apiSecret: isMaskedSecretInput(body.apiSecret)
+        ? existing.instapay.apiSecret || ''
+        : String(body.apiSecret).trim(),
+      signingKey: isMaskedSecretInput(body.signingKey)
+        ? existing.instapay.signingKey || ''
+        : String(body.signingKey).trim(),
+      callbackUrl:
+        normalizeInstaPayCallbackDisplay(
+          body.callbackUrl ?? existing.instapay.callbackUrl ?? DEFAULT_INSTAPAY_CALLBACK_URL
+        ),
+      baseUrl: baseCheck.displayUrl,
+      mode: nextMode,
+    };
 
-      const finalPesapal: PesapalConfig = {
-        ...candidate,
-        ipnId,
-      };
-      const nextCfg: IntegrationsConfig = {
-        ...existing,
-        pesapal: finalPesapal,
-        updatedAt: new Date().toISOString(),
-      };
-      await writeIntegrationsConfig(nextCfg);
-
-      sendJson(req, res, {
-        ok: true,
-        message: autoRegistered
-          ? `Connected to Pesapal (${finalPesapal.environment.toUpperCase()}) & auto-registered IPN ID!`
-          : `Connected to Pesapal (${finalPesapal.environment.toUpperCase()}) successfully!`,
-        ipnId,
-        environment: finalPesapal.environment,
-        ...buildSafeIntegrationsView(nextCfg),
-      });
-    } catch (err) {
+    const result = await testInstaPayConnection(candidate);
+    if (!result.ok) {
       sendJson(
         req,
         res,
-        {
-          ok: false,
-          error: err instanceof Error ? err.message : 'Pesapal connection test failed.',
-        },
+        { ok: false, error: result.message, ...(result.details ? { details: result.details } : {}) },
         400
       );
+      return;
     }
+
+    const nextCfg: IntegrationsConfig = {
+      ...existing,
+      instapay: candidate,
+      updatedAt: new Date().toISOString(),
+    };
+    await writeIntegrationsConfig(nextCfg);
+
+    sendJson(req, res, {
+      ok: true,
+      message: result.message,
+      ...(result.details ? { details: result.details } : {}),
+      ...buildSafeIntegrationsView(nextCfg),
+    });
   });
 
   router.post('/admin/gosentepay-settings', async (req: ExpressRequest, res: ExpressResponse) => {
@@ -5465,167 +5531,147 @@ export function createApiRouter(): express.Router {
   });
 
   // =========================================================================
-  // PESAPAL AUTOMATIC PAYMENT GATEWAY ROUTES (WORKS 24/7 EVEN WHEN ASLEEP)
+  // INSTAPAY MOBILE MONEY COLLECTION & AUTO-APPROVAL WEBHOOK ROUTES
   // =========================================================================
-  async function settlePesapalTransaction(
-    orderTrackingId: string,
-    merchantReference = ''
-  ): Promise<{
+  async function settleInstaPayTransaction(refOrId: string): Promise<{
     ok: boolean;
     approved: boolean;
     failed: boolean;
-    statusDescription: string;
     row?: PaymentRow;
     message: string;
   }> {
-    const trackingId = String(orderTrackingId || '').trim();
-    const mRef = String(merchantReference || '').trim();
-    if (!trackingId) {
-      return {
-        ok: false,
-        approved: false,
-        failed: false,
-        statusDescription: 'Missing Tracking ID',
-        message: 'OrderTrackingId is required.',
-      };
+    const key = String(refOrId || '').trim();
+    if (!key) {
+      return { ok: false, approved: false, failed: false, message: 'Missing transaction reference.' };
     }
 
     const rows = await loadPaymentsList(true);
     const idx = rows.findIndex(
       (r) =>
-        (r.pesapalOrderTrackingId && r.pesapalOrderTrackingId === trackingId) ||
-        (mRef && (r.pesapalMerchantRef === mRef || r.id === mRef))
+        (r.instaPayRef && r.instaPayRef === key) ||
+        r.id === key ||
+        (r.ref && r.ref === key)
     );
+    if (idx === -1) {
+      return { ok: false, approved: false, failed: false, message: 'Order not found.' };
+    }
 
-    if (idx >= 0 && rows[idx].status === 'approved' && rows[idx].expiry > Date.now()) {
-      return {
-        ok: true,
-        approved: true,
-        failed: false,
-        statusDescription: 'Completed',
-        row: stripPublicPaymentFields(rows[idx]),
-        message: 'Payment approved and active!',
-      };
+    const existing = rows[idx];
+    if (existing.status === 'approved' && existing.expiry > Date.now()) {
+      return { ok: true, approved: true, failed: false, row: existing, message: 'Approved.' };
+    }
+    if (existing.status === 'blocked') {
+      return { ok: true, approved: false, failed: false, row: existing, message: 'Blocked.' };
     }
 
     const cfg = await readIntegrationsConfig(true);
-    const cfgErr = validatePesapalConfig(cfg.pesapal, { requireIpnId: false });
-    if (cfgErr) {
-      return {
-        ok: false,
-        approved: false,
-        failed: false,
-        statusDescription: 'Not Configured',
-        message: cfgErr,
-      };
+    if (validateInstaPayConfig(cfg.instapay, { requireSecret: true })) {
+      return { ok: false, approved: false, failed: false, row: existing, message: 'InstaPay not configured.' };
     }
 
-    const token = await requestPesapalToken(cfg.pesapal);
-    const statusInfo = await getPesapalTransactionStatus(cfg.pesapal, token, trackingId);
+    const lookupRef = existing.instaPayRef || existing.ref || existing.id;
+    const check = await checkInstaPayTransactionStatus(cfg.instapay, lookupRef);
 
-    const resolvedIdx =
-      idx >= 0
-        ? idx
-        : rows.findIndex(
-            (r) =>
-              (statusInfo.merchantReference &&
-                (r.pesapalMerchantRef === statusInfo.merchantReference ||
-                  r.id === statusInfo.merchantReference)) ||
-              r.pesapalOrderTrackingId === trackingId
-          );
+    if (check.verified && check.completed) {
+      const effectiveAmount = check.amount > 0 ? check.amount : existing.amount;
+      const effectiveCurrency = check.currency || 'UGX';
+      if (
+        effectiveCurrency !== 'UGX' ||
+        effectiveAmount < 500 ||
+        effectiveAmount + 1 < Number(existing.amount || 0)
+      ) {
+        return {
+          ok: false,
+          approved: false,
+          failed: true,
+          row: existing,
+          message: 'Paid amount or currency did not match plan price.',
+        };
+      }
 
-    if (resolvedIdx === -1) {
-      return {
-        ok: false,
-        approved: false,
-        failed: statusInfo.failed,
-        statusDescription: statusInfo.statusDescription,
-        message: 'Matching payment order was not found.',
-      };
-    }
-
-    const existing = rows[resolvedIdx];
-    const amountMatches =
-      existing.amount <= 0 || statusInfo.amount + 1 >= Number(existing.amount || 0);
-
-    if (statusInfo.completed && amountMatches) {
-      const days = Math.max(1, Number(existing.days || inferDaysFromPlan(existing.plan) || 1));
+      const days = Math.max(1, Number(existing.days || inferDaysFromPlan(existing.plan) || 30));
       const nextExpiry = Math.max(Date.now() + days * 86400000, existing.expiry || 0);
       const updatedRow: PaymentRow = {
         ...existing,
         status: 'approved',
-        expiry: nextExpiry,
         days,
-        method: statusInfo.paymentMethod ? `pesapal_${statusInfo.paymentMethod}` : existing.method || 'pesapal',
-        payment_method: statusInfo.paymentMethod ? `pesapal_${statusInfo.paymentMethod}` : existing.payment_method || 'pesapal',
-        pesapalOrderTrackingId: trackingId,
-        pesapalConfirmationCode: statusInfo.confirmationCode || existing.pesapalConfirmationCode,
+        expiry: nextExpiry,
+        method: 'instapay',
+        payment_method: 'instapay',
+        instaPayTransactionId: check.transactionId || existing.instaPayTransactionId,
       };
-      rows[resolvedIdx] = updatedRow;
+      rows[idx] = updatedRow;
       await savePaymentsList(rows);
       await bumpAppVersion();
       return {
         ok: true,
         approved: true,
         failed: false,
-        statusDescription: statusInfo.statusDescription,
-        row: stripPublicPaymentFields(updatedRow),
-        message: `Pesapal payment confirmed (${updatedRow.plan})! Full site access unlocked automatically.`,
+        row: updatedRow,
+        message: 'InstaPay payment confirmed automatically!',
       };
     }
 
-    if (statusInfo.completed && !amountMatches) {
+    if (check.verified && check.failed) {
+      await savePaymentsList(rows.filter((r) => r.id !== existing.id));
       return {
-        ok: false,
+        ok: true,
         approved: false,
         failed: true,
-        statusDescription: 'Amount Mismatch',
-        row: stripPublicPaymentFields(existing),
-        message: `Paid amount (${statusInfo.amount}) is less than plan price (${existing.amount}).`,
+        message: 'Your InstaPay transaction was cancelled or failed on your phone. Please try again.',
       };
     }
 
     return {
       ok: true,
       approved: false,
-      failed: statusInfo.failed,
-      statusDescription: statusInfo.statusDescription,
-      row: stripPublicPaymentFields(existing),
-      message: statusInfo.failed
-        ? `Pesapal payment ${statusInfo.statusDescription.toLowerCase()}. Please try again.`
-        : `Payment status is ${statusInfo.statusDescription}. Waiting for confirmation...`,
+      failed: false,
+      row: existing,
+      message: 'Waiting for phone PIN confirmation...',
     };
   }
 
-  router.get('/pesapal/public-status', async (req: ExpressRequest, res: ExpressResponse) => {
+  async function signInstaPayCallbackRef(apiSecret: string, ref: string): Promise<string> {
+    const serverSecret = await getSharedSessionSecretBytes();
+    return crypto
+      .createHmac('sha256', Buffer.concat([serverSecret, Buffer.from(`:${apiSecret}`, 'utf8')]))
+      .update(`instapay:${ref}`, 'utf8')
+      .digest('hex');
+  }
+
+  router.get('/instapay/public-status', async (req: ExpressRequest, res: ExpressResponse) => {
     const cfg = await readIntegrationsConfig(false);
-    const enabled = !validatePesapalConfig(cfg.pesapal, { requireIpnId: false });
+    const enabled = !validateInstaPayConfig(cfg.instapay, { requireSecret: true });
     sendJson(req, res, {
       ok: true,
       enabled,
-      environment: cfg.pesapal.environment,
+      mode: cfg.instapay.mode,
     });
   });
 
-  router.post('/pesapal/initiate', async (req: ExpressRequest, res: ExpressResponse) => {
+  router.post('/instapay/initiate', async (req: ExpressRequest, res: ExpressResponse) => {
     try {
       const body = (req.body || {}) as {
         planName?: string;
         phone?: string;
+        amount?: number;
         email?: string;
         name?: string;
       };
-      const planNameInput = String(body.planName || '').trim();
-      const cleanPhone = String(body.phone || '').trim();
+      const planNameInput = String(body.planName || 'VVIP').trim();
+      const rawPhone = String(body.phone || '').trim();
+      const normalizedPhone = normalizeUgandaPhone(rawPhone);
       const cleanEmail = String(body.email || '').trim();
       const cleanName = String(body.name || '').trim();
+      const requestedAmount = Number(body.amount);
 
-      if (!planNameInput) {
-        sendJson(req, res, { ok: false, error: 'Choose a subscription plan first.' }, 400);
-        return;
-      }
-      if (!cleanPhone && !cleanEmail) {
-        sendJson(req, res, { ok: false, error: 'Enter your phone number or email first.' }, 400);
+      if (!normalizedPhone || normalizedPhone.length < 9) {
+        sendJson(
+          req,
+          res,
+          { ok: false, error: 'Enter a valid Ugandan mobile money number (e.g. 0770XXXXXX).' },
+          400
+        );
         return;
       }
 
@@ -5652,90 +5698,139 @@ export function createApiRouter(): express.Router {
         } else if (lower.includes('vip')) {
           serverAmount = Number(settingsObj.priceVip || SEED_SETTINGS.priceVip || 30000);
           serverDays = 30;
-        } else if (lower.includes('month')) {
+        } else {
           serverAmount = Number(settingsObj.priceMonthly || SEED_SETTINGS.priceMonthly || 15000);
           serverDays = 30;
         }
       }
 
-      if (!Number.isFinite(serverAmount) || serverAmount <= 0) {
-        sendJson(req, res, { ok: false, error: 'Selected plan pricing could not be verified.' }, 400);
-        return;
-      }
-      serverDays = Math.max(1, Math.round(serverDays || inferDaysFromPlan(planNameInput)));
+      serverAmount = Math.max(500, Math.round(serverAmount));
+      serverDays = Math.max(1, Math.round(serverDays || inferDaysFromPlan(planNameInput) || 30));
 
-      const cfg = await readIntegrationsConfig(true);
-      const basicErr = validatePesapalConfig(cfg.pesapal, { requireIpnId: false });
-      if (basicErr) {
+      if (Number.isFinite(requestedAmount) && requestedAmount > 0 && requestedAmount < serverAmount) {
         sendJson(
           req,
           res,
           {
             ok: false,
-            error: 'Pesapal is not configured yet in Admin Settings. Please pay with GosentePay or contact Admin.',
+            error: `Selected ${matchedPlan?.name || planNameInput} plan requires at least UGX ${serverAmount.toLocaleString()}.`,
           },
           400
         );
         return;
       }
 
-      const token = await requestPesapalToken(cfg.pesapal);
-      const origin = getRequestOrigin(req);
-      let pesapalCfg = { ...cfg.pesapal };
+      const finalAmount =
+        Number.isFinite(requestedAmount) && requestedAmount >= serverAmount
+          ? Math.round(requestedAmount)
+          : serverAmount;
 
-      if (!pesapalCfg.ipnId) {
-        const reg = await registerPesapalIpn(pesapalCfg, token, `${origin}/api/pesapal/ipn`);
-        pesapalCfg = { ...pesapalCfg, ipnId: reg.ipnId };
-        await writeIntegrationsConfig({
-          ...cfg,
-          pesapal: pesapalCfg,
-          updatedAt: new Date().toISOString(),
-        });
+      const cfg = await readIntegrationsConfig(true);
+      const cfgErr = validateInstaPayConfig(cfg.instapay, { requireSecret: true });
+      if (cfgErr) {
+        sendJson(
+          req,
+          res,
+          {
+            ok: false,
+            error: 'InstaPay is not configured yet in Admin Settings. Save API Key and API Secret first, or pay with GosentePay.',
+          },
+          400
+        );
+        return;
       }
 
-      const rowId = crypto.randomUUID();
-      const merchantRef = `VJE-${Date.now()}-${rowId.slice(0, 8).toUpperCase()}`;
-      const resolvedEmail =
-        cleanEmail || `${(cleanPhone || rowId).replace(/[^a-zA-Z0-9]/g, '') || 'client'}@vjemma.site`;
-
-      const order = await submitPesapalOrder(pesapalCfg, token, {
-        merchantReference: merchantRef,
-        amount: serverAmount,
-        currency: 'UGX',
-        description: `VJ EMMA ${matchedPlan?.name || planNameInput} (${serverDays} Days)`,
-        callbackUrl: `${origin}/?pesapal_callback=1`,
-        phoneNumber: cleanPhone,
-        emailAddress: resolvedEmail,
-        firstName: cleanName || 'VJ EMMA Subscriber',
+      const allRows = await loadPaymentsList(true);
+      const normalizedPhoneKey = normalizePhoneKey(rawPhone);
+      const existingRows = allRows.filter((r) => {
+        const isSamePhonePendingIp =
+          r.status === 'pending' &&
+          (r.method === 'instapay' || Boolean(r.instaPayRef)) &&
+          normalizedPhoneKey &&
+          normalizePhoneKey(r.client_phone) === normalizedPhoneKey;
+        return !isSamePhonePendingIp;
       });
+      const shortRef = generateShortPaymentRef(existingRows);
+      const rowId = crypto.randomUUID();
+      const instaPayRef = `IP-${Date.now()}-${shortRef}`;
+      const resolvedEmail =
+        cleanEmail || `${normalizedPhone.replace(/[^a-zA-Z0-9]/g, '') || 'fan'}@vjemma.site`;
+
+      const sig = await signInstaPayCallbackRef(cfg.instapay.apiSecret, instaPayRef);
+      const origin = getRequestOrigin(req);
+      const isLocalOrigin = /:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(origin);
+      const callbackBase =
+        origin && !isLocalOrigin
+          ? `${origin}/api/instapay/callback`
+          : normalizeInstaPayCallbackDisplay(cfg.instapay.callbackUrl);
+      const sep = callbackBase.includes('?') ? '&' : '?';
+      const signedCallbackUrl = `${callbackBase}${sep}sig=${encodeURIComponent(sig)}`;
 
       const newRow: PaymentRow = {
         id: rowId,
+        ref: shortRef,
         client_name: cleanName || null,
         name: cleanName || null,
-        client_phone: cleanPhone || resolvedEmail,
-        phone: cleanPhone || resolvedEmail,
+        client_phone: rawPhone,
+        phone: rawPhone,
         email: resolvedEmail,
         plan: String(matchedPlan?.name || planNameInput),
-        amount: serverAmount,
+        amount: finalAmount,
         days: serverDays,
-        method: 'pesapal',
-        payment_method: 'pesapal',
+        method: 'instapay',
+        payment_method: 'instapay',
         status: 'pending',
         expiry: 0,
         created_at: new Date().toISOString(),
-        pesapalOrderTrackingId: order.orderTrackingId,
-        pesapalMerchantRef: order.merchantReference || merchantRef,
+        instaPayRef,
       };
 
-      const existingRows = await loadPaymentsList(true);
       await savePaymentsList([newRow, ...existingRows]);
+
+      let collectResult: {
+        ok: boolean;
+        ref: string;
+        message: string;
+        transactionId?: string;
+        redirectUrl?: string;
+      };
+      try {
+        collectResult = await submitInstaPayCollection(cfg.instapay, {
+          phone: normalizedPhone,
+          amount: finalAmount,
+          email: resolvedEmail,
+          name: cleanName || undefined,
+          ref: instaPayRef,
+          narration: `VJ EMMA ${matchedPlan?.name || planNameInput} (${serverDays} Days)`,
+          callbackUrl: signedCallbackUrl,
+        });
+      } catch (payErr) {
+        const latestRows = await loadPaymentsList(true);
+        await savePaymentsList(latestRows.filter((r) => r.id !== rowId));
+        throw payErr;
+      }
+
+      if (collectResult.transactionId) {
+        const latestRows = await loadPaymentsList(true);
+        const savedIdx = latestRows.findIndex((r) => r.id === rowId);
+        if (savedIdx >= 0) {
+          latestRows[savedIdx] = {
+            ...latestRows[savedIdx],
+            instaPayTransactionId: collectResult.transactionId,
+          };
+          await savePaymentsList(latestRows);
+        }
+      }
 
       sendJson(req, res, {
         ok: true,
-        redirectUrl: order.redirectUrl,
-        orderTrackingId: order.orderTrackingId,
-        merchantReference: newRow.pesapalMerchantRef,
+        ref: shortRef,
+        transactionRef: instaPayRef,
+        amount: finalAmount,
+        days: serverDays,
+        currency: 'UGX',
+        redirectUrl: collectResult.redirectUrl,
+        message: collectResult.message,
         row: stripPublicPaymentFields(newRow),
       });
     } catch (err) {
@@ -5744,75 +5839,229 @@ export function createApiRouter(): express.Router {
         res,
         {
           ok: false,
-          error: err instanceof Error ? err.message : 'Could not start Pesapal checkout.',
+          error: err instanceof Error ? err.message : 'Could not initiate InstaPay payment.',
         },
         400
       );
     }
   });
 
-  const handlePesapalIpn = async (req: ExpressRequest, res: ExpressResponse) => {
-    const body = (req.body || {}) as Record<string, unknown>;
-    const orderTrackingId = String(
-      req.query.OrderTrackingId ??
-        req.query.orderTrackingId ??
-        body.OrderTrackingId ??
-        body.orderTrackingId ??
-        ''
-    ).trim();
-    const merchantReference = String(
-      req.query.OrderMerchantReference ??
-        req.query.orderMerchantReference ??
-        body.OrderMerchantReference ??
-        body.orderMerchantReference ??
-        ''
-    ).trim();
-    const notificationType = String(
-      req.query.OrderNotificationType ?? body.OrderNotificationType ?? 'IPNCHANGE'
-    ).trim();
-
-    if (orderTrackingId) {
-      try {
-        await settlePesapalTransaction(orderTrackingId, merchantReference);
-      } catch {
-        // Always respond cleanly to Pesapal IPN ack
-      }
+  const handleInstaPayCallback = async (req: ExpressRequest, res: ExpressResponse) => {
+    if (req.method.toUpperCase() === 'GET') {
+      sendJson(req, res, { ok: true, service: 'instapay-callback', domain: 'vjemma.site' });
+      return;
     }
 
-    sendJson(req, res, {
-      orderNotificationType: notificationType,
-      orderTrackingId,
-      orderMerchantReference: merchantReference,
-      status: 200,
-    });
-  };
-
-  router.get('/pesapal/ipn', handlePesapalIpn);
-  router.post('/pesapal/ipn', handlePesapalIpn);
-
-  router.get('/pesapal/verify', async (req: ExpressRequest, res: ExpressResponse) => {
     try {
-      const orderTrackingId = String(
-        req.query.orderTrackingId ?? req.query.OrderTrackingId ?? ''
-      ).trim();
-      const merchantReference = String(
-        req.query.merchantReference ?? req.query.OrderMerchantReference ?? ''
+      const rawBodyObj =
+        req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+      const nestedData =
+        rawBodyObj.data && typeof rawBodyObj.data === 'object'
+          ? (rawBodyObj.data as Record<string, unknown>)
+          : {};
+      const rawBodyStr = JSON.stringify(rawBodyObj);
+
+      const ref = String(
+        nestedData.merchantRef ||
+          rawBodyObj.merchantRef ||
+          nestedData.merchant_reference ||
+          rawBodyObj.merchant_reference ||
+          nestedData.ref ||
+          rawBodyObj.ref ||
+          nestedData.reference ||
+          rawBodyObj.reference ||
+          req.query.ref ||
+          ''
       ).trim();
 
-      const result = await settlePesapalTransaction(orderTrackingId, merchantReference);
-      if (result.approved && result.row) {
-        const effectiveEmail =
-          result.row.email ||
-          `${(result.row.client_phone || 'client').replace(/[^a-zA-Z0-9]/g, '') || 'client'}@vjemma.site`;
-        const token = await issueCustomerToken({
-          id: result.row.id,
-          email: effectiveEmail,
-          phone: result.row.client_phone,
-        });
-        res.append('Set-Cookie', buildCookieString(req, 'vjemma_session', token, 7 * 86400));
-        sendJson(req, res, { ...result, token }, 200);
+      const statusRaw = String(
+        nestedData.status ||
+          rawBodyObj.status ||
+          nestedData.transactionStatus ||
+          rawBodyObj.transactionStatus ||
+          nestedData.transaction_status ||
+          rawBodyObj.transaction_status ||
+          nestedData.payment_status ||
+          rawBodyObj.payment_status ||
+          ''
+      )
+        .trim()
+        .toLowerCase();
+
+      const txId = String(
+        nestedData.transactionId ||
+          rawBodyObj.transactionId ||
+          nestedData.transaction_id ||
+          rawBodyObj.transaction_id ||
+          nestedData.id ||
+          rawBodyObj.id ||
+          ''
+      ).trim();
+
+      const payloadAmount = Number(nestedData.amount ?? rawBodyObj.amount ?? NaN);
+      const payloadCurrency = String(nestedData.currency || rawBodyObj.currency || 'UGX')
+        .trim()
+        .toUpperCase();
+
+      if (!ref && !txId) {
+        sendJson(req, res, { ok: true, received: true, ignored: 'missing_ref' });
         return;
       }
+
+      const rows = await loadPaymentsList(true);
+      const idx = rows.findIndex(
+        (r) =>
+          (ref &&
+            ((r.instaPayRef && r.instaPayRef === ref) ||
+              r.id === ref ||
+              (r.ref && r.ref === ref))) ||
+          (txId && r.instaPayTransactionId && r.instaPayTransactionId === txId)
+      );
+
+      if (idx === -1) {
+        sendJson(req, res, { ok: true, approved: false, ignored: 'order_not_found' });
+        return;
+      }
+
+      const existing = rows[idx];
+      if (existing.status === 'approved' && existing.expiry > Date.now()) {
+        sendJson(req, res, {
+          ok: true,
+          approved: true,
+          ref: existing.ref,
+          plan: existing.plan,
+          expiry: existing.expiry,
+        });
+        return;
+      }
+
+      const cfg = await readIntegrationsConfig(true);
+      const lookupRef = existing.instaPayRef || ref;
+
+      // Verify webhook signature (header HMAC using signingKey OR signed callback ref) OR live enquiry
+      const headerSig = String(
+        req.headers['x-instapay-signature'] ||
+          req.headers['x-webhook-signature'] ||
+          req.headers['x-signature'] ||
+          ''
+      ).trim();
+
+      let sigVerified = false;
+      if (headerSig && cfg.instapay.signingKey) {
+        sigVerified = verifyInstaPayWebhookSignature(rawBodyStr, headerSig, cfg.instapay.signingKey);
+      }
+      if (!sigVerified) {
+        const sigParam = String(req.query.sig || rawBodyObj.sig || '').trim();
+        if (sigParam && cfg.instapay.apiSecret) {
+          const expectedSig = await signInstaPayCallbackRef(cfg.instapay.apiSecret, lookupRef);
+          sigVerified = timingSafeEqualStrings(sigParam, expectedSig);
+        }
+      }
+
+      let upstreamCompleted = false;
+      let upstreamFailed = false;
+      let upstreamAmount = 0;
+      let upstreamCurrency = 'UGX';
+      let upstreamTxId = txId;
+
+      if (!validateInstaPayConfig(cfg.instapay, { requireSecret: true })) {
+        try {
+          const check = await checkInstaPayTransactionStatus(cfg.instapay, lookupRef);
+          if (check.verified) {
+            upstreamCompleted = check.completed;
+            upstreamFailed = check.failed;
+            upstreamAmount = check.amount;
+            upstreamCurrency = check.currency;
+            if (check.transactionId) upstreamTxId = check.transactionId;
+          }
+        } catch {
+          // Optional upstream fallback when signature is verified
+        }
+      }
+
+      const isCallbackSuccessful =
+        statusRaw === 'successful' ||
+        statusRaw === 'completed' ||
+        statusRaw === 'success' ||
+        statusRaw === 'paid';
+
+      const verifiedSuccess =
+        upstreamCompleted || (sigVerified && isCallbackSuccessful && !upstreamFailed);
+
+      if (!verifiedSuccess) {
+        if (!sigVerified && !upstreamCompleted) {
+          sendJson(req, res, { ok: false, approved: false, error: 'Webhook verification failed.' }, 403);
+          return;
+        }
+        sendJson(req, res, { ok: true, approved: false, status: statusRaw || 'pending' });
+        return;
+      }
+
+      const effectivePaidAmount =
+        upstreamCompleted && upstreamAmount > 0
+          ? upstreamAmount
+          : Number.isFinite(payloadAmount)
+            ? payloadAmount
+            : existing.amount;
+      const effectiveCurrency = upstreamCompleted ? upstreamCurrency : payloadCurrency;
+
+      if (
+        effectiveCurrency !== 'UGX' ||
+        effectivePaidAmount < 500 ||
+        effectivePaidAmount + 1 < Number(existing.amount || 0)
+      ) {
+        sendJson(
+          req,
+          res,
+          { ok: false, approved: false, error: 'Amount or currency mismatch.' },
+          400
+        );
+        return;
+      }
+
+      const days = Math.max(1, Number(existing.days || inferDaysFromPlan(existing.plan) || 30));
+      const nextExpiry = Math.max(Date.now() + days * 86400000, existing.expiry || 0);
+
+      rows[idx] = {
+        ...existing,
+        status: 'approved',
+        days,
+        expiry: nextExpiry,
+        method: 'instapay',
+        payment_method: 'instapay',
+        instaPayTransactionId: upstreamTxId || existing.instaPayTransactionId,
+      };
+      await savePaymentsList(rows);
+      await bumpAppVersion();
+
+      sendJson(req, res, {
+        ok: true,
+        approved: true,
+        ref: existing.ref,
+        plan: existing.plan,
+        days,
+        expiry: nextExpiry,
+      });
+    } catch (err) {
+      sendJson(
+        req,
+        res,
+        {
+          ok: false,
+          error: err instanceof Error ? err.message : 'InstaPay callback error.',
+        },
+        400
+      );
+    }
+  };
+
+  router.get('/instapay/callback', handleInstaPayCallback);
+  router.post('/instapay/callback', handleInstaPayCallback);
+
+  router.get('/instapay/status', async (req: ExpressRequest, res: ExpressResponse) => {
+    try {
+      const ref = String(req.query.ref || req.query.transactionRef || '').trim();
+      const result = await settleInstaPayTransaction(ref);
       sendJson(req, res, result, result.ok ? 200 : 400);
     } catch (err) {
       sendJson(
@@ -5822,7 +6071,7 @@ export function createApiRouter(): express.Router {
           ok: false,
           approved: false,
           failed: false,
-          message: err instanceof Error ? err.message : 'Could not verify Pesapal payment.',
+          message: err instanceof Error ? err.message : 'Could not verify InstaPay payment.',
         },
         400
       );
@@ -7046,91 +7295,7 @@ export function createApiRouter(): express.Router {
     sendJson(req, res, { ok: true, items: cleanItems });
   });
 
-  router.get('/pesapal/pending', async (req: ExpressRequest, res: ExpressResponse) => {
-    const ownerKey = await resolveOwnerKey(req, res, false);
-    if (!ownerKey) {
-      sendJson(req, res, { ok: true, pending: null });
-      return;
-    }
-    const doc = await readPrivateDoc<PesapalPendingDoc>(
-      R2_KEYS.pesapalPending,
-      'pesapal_pending_v1.json',
-      false
-    ).catch(() => null);
-    const pending = doc?.byOwner?.[ownerKey] || null;
-    if (
-      pending &&
-      pending.createdAt &&
-      Date.now() - Number(pending.createdAt) > 24 * 60 * 60 * 1000
-    ) {
-      const nextByOwner = { ...(doc?.byOwner || {}) };
-      delete nextByOwner[ownerKey];
-      await writePrivateDoc<PesapalPendingDoc>(
-        R2_KEYS.pesapalPending,
-        'pesapal_pending_v1.json',
-        { version: 1, updatedAt: Date.now(), byOwner: nextByOwner }
-      ).catch(() => {});
-      sendJson(req, res, { ok: true, pending: null });
-      return;
-    }
-    sendJson(req, res, { ok: true, pending: pending || null });
-  });
 
-  router.post('/pesapal/pending', async (req: ExpressRequest, res: ExpressResponse) => {
-    const body = (req.body || {}) as {
-      orderTrackingId?: string;
-      merchantReference?: string;
-      planName?: string;
-    };
-    const orderTrackingId = String(body.orderTrackingId || '').trim();
-    const merchantReference = String(body.merchantReference || '').trim();
-    const planName = String(body.planName || '').trim();
-    if (!orderTrackingId && !merchantReference) {
-      sendJson(req, res, { ok: false, error: 'Missing Pesapal order reference.' }, 400);
-      return;
-    }
-    const ownerKey = await resolveOwnerKey(req, res, true);
-    const pending: PesapalPendingRecord = {
-      orderTrackingId,
-      merchantReference,
-      planName,
-      createdAt: Date.now(),
-    };
-    const doc =
-      (await readPrivateDoc<PesapalPendingDoc>(
-        R2_KEYS.pesapalPending,
-        'pesapal_pending_v1.json',
-        true
-      )) || { version: 1, byOwner: {} };
-    const nextByOwner = { ...(doc.byOwner || {}), [ownerKey]: pending };
-    await writePrivateDoc<PesapalPendingDoc>(
-      R2_KEYS.pesapalPending,
-      'pesapal_pending_v1.json',
-      { version: 1, updatedAt: Date.now(), byOwner: nextByOwner }
-    );
-    sendJson(req, res, { ok: true, pending });
-  });
-
-  router.delete('/pesapal/pending', async (req: ExpressRequest, res: ExpressResponse) => {
-    const ownerKey = await resolveOwnerKey(req, res, false);
-    if (ownerKey) {
-      const doc = await readPrivateDoc<PesapalPendingDoc>(
-        R2_KEYS.pesapalPending,
-        'pesapal_pending_v1.json',
-        true
-      ).catch(() => null);
-      if (doc?.byOwner?.[ownerKey]) {
-        const nextByOwner = { ...doc.byOwner };
-        delete nextByOwner[ownerKey];
-        await writePrivateDoc<PesapalPendingDoc>(
-          R2_KEYS.pesapalPending,
-          'pesapal_pending_v1.json',
-          { version: 1, updatedAt: Date.now(), byOwner: nextByOwner }
-        ).catch(() => {});
-      }
-    }
-    sendJson(req, res, { ok: true });
-  });
 
   router.get('/upload/resume', async (req: ExpressRequest, res: ExpressResponse) => {
     const auth = await verifyAdminToken(req);

@@ -350,7 +350,7 @@ export const PlansModal: React.FC<PlansModalProps> = ({
       <p className="mb-4 text-sm text-white/85">
         Any subscription plan unlocks the <span className="font-bold text-[#f0cf65]">WHOLE site</span> (all movies, series, VVIP titles &amp; Live TV). Pay with{' '}
         <span className="font-bold text-teal-300">GosentePay</span> (Mobile Money instant prompt) or{' '}
-        <span className="font-bold text-emerald-300">Pesapal</span> (Card / Visa / Mastercard / Airtel Money · instant auto-unlock).
+        <span className="font-bold text-emerald-300">InstaPay</span> (MTN / Airtel Mobile Money · instant auto-unlock).
       </p>
       <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
         {plans.map((planItem, idx) => {
@@ -415,13 +415,14 @@ interface PaymentCheckoutModalProps {
   onClose: () => void;
   plan: PendingPlan | null;
   currentUser: SessionUser | null;
-  initialMethod?: 'pesapal' | 'gosentepay';
+  initialMethod?: 'instapay' | 'gosentepay';
   targetMediaTitle?: string;
-  onPesapalPayment?: (
+  onInstaPayPayment?: (
     phone: string,
+    amount: number,
     email?: string,
     name?: string
-  ) => Promise<{ ok: boolean; error?: string }>;
+  ) => Promise<{ ok: boolean; ref?: string; redirectUrl?: string; message?: string; error?: string }>;
   onGosentePayPayment?: (
     phone: string,
     amount: number,
@@ -441,7 +442,7 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
   currentUser,
   initialMethod = 'gosentepay',
   targetMediaTitle,
-  onPesapalPayment,
+  onInstaPayPayment,
   onGosentePayPayment,
   onPaymentApproved,
   onOpenVideoPlayer,
@@ -449,8 +450,8 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
   onNotify,
 }) => {
   const [viewMode, setViewMode] = useState<'pay' | 'waiting' | 'approved' | 'blocked'>('pay');
-  const [selectedMethod, setSelectedMethod] = useState<'gosentepay' | 'pesapal'>(
-    initialMethod === 'pesapal' ? 'pesapal' : 'gosentepay'
+  const [selectedMethod, setSelectedMethod] = useState<'gosentepay' | 'instapay'>(
+    initialMethod === 'instapay' ? 'instapay' : 'gosentepay'
   );
   const [phone, setPhone] = useState('');
   const [amountInput, setAmountInput] = useState('');
@@ -460,7 +461,7 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
   const [waitingRef, setWaitingRef] = useState('');
   const [approvedUser, setApprovedUser] = useState<UserAccount | null>(null);
   const [copiedRef, setCopiedRef] = useState(false);
-  const [pesapalSubmitting, setPesapalSubmitting] = useState(false);
+  const [instaPaySubmitting, setInstaPaySubmitting] = useState(false);
   const [gosentePaySubmitting, setGosentePaySubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [lastCheckText, setLastCheckText] = useState<string>('');
@@ -479,7 +480,7 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
     if (!justOpened && !methodPropChanged) return;
 
     const savedMemo = loadPendingPaymentMemo();
-    setSelectedMethod(initialMethod === 'pesapal' ? 'pesapal' : 'gosentepay');
+    setSelectedMethod(initialMethod === 'instapay' ? 'instapay' : 'gosentepay');
     setViewMode('pay');
     setPhone(currentUser?.phone || savedMemo?.phone || '');
     setAmountInput(plan ? String(Math.max(500, Number(plan.amount || 500))) : '50000');
@@ -489,7 +490,7 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
     setWaitingRef(savedMemo?.ref || '');
     setApprovedUser(null);
     setCopiedRef(false);
-    setPesapalSubmitting(false);
+    setInstaPaySubmitting(false);
     setGosentePaySubmitting(false);
     setErrorMsg(null);
     setLastCheckText('');
@@ -554,35 +555,76 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
       .catch(() => undefined);
   };
 
-  const handlePesapalSubmit = async (e: React.FormEvent) => {
+  const handleInstaPaySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!plan) return;
     const cleanPhone = phone.trim();
     const digitsCount = cleanPhone.replace(/\D+/g, '').length;
     if (!cleanPhone || digitsCount < 9) {
-      const msg = 'Enter your valid phone number (e.g. 0750XXXXXX / 0776XXXXXX).';
+      const msg = 'Enter your valid MTN or Airtel phone number (e.g. 0750XXXXXX / 0776XXXXXX).';
       setErrorMsg(msg);
       onNotify(msg);
       return;
     }
-    if (!onPesapalPayment) {
-      setErrorMsg('Pesapal checkout is unavailable right now.');
+
+    const parsedAmount = Math.round(Number(amountInput || plan.amount || 0));
+    const minRequired = Math.max(500, Number(plan.amount || 500));
+    if (!Number.isFinite(parsedAmount) || parsedAmount < 500) {
+      const msg = 'Minimum amount is UGX 500.';
+      setErrorMsg(msg);
+      onNotify(msg);
+      return;
+    }
+    if (parsedAmount < minRequired) {
+      const msg = `${plan.planName} requires at least UGX ${minRequired.toLocaleString()}.`;
+      setErrorMsg(msg);
+      onNotify(msg);
+      return;
+    }
+    if (!onInstaPayPayment) {
+      setErrorMsg('InstaPay checkout is unavailable right now.');
       return;
     }
 
-    setPesapalSubmitting(true);
+    setInstaPaySubmitting(true);
     setErrorMsg(null);
     try {
-      const res = await onPesapalPayment(
+      const res = await onInstaPayPayment(
         cleanPhone,
+        parsedAmount,
         email.trim() || currentUser?.email || '',
         customerName.trim() || undefined
       );
       if (!res.ok) {
-        setErrorMsg(res.error || 'Could not start Pesapal payment.');
+        setErrorMsg(res.error || 'Could not start InstaPay payment.');
+        return;
       }
+      if (res.redirectUrl) {
+        window.location.href = res.redirectUrl;
+        return;
+      }
+      if (!res.ref) {
+        setErrorMsg('Could not get InstaPay payment reference.');
+        return;
+      }
+
+      savePendingPaymentMemo({
+        phone: cleanPhone,
+        ref: res.ref,
+        planName: plan.planName,
+        amount: parsedAmount,
+        days: Number(plan.days || 30),
+        createdAt: Date.now(),
+      });
+      setWaitingPhone(cleanPhone);
+      setWaitingRef(res.ref);
+      setLastCheckText(
+        res.message || 'Check your phone and enter your PIN to confirm. Auto-unlocking shortly...'
+      );
+      setViewMode('waiting');
+      onNotify('InstaPay payment prompt sent! Enter your PIN to confirm.');
     } finally {
-      setPesapalSubmitting(false);
+      setInstaPaySubmitting(false);
     }
   };
 
@@ -660,7 +702,7 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
           ? 'Payment Not Approved'
           : selectedMethod === 'gosentepay'
             ? 'Pay with GosentePay'
-            : 'Pay with Pesapal (Auto Unlock)';
+            : 'Pay with InstaPay (Auto Unlock)';
 
   return (
     <ModalShell open={open} onClose={onClose} title={modalTitle} maxWidthClass="max-w-[540px]">
@@ -834,17 +876,17 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
             <button
               type="button"
               onClick={() => {
-                setSelectedMethod('pesapal');
+                setSelectedMethod('instapay');
                 setErrorMsg(null);
               }}
               className={`flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl border-2 px-3 py-2 text-center text-xs font-black uppercase leading-tight tracking-wide transition-all ${
-                selectedMethod === 'pesapal'
-                  ? 'border-emerald-400 bg-emerald-500 text-black shadow-lg'
-                  : 'border-emerald-500/45 bg-[#091c15] text-emerald-300 hover:border-emerald-400'
+                selectedMethod === 'instapay'
+                  ? 'border-[#d4af37] bg-gradient-to-r from-[#d4af37] to-[#f0cf65] text-black shadow-lg'
+                  : 'border-[#d4af37]/45 bg-[#15111d] text-[#f0cf65] hover:border-[#d4af37]'
               }`}
             >
               <CreditCard className="h-4 w-4 shrink-0" />
-              <span>Pesapal (Card / Airtel / MTN)</span>
+              <span>InstaPay (MTN / Airtel)</span>
             </button>
           </div>
 
@@ -870,24 +912,24 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
             </div>
           )}
 
-          {plan && selectedMethod === 'pesapal' && (
-            <div className="mb-3.5 rounded-xl border-2 border-emerald-500/70 bg-gradient-to-br from-[#071f17] via-[#100d1f] to-[#0b0912] p-4">
+          {plan && selectedMethod === 'instapay' && (
+            <div className="mb-3.5 rounded-xl border-2 border-[#d4af37]/70 bg-gradient-to-br from-[#231906] via-[#120d1f] to-[#0b0912] p-4">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-extrabold uppercase tracking-wider text-emerald-300">
-                  Pesapal · Instant 24/7 Auto-Unlock
+                <span className="text-xs font-extrabold uppercase tracking-wider text-[#f0cf65]">
+                  InstaPay · Instant 24/7 Auto-Unlock
                 </span>
-                <span className="rounded bg-emerald-600/35 px-2 py-0.5 text-[11px] font-bold text-emerald-200">
+                <span className="rounded bg-[#d4af37]/25 px-2 py-0.5 text-[11px] font-bold text-[#f0cf65]">
                   {plan.planName} ({plan.days} {plan.days === 1 ? 'Day' : 'Days'})
                 </span>
               </div>
               <div className="mt-2.5 flex items-center justify-between gap-2 text-sm">
                 <span className="text-white/75">Total to Pay:</span>
-                <span className="font-black text-xl text-emerald-300 tabular-nums">
+                <span className="font-black text-xl text-[#f0cf65] tabular-nums">
                   UGX {Number(plan.amount).toLocaleString()}
                 </span>
               </div>
-              <p className="mt-2 text-xs leading-relaxed text-emerald-100/85">
-                Supports Visa, Mastercard, Airtel Money, and Mobile Money. Your account unlocks automatically as soon as payment completes — 24/7 even at night.
+              <p className="mt-2 text-xs leading-relaxed text-amber-100/85">
+                Supports MTN MoMo and Airtel Money via InstaPay. Enter your number to receive a prompt and unlock automatically for {plan.days} {plan.days === 1 ? 'day' : 'days'} once confirmed.
               </p>
             </div>
           )}
@@ -977,19 +1019,36 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
               </button>
             </form>
           ) : (
-            <form onSubmit={handlePesapalSubmit} className="space-y-3">
-              <div>
-                <label className="mb-1.5 block text-xs font-bold text-emerald-300">
-                  Your Phone Number (Required)
-                </label>
-                <input
-                  type="tel"
-                  value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                  placeholder="0750XXXXXX or 0776XXXXXX"
-                  required
-                  className="w-full min-h-[46px] rounded-lg border border-emerald-500/60 bg-[#08070c] px-3 py-2.5 text-base font-semibold text-white placeholder-white/40 focus:border-emerald-400 focus:outline-none"
-                />
+            <form onSubmit={handleInstaPaySubmit} className="space-y-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1.5 block text-xs font-bold text-[#f0cf65]">
+                    Mobile Money Number (Required)
+                  </label>
+                  <input
+                    type="tel"
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="0750XXXXXX or 0776XXXXXX"
+                    required
+                    className="w-full min-h-[46px] rounded-lg border border-[#d4af37]/60 bg-[#08070c] px-3 py-2.5 text-base font-semibold text-white placeholder-white/40 focus:border-[#d4af37] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1.5 block text-xs font-bold text-[#f0cf65]">
+                    Amount in UGX (Min 500)
+                  </label>
+                  <input
+                    type="number"
+                    min={Math.max(500, Number(plan?.amount || 500))}
+                    step={500}
+                    value={amountInput}
+                    onChange={(e) => setAmountInput(e.target.value)}
+                    placeholder="50000"
+                    required
+                    className="w-full min-h-[46px] rounded-lg border border-[#d4af37]/60 bg-[#08070c] px-3 py-2.5 text-base font-black text-[#f0cf65] placeholder-white/40 focus:border-[#d4af37] focus:outline-none"
+                  />
+                </div>
               </div>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
@@ -1001,7 +1060,7 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="you@example.com"
-                    className="w-full min-h-[44px] rounded-lg border border-[#6a0dad]/60 bg-[#08070c] px-3 py-2 text-sm text-white placeholder-white/40 focus:border-emerald-400 focus:outline-none"
+                    className="w-full min-h-[44px] rounded-lg border border-[#6a0dad]/60 bg-[#08070c] px-3 py-2 text-sm text-white placeholder-white/40 focus:border-[#d4af37] focus:outline-none"
                   />
                 </div>
                 <div>
@@ -1013,25 +1072,25 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
                     value={customerName}
                     onChange={(e) => setCustomerName(e.target.value)}
                     placeholder="John Doe"
-                    className="w-full min-h-[44px] rounded-lg border border-[#6a0dad]/60 bg-[#08070c] px-3 py-2 text-sm text-white placeholder-white/40 focus:border-emerald-400 focus:outline-none"
+                    className="w-full min-h-[44px] rounded-lg border border-[#6a0dad]/60 bg-[#08070c] px-3 py-2 text-sm text-white placeholder-white/40 focus:border-[#d4af37] focus:outline-none"
                   />
                 </div>
               </div>
 
               <button
                 type="submit"
-                disabled={pesapalSubmitting}
-                className="flex min-h-[50px] w-full items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-emerald-500 to-emerald-400 px-4 py-2.5 text-xs font-black uppercase tracking-wide text-black shadow-lg transition-transform active:scale-[0.98] disabled:opacity-65"
+                disabled={instaPaySubmitting}
+                className="flex min-h-[50px] w-full items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-[#d4af37] to-[#f0cf65] px-4 py-2.5 text-xs font-black uppercase tracking-wide text-black shadow-lg transition-transform active:scale-[0.98] disabled:opacity-65"
               >
-                {pesapalSubmitting ? (
+                {instaPaySubmitting ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
-                    <span>Connecting to Pesapal...</span>
+                    <span>Connecting to InstaPay...</span>
                   </>
                 ) : (
                   <>
                     <CreditCard className="h-4 w-4 shrink-0" />
-                    <span>PAY WITH PESAPAL (Card / Visa / Mastercard / Airtel Money)</span>
+                    <span>PAY WITH INSTAPAY (MTN / Airtel)</span>
                   </>
                 )}
               </button>
@@ -1049,7 +1108,7 @@ interface VipPaymentPopupModalProps {
   plans: PaymentPlan[];
   requiresVvip?: boolean;
   onClose: () => void;
-  onSelectPlanForPesapal: (plan: PendingPlan) => void;
+  onSelectPlanForInstaPay: (plan: PendingPlan) => void;
   onSelectPlanForGosentePay: (plan: PendingPlan) => void;
 }
 
@@ -1059,7 +1118,7 @@ export const VipPaymentPopupModal: React.FC<VipPaymentPopupModalProps> = ({
   plans,
   requiresVvip = false,
   onClose,
-  onSelectPlanForPesapal,
+  onSelectPlanForInstaPay,
   onSelectPlanForGosentePay,
 }) => {
   const [selectedPlanId, setSelectedPlanId] = useState<string>('');
@@ -1102,7 +1161,7 @@ export const VipPaymentPopupModal: React.FC<VipPaymentPopupModalProps> = ({
               {itemTitle ? `Unlock "${itemTitle}"` : 'Subscribe to unlock the WHOLE site'}
             </div>
             <p className="mt-1 text-xs font-medium text-white/85">
-              Choose any plan below to unlock all movies, series, VVIP titles &amp; Live TV. Pay fast with GosentePay or Pesapal (auto-unlock 24/7).
+              Choose any plan below to unlock all movies, series, VVIP titles &amp; Live TV. Pay fast with GosentePay or InstaPay (auto-unlock 24/7).
             </p>
           </div>
         </div>
@@ -1173,12 +1232,12 @@ export const VipPaymentPopupModal: React.FC<VipPaymentPopupModalProps> = ({
             onClick={() => {
               if (!pendingSelected) return;
               onClose();
-              onSelectPlanForPesapal(pendingSelected);
+              onSelectPlanForInstaPay(pendingSelected);
             }}
-            className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-lg border-2 border-emerald-400/80 bg-emerald-600 px-4 py-2.5 text-xs font-black uppercase tracking-wide text-white shadow transition-transform active:scale-[0.98] disabled:opacity-65"
+            className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-lg border-2 border-[#d4af37]/80 bg-gradient-to-r from-[#d4af37] to-[#f0cf65] px-4 py-2.5 text-xs font-black uppercase tracking-wide text-black shadow transition-transform active:scale-[0.98] disabled:opacity-65"
           >
             <CreditCard className="h-4 w-4 shrink-0" />
-            <span>PAY WITH PESAPAL (Card / Visa / Mastercard / Airtel Money)</span>
+            <span>PAY WITH INSTAPAY (MTN / Airtel)</span>
           </button>
         </div>
       </div>
