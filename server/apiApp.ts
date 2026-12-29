@@ -1,4 +1,3 @@
-import { execFileSync, spawn } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
@@ -65,6 +64,32 @@ import {
   validateGosentePayBaseUrl,
   validateGosentePayConfig,
 } from './gosentepay.js';
+
+const isCloudflareWorkersRuntime = (): boolean =>
+  typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers';
+
+type ChildProcessModule = typeof import('node:child_process');
+let cachedChildProcessMod: ChildProcessModule | null | undefined;
+
+async function dynamicNodeImport<T = Record<string, unknown>>(specifier: string): Promise<T> {
+  if (isCloudflareWorkersRuntime()) {
+    throw new Error(`Module "${specifier}" is unavailable in Cloudflare Workers`);
+  }
+  // Constructed lazily behind the Workers guard so bundlers never statically pull in native/Node-only modules
+  const loader = new Function('m', 'return import(m)') as (m: string) => Promise<T>;
+  return loader(specifier);
+}
+
+async function getChildProcessModule(): Promise<ChildProcessModule | null> {
+  if (isCloudflareWorkersRuntime()) return null;
+  if (cachedChildProcessMod !== undefined) return cachedChildProcessMod;
+  try {
+    cachedChildProcessMod = await dynamicNodeImport<ChildProcessModule>('node:child_process');
+  } catch {
+    cachedChildProcessMod = null;
+  }
+  return cachedChildProcessMod;
+}
 
 const HARDCODED_APP_URL = 'https://vjemma.site';
 const LOCKED_ADMIN_EMAIL = 'piwantonny@gmail.com';
@@ -1679,10 +1704,16 @@ const sharePosterGlobalCache = new Map<
 >();
 
 let globalFfmpegAvailable: boolean | null = null;
-function hasFfmpegBinary(): boolean {
+async function hasFfmpegBinary(): Promise<boolean> {
+  if (isCloudflareWorkersRuntime()) return false;
   if (globalFfmpegAvailable !== null) return globalFfmpegAvailable;
   try {
-    execFileSync('ffmpeg', ['-version'], { stdio: 'ignore', timeout: 1500 });
+    const cp = await getChildProcessModule();
+    if (!cp) {
+      globalFfmpegAvailable = false;
+      return false;
+    }
+    cp.execFileSync('ffmpeg', ['-version'], { stdio: 'ignore', timeout: 1500 });
     globalFfmpegAvailable = true;
   } catch {
     globalFfmpegAvailable = false;
@@ -1735,7 +1766,11 @@ export async function getConvertedSharePoster(
   let outHeight: number | undefined;
 
   try {
-    const { default: sharp } = await import('sharp');
+    if (isCloudflareWorkersRuntime()) {
+      throw new Error('sharp unavailable in Cloudflare Workers');
+    }
+    const sharpMod = await dynamicNodeImport<{ default?: typeof import('sharp').default }>('sharp');
+    const sharp = (sharpMod.default ?? sharpMod) as typeof import('sharp').default;
     const normalizedInput = await sharp(rawBuf).rotate().toBuffer();
     const imgMeta = await sharp(normalizedInput).metadata();
 
@@ -1806,10 +1841,12 @@ export async function getConvertedSharePoster(
       }
     }
   } catch {
-    if (rawMime.includes('webp') && hasFfmpegBinary()) {
+    if (rawMime.includes('webp') && (await hasFfmpegBinary())) {
       try {
+        const cp = await getChildProcessModule();
+        if (!cp) throw new Error('child_process unavailable');
         const converted = await new Promise<Buffer | null>((resolve) => {
-          const ff = spawn(
+          const ff = cp.spawn(
             'ffmpeg',
             [
               '-hide_banner',
@@ -4498,10 +4535,16 @@ export function createApiRouter(): express.Router {
   // ALL-FORMAT IN-SITE VIDEO TRANSCODE STREAM (FFMPEG -> FRAGMENTED MP4)
   // =========================================================================
   let cachedServerFfmpegAvailable: boolean | null = null;
-  const hasServerFfmpeg = (): boolean => {
+  const hasServerFfmpeg = async (): Promise<boolean> => {
+    if (isCloudflareWorkersRuntime()) return false;
     if (cachedServerFfmpegAvailable !== null) return cachedServerFfmpegAvailable;
     try {
-      execFileSync('ffmpeg', ['-version'], { stdio: 'ignore', timeout: 1500 });
+      const cp = await getChildProcessModule();
+      if (!cp) {
+        cachedServerFfmpegAvailable = false;
+        return false;
+      }
+      cp.execFileSync('ffmpeg', ['-version'], { stdio: 'ignore', timeout: 1500 });
       cachedServerFfmpegAvailable = true;
     } catch {
       cachedServerFfmpegAvailable = false;
@@ -4569,7 +4612,7 @@ export function createApiRouter(): express.Router {
 
   router.get('/video/stream-check', async (req: ExpressRequest, res: ExpressResponse) => {
     try {
-      if (!hasServerFfmpeg()) {
+      if (!(await hasServerFfmpeg())) {
         sendJson(req, res, { ok: true, available: false });
         return;
       }
@@ -4618,7 +4661,7 @@ export function createApiRouter(): express.Router {
   });
 
   router.get('/video/stream', async (req: ExpressRequest, res: ExpressResponse) => {
-    if (!hasServerFfmpeg()) {
+    if (!(await hasServerFfmpeg())) {
       sendJson(req, res, { ok: false, fallback: 'browser' }, 501);
       return;
     }
@@ -4649,7 +4692,12 @@ export function createApiRouter(): express.Router {
       return;
     }
 
-    const ffmpegProc = spawn(
+    const cp = await getChildProcessModule();
+    if (!cp) {
+      sendJson(req, res, { ok: false, fallback: 'browser' }, 501);
+      return;
+    }
+    const ffmpegProc = cp.spawn(
       'ffmpeg',
       [
         '-hide_banner',
@@ -5896,8 +5944,12 @@ export function createApiRouter(): express.Router {
       const eventType = String(rawBodyObj.event || rawBodyObj.type || '').trim().toLowerCase();
 
       const ref = String(
-        nestedData.reference ||
+        nestedData.merchantReference ||
+          rawBodyObj.merchantReference ||
+          nestedData.reference ||
           rawBodyObj.reference ||
+          nestedData.internalReference ||
+          rawBodyObj.internalReference ||
           nestedData.paymentReference ||
           rawBodyObj.paymentReference ||
           nestedData.idempotencyKey ||

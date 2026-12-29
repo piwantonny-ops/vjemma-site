@@ -390,6 +390,7 @@ export async function submitInstaPayCollection(
   const merchantId = String(cfg.externalMerchantId || '').trim();
   const payload: Record<string, unknown> = {
     ...(merchantId ? { externalMerchantId: merchantId } : {}),
+    merchantReference: params.ref,
     amount: amountInt,
     currency: 'UGX',
     msisdn,
