@@ -54,7 +54,6 @@ import {
   fetchPaymentRequests,
   fetchPublicCatalog,
   fetchWatchProgressList,
-  initiateGosentePayDeposit,
   initiateInstaPayPayment,
   insertPaymentRequest,
   loginAdmin,
@@ -106,7 +105,6 @@ export default function App() {
   const [vipPopupTitle, setVipPopupTitle] = useState<string | undefined>(undefined);
   const [vipPopupRequiresVvip, setVipPopupRequiresVvip] = useState(false);
   const [pendingPlan, setPendingPlan] = useState<PendingPlan | null>(null);
-  const [pendingCheckoutMode, setPendingCheckoutMode] = useState<'instapay' | 'gosentepay'>('gosentepay');
   const [pendingTargetMedia, setPendingTargetMedia] = useState<{
     kind: 'movie' | 'episode' | 'livetv';
     id: string;
@@ -1272,78 +1270,6 @@ export default function App() {
     };
   };
 
-  const handleGosentePayPayment = async (
-    phone: string,
-    amount: number,
-    email = '',
-    name?: string
-  ): Promise<{ ok: boolean; ref?: string; message?: string; error?: string }> => {
-    if (!pendingPlan) {
-      return { ok: false, error: 'No subscription plan selected.' };
-    }
-    const cleanPhone = phone.trim();
-    const cleanEmail = email.trim();
-    const res = await initiateGosentePayDeposit({
-      planName: pendingPlan.planName,
-      phone: cleanPhone,
-      amount,
-      email: cleanEmail || undefined,
-      name: name?.trim() || undefined,
-    });
-    if (!res.ok || !res.ref) {
-      const errMsg = res.error || 'Could not start GosentePay payment.';
-      showToast(errMsg);
-      return { ok: false, error: errMsg };
-    }
-
-    if (res.user) {
-      const savedRow = res.user;
-      setState((prev) => {
-        const hasActive = Boolean(
-          prev.currentUser &&
-            prev.currentUser.role !== 'admin' &&
-            prev.currentUser.subscribed &&
-            (prev.currentUser.expiry || 0) > Date.now()
-        );
-        const nextCurrentUser =
-          prev.currentUser && prev.currentUser.role !== 'admin'
-            ? {
-                ...prev.currentUser,
-                id: savedRow.id,
-                phone: savedRow.phone,
-                email: savedRow.email || prev.currentUser.email,
-                subscribed: hasActive,
-                status: hasActive ? ('approved' as const) : ('pending' as const),
-              }
-            : {
-                id: savedRow.id,
-                name: savedRow.name,
-                phone: savedRow.phone,
-                email: savedRow.email,
-                role: 'customer' as const,
-                subscribed: false,
-                plan: null,
-                status: 'pending' as const,
-                expiry: 0,
-              };
-        const next: AppState = {
-          ...prev,
-          users: [savedRow, ...prev.users],
-          currentUser: nextCurrentUser,
-        };
-        latestStateRef.current = next;
-        saveState(next);
-        return next;
-      });
-    }
-
-    return {
-      ok: true,
-      ref: res.ref,
-      message: res.message,
-    };
-  };
-
   const handleApprovePaymentRequest = useCallback(
     async (userId: string, overridePlan?: string): Promise<{ ok: boolean; error?: string }> => {
       const target = latestStateRef.current.users.find((u) => u.id === userId);
@@ -1519,7 +1445,7 @@ export default function App() {
       if (isPendingApproval) {
         setVipPopupTitle(itemTitle);
         setVipPopupOpen(true);
-        showToast('Payment pending confirmation — pay with GosentePay or IntesaPay to unlock automatically.');
+        showToast('Payment pending confirmation — pay with IntesaPay to unlock automatically.');
         return false;
       }
       if (isVipPoster || isVvipPoster) {
@@ -2621,7 +2547,6 @@ export default function App() {
         onSelectPlan={(plan) => {
           setPlansModalOpen(false);
           setVipPopupRequiresVvip(false);
-          setPendingCheckoutMode('gosentepay');
           setPendingPlan(plan);
         }}
       />
@@ -2638,13 +2563,6 @@ export default function App() {
         onSelectPlanForInstaPay={(plan) => {
           setVipPopupOpen(false);
           setVipPopupRequiresVvip(false);
-          setPendingCheckoutMode('instapay');
-          setPendingPlan(plan);
-        }}
-        onSelectPlanForGosentePay={(plan) => {
-          setVipPopupOpen(false);
-          setVipPopupRequiresVvip(false);
-          setPendingCheckoutMode('gosentepay');
           setPendingPlan(plan);
         }}
       />
@@ -2654,10 +2572,8 @@ export default function App() {
         onClose={() => setPendingPlan(null)}
         plan={pendingPlan}
         currentUser={state.currentUser}
-        initialMethod={pendingCheckoutMode}
         targetMediaTitle={pendingTargetMedia?.title || state.movies[0]?.title}
         onInstaPayPayment={handleInstaPayPayment}
-        onGosentePayPayment={handleGosentePayPayment}
         onPaymentApproved={handlePaymentApproved}
         onOpenVideoPlayer={openUnlockedTargetVideoPlayer}
         onTriggerDownload={triggerUnlockedTargetDownload}

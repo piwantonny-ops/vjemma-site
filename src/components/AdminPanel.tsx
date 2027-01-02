@@ -25,10 +25,8 @@ import {
   adminUpdateMovieRequestApi,
   fetchAdminIntegrations,
   fetchMovieRequestsApi,
-  saveGosentePaySettings,
   saveInstaPaySettings,
   saveR2S3Settings,
-  testGosentePaySettings,
   testInstaPaySettings,
   testR2S3Settings,
   triggerAdminCheckUpdates,
@@ -331,19 +329,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [ipStatusMsg, setIpStatusMsg] = useState('');
   const [ipStatusOk, setIpStatusOk] = useState<boolean | null>(null);
 
-  /* --- GOSENTEPAY GATEWAY SETTINGS --- */
-  const [gsApiKey, setGsApiKey] = useState('');
-  const [gsSecretKey, setGsSecretKey] = useState('');
-  const [gsHasSecret, setGsHasSecret] = useState(false);
-  const [gsSecretMasked, setGsSecretMasked] = useState('');
-  const [gsCallbackUrl, setGsCallbackUrl] = useState('https://vjemma.site/api/gosentepay/callback');
-  const [gsBaseUrl, setGsBaseUrl] = useState('api.gosentepay.com');
-  const [gsMode, setGsMode] = useState<'test' | 'live'>('test');
-  const [gsSaving, setGsSaving] = useState(false);
-  const [gsTesting, setGsTesting] = useState(false);
-  const [gsStatusMsg, setGsStatusMsg] = useState('');
-  const [gsStatusOk, setGsStatusOk] = useState<boolean | null>(null);
-
   const [copiedKeyId, setCopiedKeyId] = useState('');
   const [setSocialLinks, setSetSocialLinks] = useState(state.settings.socialLinks);
   const [setWhatsappUrl, setSetWhatsappUrl] = useState(state.settings.whatsappUrl || '');
@@ -425,7 +410,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const loadIntegrationsIntoForm = async () => {
     const res = await fetchAdminIntegrations();
     if (!res.ok || !res.data) return;
-    const { r2, instapay, gosentepay } = res.data;
+    const { r2, instapay } = res.data;
     setR2AccountId(r2.accountId || '');
     setR2AccessKeyId(r2.accessKeyId || '');
     setR2HasSecretKey(Boolean(r2.hasSecretKey));
@@ -445,7 +430,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setIpHasSigningKey(Boolean(instapay.hasSigningKey));
       setIpSigningKeyMasked(instapay.signingKeyMasked || '');
       setIpSigningKey(instapay.hasSigningKey ? SECRET_MASK : '');
-      setIpCallbackUrl(instapay.callbackUrl || 'https://vjemma.site/api/intesapay/callback');
+      setIpCallbackUrl(instapay.callbackUrl || 'https://vjemma.site/api/intensapay/webhooks');
       setIpBaseUrl(
         instapay.baseUrl ||
           (instapay.mode === 'live'
@@ -457,21 +442,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         setIpStatusOk(true);
         setIpStatusMsg(
           `IntesaPay (${instapay.mode === 'live' ? 'Live' : 'Test'}) saved on server.`
-        );
-      }
-    }
-    if (gosentepay) {
-      setGsApiKey(gosentepay.apiKey || '');
-      setGsHasSecret(Boolean(gosentepay.hasSecretKey));
-      setGsSecretMasked(gosentepay.secretKeyMasked || '');
-      setGsSecretKey(gosentepay.hasSecretKey ? SECRET_MASK : '');
-      setGsCallbackUrl(gosentepay.callbackUrl || 'https://vjemma.site/api/gosentepay/callback');
-      setGsBaseUrl(gosentepay.baseUrl || 'api.gosentepay.com');
-      setGsMode(gosentepay.mode === 'live' ? 'live' : 'test');
-      if (gosentepay.configured && gosentepay.hasSecretKey) {
-        setGsStatusOk(true);
-        setGsStatusMsg(
-          `GosentePay (${gosentepay.mode === 'live' ? 'Live' : 'Test'}) saved on server.`
         );
       }
     }
@@ -2521,77 +2491,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  const handleSaveGosentePayCredentials = async () => {
-    if (gsSaving || gsTesting) return;
-    setGsSaving(true);
-    setGsStatusMsg('');
-    try {
-      const res = await saveGosentePaySettings({
-        apiKey: gsApiKey,
-        secretKey: gsSecretKey,
-        callbackUrl: gsCallbackUrl,
-        baseUrl: gsBaseUrl,
-        mode: gsMode,
-      });
-      if (!res.ok) {
-        setGsStatusOk(false);
-        setGsStatusMsg(res.error || 'Could not save GosentePay settings.');
-        onNotify(res.error || 'Could not save GosentePay settings.');
-        return;
-      }
-      if (res.data?.gosentepay) {
-        setGsHasSecret(res.data.gosentepay.hasSecretKey);
-        setGsSecretMasked(res.data.gosentepay.secretKeyMasked);
-        setGsCallbackUrl(res.data.gosentepay.callbackUrl);
-        setGsBaseUrl(res.data.gosentepay.baseUrl);
-        setGsMode(res.data.gosentepay.mode);
-        setGsSecretKey(res.data.gosentepay.hasSecretKey ? SECRET_MASK : '');
-      }
-      setGsStatusOk(true);
-      setGsStatusMsg(res.message || 'GosentePay settings saved securely.');
-      onNotify(res.message || 'GosentePay settings saved!');
-    } finally {
-      setGsSaving(false);
-    }
-  };
-
-  const handleTestGosentePayCredentials = async () => {
-    if (gsTesting || gsSaving) return;
-    setGsTesting(true);
-    setGsStatusOk(null);
-    setGsStatusMsg('Testing connection to api.gosentepay.com...');
-    try {
-      const res = await testGosentePaySettings({
-        apiKey: gsApiKey,
-        secretKey: gsSecretKey,
-        callbackUrl: gsCallbackUrl,
-        baseUrl: gsBaseUrl,
-        mode: gsMode,
-      });
-      if (!res.ok) {
-        setGsStatusOk(false);
-        const failMsg = res.error || 'GosentePay Not Working - Check Keys';
-        setGsStatusMsg(failMsg);
-        onNotify(failMsg);
-        return;
-      }
-      if (res.data?.gosentepay) {
-        setGsHasSecret(res.data.gosentepay.hasSecretKey);
-        setGsSecretMasked(res.data.gosentepay.secretKeyMasked);
-        setGsCallbackUrl(res.data.gosentepay.callbackUrl);
-        setGsBaseUrl(res.data.gosentepay.baseUrl);
-        setGsMode(res.data.gosentepay.mode);
-        setGsSecretKey(res.data.gosentepay.hasSecretKey ? SECRET_MASK : '');
-      }
-      const okMsg = res.message || 'GosentePay Connected - Working';
-      setGsStatusOk(true);
-      setGsStatusMsg(okMsg);
-      onNotify(okMsg);
-    } finally {
-      setGsTesting(false);
-    }
-  };
-
   const handleUploadSiteLogo = async (file: File | null) => {
     if (!file || logoUploading) return;
     setLogoUploading(true);
@@ -3511,7 +3410,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
             {state.users.length === 0 ? (
               <p className="text-xs text-[#b0aab8]">
-                No payment records yet. Verified GosentePay / IntesaPay orders and Admin-activated clients appear here newest-first.
+                No payment records yet. Verified IntesaPay orders and Admin-activated clients appear here newest-first.
               </p>
             ) : (
               <div className="space-y-2.5">
@@ -6809,216 +6708,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </div>
           </div>
 
-          {/* 2C. GOSENTEPAY SETTINGS (MTN / AIRTEL STK PUSH AUTO-APPROVAL) */}
-          <div className="rounded-xl border-2 border-emerald-500/60 bg-[#0d1413] p-4">
-            <h3 className="mb-1 font-display text-base font-extrabold text-emerald-300">
-              GOSENTEPAY SETTINGS (Direct MoMo STK Push · Auto-Approve VVIP)
-            </h3>
-            <p className="mb-3 text-xs text-[#d3cce0]">
-              Sends instant STK Push directly to fans&apos; phones (UGX, min 500) and automatically unlocks VVIP for 30 days on callback. Secret Key stays strictly on server.
-            </p>
-            <div className="space-y-3">
-              {/* 1. API Key */}
-              <div className="rounded-lg border border-emerald-500/40 bg-[#070b0b] p-3">
-                <div className="mb-1.5 flex items-center justify-between gap-2">
-                  <span className="text-sm font-black text-emerald-300">1. API Key</span>
-                  {gsApiKey.trim().length >= 6 ? (
-                    <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-400">
-                      <CheckCircle2 className="h-4 w-4" />
-                      <span>Entered</span>
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-300/80">
-                      <AlertCircle className="h-4 w-4" />
-                      <span>Required</span>
-                    </span>
-                  )}
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <input
-                    type="text"
-                    value={gsApiKey}
-                    onChange={(e) => {
-                      setGsApiKey(e.target.value);
-                      setGsStatusOk(null);
-                    }}
-                    placeholder="Paste your GosentePay API Key"
-                    className={`${inputCls} min-w-[200px] flex-1`}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => copyAdminText('gs-api', gsApiKey, 'GosentePay API Key')}
-                    className="inline-flex min-h-[42px] shrink-0 items-center gap-1 rounded-lg border border-emerald-400/50 bg-[#0f1f1c] px-3 text-xs font-bold text-emerald-200"
-                  >
-                    {copiedKeyId === 'gs-api' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                    <span>{copiedKeyId === 'gs-api' ? 'Copied' : 'Copy'}</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* 2. Secret Key */}
-              <div className="rounded-lg border border-emerald-500/40 bg-[#070b0b] p-3">
-                <div className="mb-1.5 flex items-center justify-between gap-2">
-                  <span className="text-sm font-black text-emerald-300">2. Secret Key</span>
-                  {gsSecretKey.trim().length >= 6 ||
-                  (gsHasSecret && (!gsSecretKey.trim() || gsSecretKey.trim() === SECRET_MASK)) ? (
-                    <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-400">
-                      <CheckCircle2 className="h-4 w-4" />
-                      <span>{gsHasSecret ? 'Saved on server' : 'Entered'}</span>
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-300/80">
-                      <AlertCircle className="h-4 w-4" />
-                      <span>Required</span>
-                    </span>
-                  )}
-                </div>
-                <input
-                  type="password"
-                  value={gsSecretKey === gsSecretMasked && gsHasSecret ? SECRET_MASK : gsSecretKey}
-                  onChange={(e) => {
-                    setGsSecretKey(e.target.value);
-                    setGsStatusOk(null);
-                  }}
-                  placeholder={
-                    gsHasSecret
-                      ? `Saved on server (${SECRET_MASK}) — paste new Secret Key to replace`
-                      : 'Paste your GosentePay Secret Key (kept on server only)'
-                  }
-                  className={inputCls}
-                />
-                <p className="mt-1.5 text-[11px] text-[#b8b0cc]">
-                  Hidden (**** only). Stored encrypted on the server and never sent to browsers.
-                </p>
-              </div>
-
-              {/* 3. Callback URL & 4. Base URL */}
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div className="rounded-lg border border-emerald-500/40 bg-[#070b0b] p-3">
-                  <div className="mb-1.5 flex items-center justify-between gap-2">
-                    <span className="text-sm font-black text-emerald-300">3. Callback URL</span>
-                    <span className="text-[11px] font-bold text-emerald-400">vjemma.site</span>
-                  </div>
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      value={gsCallbackUrl}
-                      onChange={(e) => setGsCallbackUrl(e.target.value)}
-                      placeholder="https://vjemma.site/api/gosentepay/callback"
-                      className={`${inputCls} min-w-0 flex-1`}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => copyAdminText('gs-cb', gsCallbackUrl, 'GosentePay Callback URL')}
-                      className="inline-flex min-h-[42px] shrink-0 items-center gap-1 rounded-lg border border-emerald-400/50 bg-[#0f1f1c] px-2.5 text-xs font-bold text-emerald-200"
-                    >
-                      {copiedKeyId === 'gs-cb' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                    </button>
-                  </div>
-                </div>
-
-                <div className="rounded-lg border border-emerald-500/40 bg-[#070b0b] p-3">
-                  <div className="mb-1.5 flex items-center justify-between gap-2">
-                    <span className="text-sm font-black text-emerald-300">4. Base URL</span>
-                    <span className="text-[11px] font-bold text-emerald-400">HTTPS</span>
-                  </div>
-                  <input
-                    type="text"
-                    value={gsBaseUrl}
-                    onChange={(e) => setGsBaseUrl(e.target.value)}
-                    placeholder="api.gosentepay.com"
-                    className={inputCls}
-                  />
-                </div>
-              </div>
-
-              {/* 5. Mode Toggle (Test / Live) */}
-              <div className="rounded-lg border border-emerald-500/40 bg-[#070b0b] p-3">
-                <div className="mb-2 flex items-center justify-between gap-2">
-                  <span className="text-sm font-black text-emerald-300">5. Mode</span>
-                  <span
-                    className={`text-xs font-bold ${
-                      gsMode === 'live' ? 'text-emerald-400' : 'text-amber-300'
-                    }`}
-                  >
-                    {gsMode === 'live' ? 'Live (Real MoMo)' : 'Test Mode'}
-                  </span>
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setGsMode('test');
-                      setGsStatusOk(null);
-                    }}
-                    className={`min-h-[42px] rounded-lg border text-xs font-black uppercase tracking-wide transition-all ${
-                      gsMode === 'test'
-                        ? 'border-amber-400 bg-amber-500 text-black'
-                        : 'border-white/15 bg-[#121619] text-white/75 hover:border-white/30'
-                    }`}
-                  >
-                    Test
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setGsMode('live');
-                      setGsStatusOk(null);
-                    }}
-                    className={`min-h-[42px] rounded-lg border text-xs font-black uppercase tracking-wide transition-all ${
-                      gsMode === 'live'
-                        ? 'border-emerald-400 bg-emerald-500 text-black'
-                        : 'border-white/15 bg-[#121619] text-white/75 hover:border-white/30'
-                    }`}
-                  >
-                    Live
-                  </button>
-                </div>
-              </div>
-
-              {gsStatusMsg && (
-                <div
-                  className={`flex items-center gap-2 rounded-lg border px-3 py-2.5 text-xs font-black ${
-                    gsStatusOk === true
-                      ? 'border-emerald-400 bg-emerald-950/75 text-emerald-200'
-                      : gsStatusOk === false
-                        ? 'border-rose-500 bg-rose-950/75 text-rose-200'
-                        : 'border-amber-400/50 bg-[#141a18] text-amber-200'
-                  }`}
-                >
-                  {gsStatusOk === true ? (
-                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
-                  ) : gsStatusOk === false ? (
-                    <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
-                  ) : (
-                    <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
-                  )}
-                  <span>{gsStatusMsg}</span>
-                </div>
-              )}
-
-              <div className="flex flex-wrap gap-2 pt-1">
-                <button
-                  type="button"
-                  disabled={gsTesting || gsSaving}
-                  onClick={handleTestGosentePayCredentials}
-                  className="min-h-[44px] rounded-lg border border-emerald-400 bg-[#0e2d25] px-4 py-2 text-xs font-extrabold text-emerald-200 hover:bg-[#133b30] disabled:opacity-60"
-                >
-                  {gsTesting ? 'Testing Connection...' : 'Test Connection'}
-                </button>
-                <button
-                  type="button"
-                  disabled={gsSaving || gsTesting}
-                  onClick={handleSaveGosentePayCredentials}
-                  className="min-h-[44px] rounded-lg bg-gradient-to-br from-emerald-500 to-teal-400 px-5 py-2 text-xs font-black text-black disabled:opacity-60"
-                >
-                  {gsSaving ? 'Saving...' : 'Save GosentePay Settings'}
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* 2D. SITE BRAND LOGO (AUTO-OPTIMIZED TO WEBP <= 80KB / 300PX ON R2) */}
+          {/* 2C. SITE BRAND LOGO (AUTO-OPTIMIZED TO WEBP <= 80KB / 300PX ON R2) */}
           <div className="rounded-xl border border-[#d4af37]/40 bg-[#111018] p-4">
             <h3 className="mb-1 font-display text-sm font-extrabold text-[#d4af37]">
               Site Brand Logo (Auto WebP &lt;= 80KB on R2)

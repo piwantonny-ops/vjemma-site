@@ -1534,7 +1534,7 @@ export async function checkPaymentStatusByPhoneAndRef(
       status: 'failed',
       error:
         res.data.error ||
-        'Your GosentePay transaction was cancelled or failed on your phone. Please try again.',
+        'Your IntesaPay transaction was cancelled or failed on your phone. Please try again.',
     };
   }
 
@@ -1654,15 +1654,6 @@ export interface AdminIntegrationsView {
     mode: 'test' | 'live';
     configured: boolean;
   };
-  gosentepay: {
-    apiKey: string;
-    hasSecretKey: boolean;
-    secretKeyMasked: string;
-    callbackUrl: string;
-    baseUrl: string;
-    mode: 'test' | 'live';
-    configured: boolean;
-  };
   updatedAt: string;
 }
 
@@ -1672,18 +1663,8 @@ const DEFAULT_INSTAPAY_VIEW = {
   externalMerchantId: '',
   hasSigningKey: false,
   signingKeyMasked: '',
-  callbackUrl: 'https://vjemma.site/api/intesapay/callback',
+  callbackUrl: 'https://vjemma.site/api/intensapay/webhooks',
   baseUrl: 'https://api-test.intesapay.io',
-  mode: 'test' as const,
-  configured: false,
-};
-
-const DEFAULT_GOSENTEPAY_VIEW = {
-  apiKey: '',
-  hasSecretKey: false,
-  secretKeyMasked: '',
-  callbackUrl: 'https://vjemma.site/api/gosentepay/callback',
-  baseUrl: 'api.gosentepay.com',
   mode: 'test' as const,
   configured: false,
 };
@@ -1710,7 +1691,6 @@ export async function fetchAdminIntegrations(): Promise<{
       data: {
         r2: parsed.r2,
         instapay: parsed.instapay || DEFAULT_INSTAPAY_VIEW,
-        gosentepay: parsed.gosentepay || DEFAULT_GOSENTEPAY_VIEW,
         updatedAt: parsed.updatedAt || '',
       },
     };
@@ -1752,7 +1732,6 @@ export async function saveR2S3Settings(input: {
         ? {
             r2: parsed.r2,
             instapay: parsed.instapay || DEFAULT_INSTAPAY_VIEW,
-            gosentepay: parsed.gosentepay || DEFAULT_GOSENTEPAY_VIEW,
             updatedAt: parsed.updatedAt || '',
           }
         : undefined,
@@ -1803,7 +1782,6 @@ export async function testR2S3Settings(input: {
         ? {
             r2: parsed.r2,
             instapay: parsed.instapay || DEFAULT_INSTAPAY_VIEW,
-            gosentepay: parsed.gosentepay || DEFAULT_GOSENTEPAY_VIEW,
             updatedAt: parsed.updatedAt || '',
           }
         : undefined,
@@ -1850,7 +1828,6 @@ export async function saveInstaPaySettings(input: {
         ? {
             r2: parsed.r2,
             instapay: parsed.instapay || DEFAULT_INSTAPAY_VIEW,
-            gosentepay: parsed.gosentepay || DEFAULT_GOSENTEPAY_VIEW,
             updatedAt: parsed.updatedAt || '',
           }
         : undefined,
@@ -1906,7 +1883,6 @@ export async function testInstaPaySettings(input: {
         ? {
             r2: parsed.r2,
             instapay: parsed.instapay || DEFAULT_INSTAPAY_VIEW,
-            gosentepay: parsed.gosentepay || DEFAULT_GOSENTEPAY_VIEW,
             updatedAt: parsed.updatedAt || '',
           }
         : undefined,
@@ -1915,164 +1891,6 @@ export async function testInstaPaySettings(input: {
     return {
       ok: false,
       error: err instanceof Error ? err.message : 'InstaPay connection test failed.',
-    };
-  }
-}
-
-export async function saveGosentePaySettings(input: {
-  apiKey: string;
-  secretKey: string;
-  callbackUrl: string;
-  baseUrl: string;
-  mode: 'test' | 'live';
-}): Promise<{ ok: boolean; message?: string; data?: AdminIntegrationsView; error?: string }> {
-  try {
-    const res = await fetch(apiUrl('/api/admin/gosentepay-settings'), {
-      method: 'POST',
-      credentials: 'include',
-      headers: authHeaders(),
-      cache: 'no-store',
-      body: JSON.stringify(input),
-    });
-    const parsed = (await res.json().catch(() => ({}))) as Partial<AdminIntegrationsView> & {
-      ok?: boolean;
-      message?: string;
-      error?: string;
-    };
-    if (!res.ok || !parsed.ok) {
-      return {
-        ok: false,
-        error: parsed.error || `Failed to save GosentePay settings (HTTP ${res.status}).`,
-      };
-    }
-    return {
-      ok: true,
-      message: parsed.message,
-      data: parsed.r2
-        ? {
-            r2: parsed.r2,
-            instapay: parsed.instapay || DEFAULT_INSTAPAY_VIEW,
-            gosentepay: parsed.gosentepay || DEFAULT_GOSENTEPAY_VIEW,
-            updatedAt: parsed.updatedAt || '',
-          }
-        : undefined,
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : 'Could not save GosentePay settings.',
-    };
-  }
-}
-
-export async function testGosentePaySettings(input: {
-  apiKey: string;
-  secretKey: string;
-  callbackUrl: string;
-  baseUrl: string;
-  mode: 'test' | 'live';
-}): Promise<{
-  ok: boolean;
-  message?: string;
-  data?: AdminIntegrationsView;
-  error?: string;
-}> {
-  try {
-    const res = await fetch(apiUrl('/api/admin/gosentepay-test'), {
-      method: 'POST',
-      credentials: 'include',
-      headers: authHeaders(),
-      cache: 'no-store',
-      body: JSON.stringify(input),
-    });
-    const parsed = (await res.json().catch(() => ({}))) as Partial<AdminIntegrationsView> & {
-      ok?: boolean;
-      message?: string;
-      error?: string;
-      details?: string;
-    };
-    if (!res.ok || !parsed.ok) {
-      return {
-        ok: false,
-        error: parsed.error || 'GosentePay Not Working - Check Keys',
-      };
-    }
-    return {
-      ok: true,
-      message: parsed.message || 'GosentePay Connected - Working',
-      data: parsed.r2
-        ? {
-            r2: parsed.r2,
-            instapay: parsed.instapay || DEFAULT_INSTAPAY_VIEW,
-            gosentepay: parsed.gosentepay || DEFAULT_GOSENTEPAY_VIEW,
-            updatedAt: parsed.updatedAt || '',
-          }
-        : undefined,
-    };
-  } catch {
-    return {
-      ok: false,
-      error: 'GosentePay Not Working - Check Keys',
-    };
-  }
-}
-
-export async function initiateGosentePayDeposit(input: {
-  planName: string;
-  phone: string;
-  amount: number;
-  email?: string;
-  name?: string;
-}): Promise<{
-  ok: boolean;
-  ref?: string;
-  transactionRef?: string;
-  amount?: number;
-  days?: number;
-  message?: string;
-  user?: UserAccount;
-  error?: string;
-}> {
-  try {
-    const res = await fetch(apiUrl('/api/gosentepay/deposit'), {
-      method: 'POST',
-      credentials: 'include',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'XMLHttpRequest',
-      },
-      cache: 'no-store',
-      body: JSON.stringify(input),
-    });
-    const data = (await res.json().catch(() => ({}))) as {
-      ok?: boolean;
-      ref?: string;
-      transactionRef?: string;
-      amount?: number;
-      days?: number;
-      message?: string;
-      row?: PaymentRequestRecord;
-      error?: string;
-    };
-    if (!res.ok || !data.ok || !data.ref) {
-      return {
-        ok: false,
-        error: data.error || `Could not start GosentePay payment (HTTP ${res.status}).`,
-      };
-    }
-    return {
-      ok: true,
-      ref: data.ref,
-      transactionRef: data.transactionRef,
-      amount: data.amount,
-      days: data.days,
-      message: data.message,
-      user: data.row ? mapPaymentRequestRowToUser(data.row) : undefined,
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : 'Could not connect to GosentePay payment service.',
     };
   }
 }

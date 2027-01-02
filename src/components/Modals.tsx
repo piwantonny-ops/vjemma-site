@@ -350,7 +350,6 @@ export const PlansModal: React.FC<PlansModalProps> = ({
     >
       <p className="mb-4 text-sm text-white/85">
         Any subscription plan unlocks the <span className="font-bold text-[#f0cf65]">WHOLE site</span> (all movies, series, VVIP titles &amp; Live TV). Pay with{' '}
-        <span className="font-bold text-teal-300">GosentePay</span> (Mobile Money instant prompt) or{' '}
         <span className="font-bold text-emerald-300">IntesaPay</span> (MTN / Airtel Mobile Money · instant auto-unlock).
       </p>
       <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
@@ -416,7 +415,6 @@ interface PaymentCheckoutModalProps {
   onClose: () => void;
   plan: PendingPlan | null;
   currentUser: SessionUser | null;
-  initialMethod?: 'instapay' | 'gosentepay';
   targetMediaTitle?: string;
   onInstaPayPayment?: (
     phone: string,
@@ -424,12 +422,6 @@ interface PaymentCheckoutModalProps {
     email?: string,
     name?: string
   ) => Promise<{ ok: boolean; ref?: string; redirectUrl?: string; message?: string; error?: string }>;
-  onGosentePayPayment?: (
-    phone: string,
-    amount: number,
-    email?: string,
-    name?: string
-  ) => Promise<{ ok: boolean; ref?: string; message?: string; error?: string }>;
   onPaymentApproved: (user: UserAccount) => void;
   onOpenVideoPlayer?: () => void;
   onTriggerDownload?: () => void;
@@ -441,19 +433,14 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
   onClose,
   plan,
   currentUser,
-  initialMethod = 'gosentepay',
   targetMediaTitle,
   onInstaPayPayment,
-  onGosentePayPayment,
   onPaymentApproved,
   onOpenVideoPlayer,
   onTriggerDownload,
   onNotify,
 }) => {
   const [viewMode, setViewMode] = useState<'pay' | 'waiting' | 'approved' | 'blocked'>('pay');
-  const [selectedMethod, setSelectedMethod] = useState<'gosentepay' | 'instapay'>(
-    initialMethod === 'instapay' ? 'instapay' : 'gosentepay'
-  );
   const [phone, setPhone] = useState('');
   const [amountInput, setAmountInput] = useState('');
   const [email, setEmail] = useState('');
@@ -463,11 +450,9 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
   const [approvedUser, setApprovedUser] = useState<UserAccount | null>(null);
   const [copiedRef, setCopiedRef] = useState(false);
   const [instaPaySubmitting, setInstaPaySubmitting] = useState(false);
-  const [gosentePaySubmitting, setGosentePaySubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [lastCheckText, setLastCheckText] = useState<string>('');
   const wasOpenRef = useRef(false);
-  const lastInitialMethodRef = useRef(initialMethod);
 
   useEffect(() => {
     if (!open) {
@@ -475,13 +460,10 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
       return;
     }
     const justOpened = !wasOpenRef.current;
-    const methodPropChanged = lastInitialMethodRef.current !== initialMethod;
     wasOpenRef.current = true;
-    lastInitialMethodRef.current = initialMethod;
-    if (!justOpened && !methodPropChanged) return;
+    if (!justOpened) return;
 
     const savedMemo = loadPendingPaymentMemo();
-    setSelectedMethod(initialMethod === 'instapay' ? 'instapay' : 'gosentepay');
     setViewMode('pay');
     setPhone(currentUser?.phone || savedMemo?.phone || '');
     setAmountInput(plan ? String(Math.max(500, Number(plan.amount || 500))) : '50000');
@@ -492,10 +474,9 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
     setApprovedUser(null);
     setCopiedRef(false);
     setInstaPaySubmitting(false);
-    setGosentePaySubmitting(false);
     setErrorMsg(null);
     setLastCheckText('');
-  }, [open, currentUser, initialMethod, plan]);
+  }, [open, currentUser, plan]);
 
   useEffect(() => {
     if (!open || viewMode !== 'waiting' || !waitingPhone || !waitingRef) return;
@@ -522,7 +503,7 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
       if (res.ok && res.found && res.status === 'failed') {
         clearPendingPaymentMemo();
         const failMsg =
-          res.error || 'GosentePay payment was cancelled or failed on your phone. Please try again.';
+          res.error || 'IntesaPay payment was cancelled or failed on your phone. Please try again.';
         setErrorMsg(failMsg);
         setViewMode('pay');
         onNotify(failMsg);
@@ -629,71 +610,6 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
     }
   };
 
-  const handleGosentePaySubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!plan) return;
-    const cleanPhone = phone.trim();
-    const digitsCount = cleanPhone.replace(/\D+/g, '').length;
-    if (!cleanPhone || digitsCount < 9) {
-      const msg = 'Enter your valid MTN or Airtel phone number (e.g. 0770XXXXXX).';
-      setErrorMsg(msg);
-      onNotify(msg);
-      return;
-    }
-
-    const parsedAmount = Math.round(Number(amountInput || plan.amount || 0));
-    const minRequired = Math.max(500, Number(plan.amount || 500));
-    if (!Number.isFinite(parsedAmount) || parsedAmount < 500) {
-      const msg = 'Minimum amount is UGX 500.';
-      setErrorMsg(msg);
-      onNotify(msg);
-      return;
-    }
-    if (parsedAmount < minRequired) {
-      const msg = `${plan.planName} requires at least UGX ${minRequired.toLocaleString()}.`;
-      setErrorMsg(msg);
-      onNotify(msg);
-      return;
-    }
-    if (!onGosentePayPayment) {
-      setErrorMsg('GosentePay checkout is unavailable right now.');
-      return;
-    }
-
-    setGosentePaySubmitting(true);
-    setErrorMsg(null);
-    try {
-      const res = await onGosentePayPayment(
-        cleanPhone,
-        parsedAmount,
-        email.trim() || currentUser?.email || '',
-        customerName.trim() || undefined
-      );
-      if (!res.ok || !res.ref) {
-        setErrorMsg(res.error || 'Could not start GosentePay payment.');
-        return;
-      }
-
-      savePendingPaymentMemo({
-        phone: cleanPhone,
-        ref: res.ref,
-        planName: plan.planName,
-        amount: parsedAmount,
-        days: Number(plan.days || 30),
-        createdAt: Date.now(),
-      });
-      setWaitingPhone(cleanPhone);
-      setWaitingRef(res.ref);
-      setLastCheckText(
-        res.message || 'Check your phone and enter your PIN to confirm. Auto-unlocking shortly...'
-      );
-      setViewMode('waiting');
-      onNotify('Payment prompt sent to your phone! Enter your PIN to confirm.');
-    } finally {
-      setGosentePaySubmitting(false);
-    }
-  };
-
   const modalTitle =
     viewMode === 'approved'
       ? 'APPROVED — Full Access Unlocked'
@@ -701,9 +617,7 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
         ? 'Confirm Payment on Your Phone'
         : viewMode === 'blocked'
           ? 'Payment Not Approved'
-          : selectedMethod === 'gosentepay'
-            ? 'Pay with GosentePay'
-            : 'Pay with IntesaPay (Auto Unlock)';
+          : 'Pay with IntesaPay (Auto Unlock)';
 
   return (
     <ModalShell open={open} onClose={onClose} title={modalTitle} maxWidthClass="max-w-[540px]">
@@ -857,63 +771,7 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
 
       {viewMode === 'pay' && (
         <>
-          <div className="mb-4 grid grid-cols-1 gap-2 sm:grid-cols-2">
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedMethod('gosentepay');
-                setErrorMsg(null);
-              }}
-              className={`flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl border-2 px-3 py-2 text-center text-xs font-black uppercase leading-tight tracking-wide transition-all ${
-                selectedMethod === 'gosentepay'
-                  ? 'border-teal-300 bg-gradient-to-r from-emerald-500 to-teal-400 text-black shadow-lg'
-                  : 'border-emerald-500/45 bg-[#081a17] text-emerald-300 hover:border-teal-400'
-              }`}
-            >
-              <Phone className="h-4 w-4 shrink-0" />
-              <span>GosentePay</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedMethod('instapay');
-                setErrorMsg(null);
-              }}
-              className={`flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl border-2 px-3 py-2 text-center text-xs font-black uppercase leading-tight tracking-wide transition-all ${
-                selectedMethod === 'instapay'
-                  ? 'border-[#d4af37] bg-gradient-to-r from-[#d4af37] to-[#f0cf65] text-black shadow-lg'
-                  : 'border-[#d4af37]/45 bg-[#15111d] text-[#f0cf65] hover:border-[#d4af37]'
-              }`}
-            >
-              <CreditCard className="h-4 w-4 shrink-0" />
-              <span>IntesaPay (MTN / Airtel)</span>
-            </button>
-          </div>
-
-          {plan && selectedMethod === 'gosentepay' && (
-            <div className="mb-3.5 rounded-xl border-2 border-teal-400/75 bg-gradient-to-br from-[#06221e] via-[#0e1521] to-[#0b0912] p-4">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-extrabold uppercase tracking-wider text-teal-300">
-                  GosentePay · Instant Mobile Money (UGX)
-                </span>
-                <span className="rounded bg-teal-500/25 px-2 py-0.5 text-[11px] font-bold text-teal-200">
-                  {plan.planName} ({plan.days} {plan.days === 1 ? 'Day' : 'Days'})
-                </span>
-              </div>
-              <div className="mt-2.5 flex items-center justify-between gap-2 text-sm">
-                <span className="text-white/75">Selected Plan Amount:</span>
-                <span className="font-black text-xl text-teal-300 tabular-nums">
-                  UGX {Number(plan.amount).toLocaleString()}
-                </span>
-              </div>
-              <p className="mt-2 text-xs leading-relaxed text-teal-100/85">
-                Enter your MTN or Airtel phone number and tap PAY WITH GOSENTEPAY. You will receive an instant PIN prompt on your phone and unlock automatically for {plan.days} {plan.days === 1 ? 'day' : 'days'} as soon as you confirm.
-              </p>
-            </div>
-          )}
-
-          {plan && selectedMethod === 'instapay' && (
+          {plan && (
             <div className="mb-3.5 rounded-xl border-2 border-[#d4af37]/70 bg-gradient-to-br from-[#231906] via-[#120d1f] to-[#0b0912] p-4">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-extrabold uppercase tracking-wider text-[#f0cf65]">
@@ -941,85 +799,7 @@ export const PaymentCheckoutModal: React.FC<PaymentCheckoutModalProps> = ({
             </div>
           )}
 
-          {selectedMethod === 'gosentepay' ? (
-            <form onSubmit={handleGosentePaySubmit} className="space-y-3">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1.5 block text-xs font-bold text-teal-300">
-                    Mobile Money Number (Required)
-                  </label>
-                  <input
-                    type="tel"
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    placeholder="0770XXXXXX or 0750XXXXXX"
-                    required
-                    className="w-full min-h-[46px] rounded-lg border border-teal-500/60 bg-[#08070c] px-3 py-2.5 text-base font-semibold text-white placeholder-white/40 focus:border-teal-400 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1.5 block text-xs font-bold text-teal-300">
-                    Amount in UGX (Min 500)
-                  </label>
-                  <input
-                    type="number"
-                    min={Math.max(500, Number(plan?.amount || 500))}
-                    step={500}
-                    value={amountInput}
-                    onChange={(e) => setAmountInput(e.target.value)}
-                    placeholder="50000"
-                    required
-                    className="w-full min-h-[46px] rounded-lg border border-teal-500/60 bg-[#08070c] px-3 py-2.5 text-base font-black text-teal-300 placeholder-white/40 focus:border-teal-400 focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1.5 block text-xs font-bold text-white/80">
-                    Email Address (Optional)
-                  </label>
-                  <input
-                    type="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="you@example.com"
-                    className="w-full min-h-[44px] rounded-lg border border-[#6a0dad]/60 bg-[#08070c] px-3 py-2 text-sm text-white placeholder-white/40 focus:border-teal-400 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1.5 block text-xs font-bold text-white/80">
-                    Your Name (Optional)
-                  </label>
-                  <input
-                    type="text"
-                    value={customerName}
-                    onChange={(e) => setCustomerName(e.target.value)}
-                    placeholder="John Doe"
-                    className="w-full min-h-[44px] rounded-lg border border-[#6a0dad]/60 bg-[#08070c] px-3 py-2 text-sm text-white placeholder-white/40 focus:border-teal-400 focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                disabled={gosentePaySubmitting}
-                className="flex min-h-[50px] w-full items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-emerald-500 to-teal-400 px-4 py-2.5 text-xs font-black uppercase tracking-wide text-black shadow-lg transition-transform active:scale-[0.98] disabled:opacity-65"
-              >
-                {gosentePaySubmitting ? (
-                  <>
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                    <span>Sending Payment Prompt...</span>
-                  </>
-                ) : (
-                  <>
-                    <Phone className="h-4 w-4 shrink-0" />
-                    <span>PAY WITH GOSENTEPAY</span>
-                  </>
-                )}
-              </button>
-            </form>
-          ) : (
+          {(
             <form onSubmit={handleInstaPaySubmit} className="space-y-3">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
@@ -1110,7 +890,6 @@ interface VipPaymentPopupModalProps {
   requiresVvip?: boolean;
   onClose: () => void;
   onSelectPlanForInstaPay: (plan: PendingPlan) => void;
-  onSelectPlanForGosentePay: (plan: PendingPlan) => void;
 }
 
 export const VipPaymentPopupModal: React.FC<VipPaymentPopupModalProps> = ({
@@ -1120,7 +899,6 @@ export const VipPaymentPopupModal: React.FC<VipPaymentPopupModalProps> = ({
   requiresVvip = false,
   onClose,
   onSelectPlanForInstaPay,
-  onSelectPlanForGosentePay,
 }) => {
   const [selectedPlanId, setSelectedPlanId] = useState<string>('');
 
@@ -1162,7 +940,7 @@ export const VipPaymentPopupModal: React.FC<VipPaymentPopupModalProps> = ({
               {itemTitle ? `Unlock "${itemTitle}"` : 'Subscribe to unlock the WHOLE site'}
             </div>
             <p className="mt-1 text-xs font-medium text-white/85">
-              Choose any plan below to unlock all movies, series, VVIP titles &amp; Live TV. Pay fast with GosentePay or IntesaPay (auto-unlock 24/7).
+              Choose any plan below to unlock all movies, series, VVIP titles &amp; Live TV. Pay fast with IntesaPay (auto-unlock 24/7).
             </p>
           </div>
         </div>
@@ -1213,20 +991,6 @@ export const VipPaymentPopupModal: React.FC<VipPaymentPopupModalProps> = ({
         </div>
 
         <div className="space-y-2.5">
-          <button
-            type="button"
-            disabled={!pendingSelected}
-            onClick={() => {
-              if (!pendingSelected) return;
-              onClose();
-              onSelectPlanForGosentePay(pendingSelected);
-            }}
-            className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-emerald-500 to-teal-400 px-4 py-2.5 text-xs font-black uppercase tracking-wide text-black shadow transition-transform active:scale-[0.98] disabled:opacity-65"
-          >
-            <Phone className="h-4 w-4 shrink-0" />
-            <span>PAY WITH GOSENTEPAY</span>
-          </button>
-
           <button
             type="button"
             disabled={!pendingSelected}
@@ -3384,7 +3148,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({ target, onClose, onNotif
 
     const loadPosterFile = async () => {
       try {
-        const posterApiUrl = `/share-poster/${encodeURIComponent(target.id)}.jpg?mode=poster`;
+        const posterApiUrl = apiUrl(`/api/share-poster/${encodeURIComponent(target.id)}.jpg?mode=poster`);
         const res = await fetch(posterApiUrl);
         const contentType = (res.headers.get('content-type') || '').toLowerCase();
         if (res.ok && contentType.startsWith('image/')) {
@@ -3430,12 +3194,20 @@ export const ShareModal: React.FC<ShareModalProps> = ({ target, onClose, onNotif
 
   if (!target) return null;
 
+  const isDirectMediaUrl = (raw: string) =>
+    /\.(mp4|mkv|m3u8|webm|avi|mov|flv|ts)(\?|#|$)/i.test(raw) ||
+    /\/api\/(media|download)\//i.test(raw);
+  const safeShareUrl =
+    target.url && !isDirectMediaUrl(target.url)
+      ? target.url
+      : `https://www.vjemma.site/share/${encodeURIComponent(target.id)}`;
+  const sharePosterApiUrl = apiUrl(`/api/share-poster/${encodeURIComponent(target.id)}.jpg?mode=poster`);
   const contactNote =
     'For VIP access, more movies & inquiries, WhatsApp or Call us on 0776043203 / 0779818746.';
-  const fullMessage = `${target.text}\n\n${contactNote}\n\n${target.url}`;
+  const fullMessage = `${target.text}\n\n${contactNote}\n\n${safeShareUrl}`;
   const socialQuote = `${target.text} ${contactNote}`;
   const encodedFull = encodeURIComponent(fullMessage);
-  const encodedUrl = encodeURIComponent(target.url);
+  const encodedUrl = encodeURIComponent(safeShareUrl);
   const encodedTitle = encodeURIComponent(`Watch "${target.title}" on ${target.appName}`);
   const encodedText = encodeURIComponent(socialQuote);
   const supportsNativeShare =
@@ -3443,9 +3215,10 @@ export const ShareModal: React.FC<ShareModalProps> = ({ target, onClose, onNotif
 
   const handleSavePoster = () => {
     if (!posterFile || !posterObjectUrl) {
-      if (resolvedPoster) {
+      const fallbackPoster = sharePosterApiUrl || resolvedPoster;
+      if (fallbackPoster) {
         const a = document.createElement('a');
-        a.href = resolvedPoster;
+        a.href = fallbackPoster;
         a.download = `${target.title.replace(/[^a-z0-9]+/gi, '_').replace(/^_+|_+$/g, '').slice(0, 40) || 'movie'}_poster.jpg`;
         a.target = '_blank';
         a.rel = 'noopener noreferrer';
@@ -3500,7 +3273,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({ target, onClose, onNotif
       await navigator.share({
         title: target.title,
         text: socialQuote,
-        url: target.url,
+        url: safeShareUrl,
       });
       onClose();
     } catch (err) {
@@ -3606,6 +3379,10 @@ export const ShareModal: React.FC<ShareModalProps> = ({ target, onClose, onNotif
             )}
             <div className="mt-1.5 whitespace-pre-line break-words text-[11px] leading-relaxed text-white/70">
               {fullMessage}
+            </div>
+            <div className="mt-1.5 inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-300/90">
+              <Lock className="h-3 w-3 shrink-0" />
+              <span>Poster is shareable · Video link stays locked on VJ Emma</span>
             </div>
           </div>
         </div>

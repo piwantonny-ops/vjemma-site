@@ -33,8 +33,6 @@ id = "796d919282b54de79fb97352308db4a1"
 # (or `npx wrangler secret put <NAME>`), NEVER hardcode them here:
 #   SESSION_SECRET
 #   ADMIN_PASSWORD
-#   GOSENTEPAY_API_KEY
-#   GOSENTEPAY_SECRET_KEY
 #   INTESAPAY_API_KEY
 #   INTESAPAY_SIGNING_KEY
 [vars]
@@ -45,8 +43,6 @@ R2_PUBLIC_URL = ""
 LEGACY_R2_WORKER_URL = "https://vjemma-upload.piwantonny.workers.dev"
 ADMIN_EMAIL = "piwantonny@gmail.com"
 ADMIN_PHONE = "+256776043203"
-GOSENTEPAY_MODE = "test"
-GOSENTEPAY_BASE_URL = "https://api.gosentepay.com"
 INTESAPAY_MODE = "test"
 INTESAPAY_BASE_URL = "https://api-test.intesapay.io"
 INTESAPAY_MERCHANT_ID = ""

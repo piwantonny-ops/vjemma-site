@@ -2,14 +2,6 @@ import { hmacSha256Base64, hmacSha256Hex, timingSafeEqualStr } from './crypto';
 
 export type PaymentMode = 'test' | 'live';
 
-export interface GosentePayConfig {
-  apiKey: string;
-  secretKey: string;
-  callbackUrl: string;
-  baseUrl: string;
-  mode: PaymentMode;
-}
-
 export interface IntesaPayConfig {
   apiKey: string;
   externalMerchantId: string;
@@ -32,21 +24,6 @@ export function formatUgandaE164(rawPhone: string): string {
   const digits = normalizeUgandaPhone(rawPhone).replace(/\D+/g, '');
   if (!digits) return '';
   return `+${digits}`;
-}
-
-export function validateGosentePayUrl(raw?: string): string {
-  const fallback = 'https://api.gosentepay.com';
-  const trimmed = (raw || '').trim();
-  if (!trimmed) return fallback;
-  try {
-    const u = new URL(/^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`);
-    if (u.protocol === 'https:' && (u.hostname === 'api.gosentepay.com' || u.hostname.endsWith('.gosentepay.com'))) {
-      return `https://${u.hostname}`;
-    }
-  } catch {
-    // Fall through
-  }
-  return fallback;
 }
 
 export function validateIntesaPayUrl(raw?: string, mode: PaymentMode = 'test'): string {
@@ -79,103 +56,6 @@ async function fetchJsonWithTimeout(url: string, init: RequestInit, timeoutMs = 
     return { status: res.status, ok: res.ok, data, rawText };
   } finally {
     clearTimeout(timer);
-  }
-}
-
-export async function requestGosentePayToken(cfg: GosentePayConfig): Promise<string> {
-  const apiKey = cfg.apiKey.trim();
-  if (!apiKey || apiKey.length < 6) {
-    throw new Error('GosentePay API Key is not configured.');
-  }
-  const baseUrl = validateGosentePayUrl(cfg.baseUrl);
-  const { status, ok, data } = await fetchJsonWithTimeout(`${baseUrl}/v1/authorization_token`, {
-    method: 'POST',
-    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-    body: JSON.stringify({ api_key: apiKey }),
-  }, 15000);
-  const nested = (data.data && typeof data.data === 'object' ? data.data : {}) as Record<string, unknown>;
-  const token = String(data.token || data.access_token || nested.token || nested.access_token || '').trim();
-  const statusLower = String(data.status || '').toLowerCase();
-  if (!ok || statusLower === 'error' || statusLower === 'failed' || data.success === false || !token) {
-    throw new Error(String(data.message || data.error || nested.message || `GosentePay auth failed (HTTP ${status})`));
-  }
-  return token;
-}
-
-export async function submitGosentePayDeposit(
-  cfg: GosentePayConfig,
-  token: string,
-  params: { phone: string; amount: number; email: string; ref: string; callbackUrl: string }
-): Promise<{ ok: boolean; ref: string; message: string; transactionId?: string }> {
-  if (!cfg.secretKey.trim()) throw new Error('GosentePay Secret Key is not configured.');
-  const amountInt = Math.round(Number(params.amount || 0));
-  if (!Number.isFinite(amountInt) || amountInt < 500) {
-    throw new Error('Minimum amount for GosentePay is UGX 500.');
-  }
-  const cleanPhone = normalizeUgandaPhone(params.phone);
-  if (cleanPhone.length < 9) throw new Error('Enter a valid Ugandan phone number.');
-  const baseUrl = validateGosentePayUrl(cfg.baseUrl);
-  const { status, ok, data } = await fetchJsonWithTimeout(`${baseUrl}/v1/deposit`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      Accept: 'application/json',
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      secret_key: cfg.secretKey.trim(),
-      phone: cleanPhone,
-      amount: amountInt,
-      email: params.email,
-      ref: params.ref,
-      callback: params.callbackUrl,
-      currency: 'UGX',
-    }),
-  }, 20000);
-  const nested = (data.data && typeof data.data === 'object' ? data.data : {}) as Record<string, unknown>;
-  const st = String(data.status || nested.status || '').toLowerCase();
-  if (!ok || st === 'error' || st === 'failed' || data.success === false) {
-    throw new Error(String(data.message || data.error || nested.message || `GosentePay deposit failed (HTTP ${status})`));
-  }
-  return {
-    ok: true,
-    ref: String(data.ref || nested.ref || params.ref),
-    message: String(data.message || nested.message || 'STK push sent to phone. Enter your Mobile Money PIN to confirm.'),
-    transactionId: String(data.transaction_id || data.id || nested.transaction_id || nested.id || '').trim() || undefined,
-  };
-}
-
-export async function checkGosentePayStatus(
-  cfg: GosentePayConfig,
-  token: string,
-  ref: string
-): Promise<{ verified: boolean; completed: boolean; failed: boolean; amount: number; statusText: string; transactionId: string }> {
-  const baseUrl = validateGosentePayUrl(cfg.baseUrl);
-  try {
-    const { ok, data, status } = await fetchJsonWithTimeout(`${baseUrl}/v1/transaction-status`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ ref }),
-    }, 12000);
-    if (!ok) {
-      return { verified: false, completed: false, failed: false, amount: 0, statusText: `HTTP ${status}`, transactionId: '' };
-    }
-    const nested = (data.data && typeof data.data === 'object' ? data.data : {}) as Record<string, unknown>;
-    const st = String(nested.status || data.transaction_status || data.status || '').toLowerCase();
-    return {
-      verified: true,
-      completed: ['successful', 'completed', 'success', 'paid'].includes(st),
-      failed: ['failed', 'cancelled', 'canceled', 'error', 'rejected'].includes(st),
-      amount: Number(nested.amount ?? data.amount ?? 0),
-      statusText: st || 'pending',
-      transactionId: String(nested.transaction_id || data.transaction_id || nested.id || data.id || '').trim(),
-    };
-  } catch {
-    return { verified: false, completed: false, failed: false, amount: 0, statusText: 'unreachable', transactionId: '' };
   }
 }
 

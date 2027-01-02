@@ -94,11 +94,6 @@ export interface Env {
   R2_STORE_SECRET?: string;
   ADMIN_SESSION_SECRET?: string;
 
-  GOSENTEPAY_API_KEY?: string;
-  GOSENTEPAY_SECRET_KEY?: string;
-  GOSENTEPAY_BASE_URL?: string;
-  GOSENTEPAY_MODE?: string;
-
   INTESAPAY_API_KEY?: string;
   INTESAPAY_MERCHANT_ID?: string;
   INTESAPAY_SIGNING_KEY?: string;

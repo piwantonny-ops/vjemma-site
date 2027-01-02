@@ -11,17 +11,12 @@ import {
   verifyPassword,
 } from './crypto';
 import {
-  type GosentePayConfig,
   type IntesaPayConfig,
   type PaymentMode,
-  checkGosentePayStatus,
   checkIntesaPayStatus,
   normalizeUgandaPhone,
-  requestGosentePayToken,
-  submitGosentePayDeposit,
   submitIntesaPayCollection,
   testIntesaPayConnection,
-  validateGosentePayUrl,
   validateIntesaPayUrl,
   verifyIntesaPayWebhookSignature,
 } from './payments';
@@ -58,13 +53,6 @@ const KV_KEYS = {
 
 interface StoredIntegrations {
   r2?: { publicUrl?: string; bucketName?: string };
-  gosentepay?: {
-    apiKey?: string;
-    secretKey?: string;
-    callbackUrl?: string;
-    baseUrl?: string;
-    mode?: PaymentMode;
-  };
   instapay?: {
     apiKey?: string;
     externalMerchantId?: string;
@@ -362,21 +350,6 @@ async function writeIntegrationsToKv(env: Env, data: StoredIntegrations): Promis
   await env.SETTINGS_KV.put(KV_KEYS.integrations, encoded);
 }
 
-async function resolveGosentePayConfig(req: Request, env: Env): Promise<GosentePayConfig> {
-  const kv = await readIntegrationsFromKv(env);
-  const mode: PaymentMode =
-    String(env.GOSENTEPAY_MODE || kv.gosentepay?.mode || 'test').toLowerCase() === 'live'
-      ? 'live'
-      : 'test';
-  return {
-    apiKey: (env.GOSENTEPAY_API_KEY || kv.gosentepay?.apiKey || '').trim(),
-    secretKey: (env.GOSENTEPAY_SECRET_KEY || kv.gosentepay?.secretKey || '').trim(),
-    baseUrl: validateGosentePayUrl(env.GOSENTEPAY_BASE_URL || kv.gosentepay?.baseUrl),
-    callbackUrl: kv.gosentepay?.callbackUrl || `${getApiOrigin(req)}/api/gosentepay/callback`,
-    mode,
-  };
-}
-
 async function resolveIntesaPayConfig(req: Request, env: Env): Promise<IntesaPayConfig> {
   const kv = await readIntegrationsFromKv(env);
   const mode: PaymentMode =
@@ -402,13 +375,6 @@ async function resolveIntesaPayConfig(req: Request, env: Env): Promise<IntesaPay
 }
 
 function buildIntegrationsView(req: Request, env: Env, kv: StoredIntegrations) {
-  const gsMode: PaymentMode =
-    String(env.GOSENTEPAY_MODE || kv.gosentepay?.mode || 'test').toLowerCase() === 'live'
-      ? 'live'
-      : 'test';
-  const gsApiKey = (env.GOSENTEPAY_API_KEY || kv.gosentepay?.apiKey || '').trim();
-  const gsSecretKey = (env.GOSENTEPAY_SECRET_KEY || kv.gosentepay?.secretKey || '').trim();
-
   const ipMode: PaymentMode =
     String(env.INTESAPAY_MODE || kv.instapay?.mode || 'test').toLowerCase() === 'live'
       ? 'live'
@@ -443,16 +409,6 @@ function buildIntegrationsView(req: Request, env: Env, kv: StoredIntegrations) {
       baseUrl: validateIntesaPayUrl(env.INTESAPAY_BASE_URL || kv.instapay?.baseUrl, ipMode),
       mode: ipMode,
       configured: Boolean(ipApiKey),
-    },
-    gosentepay: {
-      apiKeyMasked: maskSecret(gsApiKey),
-      hasApiKey: Boolean(gsApiKey),
-      secretKeyMasked: maskSecret(gsSecretKey),
-      hasSecretKey: Boolean(gsSecretKey),
-      callbackUrl: kv.gosentepay?.callbackUrl || `${getApiOrigin(req)}/api/gosentepay/callback`,
-      baseUrl: validateGosentePayUrl(env.GOSENTEPAY_BASE_URL || kv.gosentepay?.baseUrl),
-      mode: gsMode,
-      configured: Boolean(gsApiKey && gsSecretKey),
     },
     updatedAt: kv.updatedAt || '',
   };
@@ -1249,6 +1205,153 @@ export default {
         return new Response(method === 'HEAD' ? null : obj.body, { status: 200, headers });
       }
 
+      // Public poster-only share endpoint: returns poster image bytes ONLY.
+      // Video / download URLs are never exposed or returned here.
+      const sharePosterMatch = path.match(/^\/(?:api\/)?share-poster\/([^/?#]+)$/);
+      if (sharePosterMatch && (method === 'GET' || method === 'HEAD')) {
+        const rawSegment = decodeURIComponent(sharePosterMatch[1] || '').trim();
+        const itemId = rawSegment.replace(/\.(jpe?g|png|webp)$/i, '').trim();
+        if (!itemId || itemId.includes('..') || itemId.includes('/')) {
+          return jsonResponse(req, env, { ok: false, error: 'Invalid poster id.' }, 400);
+        }
+
+        const extractPoster = (rawJson: string | null | undefined): string => {
+          if (!rawJson) return '';
+          const parsed = safeJsonParse<Record<string, unknown>>(rawJson, {});
+          const candidate = String(parsed.poster || parsed.posterUrl || parsed.image || '').trim();
+          return candidate;
+        };
+
+        let posterUrl = '';
+        const movieRow = await env.DB.prepare(`SELECT data FROM movies WHERE id = ? LIMIT 1`)
+          .bind(itemId)
+          .first<{ data: string }>()
+          .catch(() => null);
+        posterUrl = extractPoster(movieRow?.data);
+
+        if (!posterUrl) {
+          const seriesRow = await env.DB.prepare(`SELECT data FROM series WHERE id = ? LIMIT 1`)
+            .bind(itemId)
+            .first<{ data: string }>()
+            .catch(() => null);
+          posterUrl = extractPoster(seriesRow?.data);
+        }
+
+        if (!posterUrl) {
+          const liveRow = await env.DB.prepare(`SELECT data FROM live_tv WHERE id = ? LIMIT 1`)
+            .bind(itemId)
+            .first<{ data: string }>()
+            .catch(() => null);
+          posterUrl = extractPoster(liveRow?.data);
+        }
+
+        if (!posterUrl) {
+          const r2Cat = await loadFullCatalogFromR2(env).catch(() => null);
+          if (r2Cat) {
+            const m = r2Cat.movies.find((x) => x.id === itemId);
+            const s = !m ? r2Cat.seasons.find((x) => x.id === itemId) : undefined;
+            const c = !m && !s ? r2Cat.liveTvChannels.find((x) => x.id === itemId) : undefined;
+            posterUrl = String(m?.poster || m?.posterUrl || s?.poster || c?.poster || '').trim();
+          }
+        }
+
+        if (!posterUrl) {
+          return new Response('Poster not found', {
+            status: 404,
+            headers: {
+              'Access-Control-Allow-Origin': '*',
+              'X-Content-Type-Options': 'nosniff',
+              'X-VJ-Video-Link': 'locked',
+            },
+          });
+        }
+
+        const posterHeaders = (contentType: string, contentLength?: number | string | null): Headers => {
+          const h = new Headers();
+          h.set('Access-Control-Allow-Origin', '*');
+          h.set('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+          h.set('Content-Type', contentType);
+          h.set('Cache-Control', 'public, max-age=86400');
+          h.set('X-Content-Type-Options', 'nosniff');
+          h.set('X-VJ-Video-Link', 'locked');
+          if (contentLength !== undefined && contentLength !== null && contentLength !== '') {
+            h.set('Content-Length', String(contentLength));
+          }
+          return h;
+        };
+
+        // Direct R2 binding read when posterUrl references /api/media/<key> or is a relative R2 key
+        const mediaPrefix = '/api/media/';
+        let r2Key = '';
+        if (posterUrl.startsWith(mediaPrefix)) {
+          r2Key = decodeURIComponent(posterUrl.slice(mediaPrefix.length).split('?')[0]);
+        } else if (!/^https?:\/\//i.test(posterUrl) && !posterUrl.startsWith('data:')) {
+          r2Key = decodeURIComponent(posterUrl.replace(/^\/+/, '').split('?')[0]);
+        } else {
+          try {
+            const pUrl = new URL(posterUrl);
+            if (pUrl.pathname.startsWith(mediaPrefix)) {
+              r2Key = decodeURIComponent(pUrl.pathname.slice(mediaPrefix.length));
+            }
+          } catch {
+            // Fall through to upstream check below
+          }
+        }
+
+        if (r2Key && !r2Key.includes('..')) {
+          const obj = await env.MEDIA_BUCKET.get(r2Key).catch(() => null);
+          if (obj) {
+            const ct = (obj.httpMetadata?.contentType || '').toLowerCase();
+            if (!ct.startsWith('image/')) {
+              return new Response('Poster asset is not an image', {
+                status: 415,
+                headers: posterHeaders('text/plain; charset=utf-8'),
+              });
+            }
+            return new Response(method === 'HEAD' ? null : obj.body, {
+              status: 200,
+              headers: posterHeaders(ct, obj.size),
+            });
+          }
+        }
+
+        if (/^https?:\/\//i.test(posterUrl)) {
+          let parsedPoster: URL;
+          try {
+            parsedPoster = new URL(posterUrl);
+          } catch {
+            return new Response('Invalid poster URL', { status: 400, headers: posterHeaders('text/plain; charset=utf-8') });
+          }
+          const kv = await readIntegrationsFromKv(env);
+          if (
+            (parsedPoster.protocol !== 'https:' && parsedPoster.protocol !== 'http:') ||
+            !isAllowedDownloadHost(parsedPoster.hostname, env, kv.r2?.publicUrl)
+          ) {
+            return new Response('Poster host not allowed', { status: 403, headers: posterHeaders('text/plain; charset=utf-8') });
+          }
+          const upstream = await fetch(parsedPoster.toString());
+          if (!upstream.ok || !upstream.body) {
+            return new Response('Poster unavailable', { status: 502, headers: posterHeaders('text/plain; charset=utf-8') });
+          }
+          const upstreamCt = (upstream.headers.get('content-type') || '').toLowerCase();
+          if (!upstreamCt.startsWith('image/')) {
+            return new Response('Poster asset is not an image', {
+              status: 415,
+              headers: posterHeaders('text/plain; charset=utf-8'),
+            });
+          }
+          return new Response(method === 'HEAD' ? null : upstream.body, {
+            status: 200,
+            headers: posterHeaders(upstreamCt, upstream.headers.get('content-length')),
+          });
+        }
+
+        return new Response('Poster not available', {
+          status: 404,
+          headers: posterHeaders('text/plain; charset=utf-8'),
+        });
+      }
+
       if (path === '/api/download' && method === 'GET') {
         const rawUrl = (url.searchParams.get('url') || '').trim();
         const fileName = (url.searchParams.get('filename') || 'vj-emma-video.mp4')
@@ -1814,48 +1917,8 @@ export default {
         return jsonResponse(req, env, result, result.ok ? 200 : 400);
       }
 
-      if (path === '/api/admin/gosentepay-settings' && method === 'POST') {
-        const admin = await requireAdmin(req, env);
-        if (!admin) return jsonResponse(req, env, { ok: false, error: 'Admin access required.' }, 401);
-        const body = await readJsonBody<Record<string, unknown>>(req);
-        const kv = await readIntegrationsFromKv(env);
-        const mode: PaymentMode = String(body.mode || kv.gosentepay?.mode || 'test').toLowerCase() === 'live' ? 'live' : 'test';
-        kv.gosentepay = {
-          apiKey: String(body.apiKey || '').trim() || kv.gosentepay?.apiKey || '',
-          secretKey: String(body.secretKey || '').trim() || kv.gosentepay?.secretKey || '',
-          callbackUrl: String(body.callbackUrl || kv.gosentepay?.callbackUrl || `${getApiOrigin(req)}/api/gosentepay/callback`).trim(),
-          baseUrl: validateGosentePayUrl(String(body.baseUrl || '')),
-          mode,
-        };
-        await writeIntegrationsToKv(env, kv);
-        return jsonResponse(req, env, {
-          ok: true,
-          message: `GosentePay (${mode.toUpperCase()}) settings saved in Cloudflare KV.`,
-          ...buildIntegrationsView(req, env, kv),
-        });
-      }
-
-      if (path === '/api/admin/gosentepay-test' && method === 'POST') {
-        const admin = await requireAdmin(req, env);
-        if (!admin) return jsonResponse(req, env, { ok: false, error: 'Admin access required.' }, 401);
-        const body = await readJsonBody<Record<string, unknown>>(req);
-        const baseCfg = await resolveGosentePayConfig(req, env);
-        const cfg: GosentePayConfig = {
-          ...baseCfg,
-          apiKey: String(body.apiKey || '').trim() || baseCfg.apiKey,
-          secretKey: String(body.secretKey || '').trim() || baseCfg.secretKey,
-          baseUrl: validateGosentePayUrl(String(body.baseUrl || baseCfg.baseUrl)),
-        };
-        try {
-          await requestGosentePayToken(cfg);
-          return jsonResponse(req, env, { ok: true, message: 'GosentePay connected successfully!' });
-        } catch (err) {
-          return jsonResponse(req, env, { ok: false, error: err instanceof Error ? err.message : 'Connection failed.' }, 400);
-        }
-      }
-
       // ------------------------------------------------------------------
-      // ORDERS & PAYMENTS (D1 + GOSENTEPAY + INTESAPAY + WEBHOOKS)
+      // ORDERS & PAYMENTS (D1 + INTESAPAY + WEBHOOKS)
       // ------------------------------------------------------------------
       if (path === '/api/payment-requests' && method === 'GET') {
         const session = await getSession(req, env);
@@ -1932,51 +1995,6 @@ export default {
         }
       }
 
-      if (path === '/api/gosentepay/deposit' && method === 'POST') {
-        const session = await getSession(req, env);
-        const body = await readJsonBody<{
-          planName?: string;
-          phone?: string;
-          amount?: number;
-          email?: string;
-          name?: string;
-        }>(req);
-        const cfg = await resolveGosentePayConfig(req, env);
-        const phone = normalizeUgandaPhone(body.phone || '');
-        const plan = String(body.planName || '1 Day Pass').trim();
-        const amount = Math.round(Number(body.amount || 0));
-        const days = inferDaysFromPlan(plan, 1);
-        const email = String(body.email || session?.email || `${phone}@vjemma.site`).trim();
-        const ref = `gs_${Date.now()}_${randomToken(4)}`;
-
-        const token = await requestGosentePayToken(cfg);
-        const result = await submitGosentePayDeposit(cfg, token, {
-          phone,
-          amount,
-          email,
-          ref,
-          callbackUrl: cfg.callbackUrl,
-        });
-
-        await env.DB.prepare(
-          `INSERT INTO orders (id, user_id, client_name, client_phone, email, plan, amount, days, method, provider, provider_ref, status, expiry)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'gosentepay', 'gosentepay', ?, 'pending', 0)`
-        )
-          .bind(ref, session?.id || '', body.name || session?.name || null, phone, email, plan, amount, days, result.transactionId || ref)
-          .run();
-
-        const order = await env.DB.prepare(`SELECT * FROM orders WHERE id = ?`).bind(ref).first<OrderRow>();
-        return jsonResponse(req, env, {
-          ok: true,
-          ref,
-          transactionRef: result.transactionId || ref,
-          amount,
-          days,
-          message: result.message,
-          row: order ? formatOrderAsRow(order) : null,
-        });
-      }
-
       if ((path === '/api/instapay/initiate' || path === '/api/intesapay/initiate') && method === 'POST') {
         const session = await getSession(req, env);
         const body = await readJsonBody<{
@@ -2021,34 +2039,6 @@ export default {
           message: result.message,
           row: order ? formatOrderAsRow(order) : null,
         });
-      }
-
-      if (path === '/api/gosentepay/callback' && (method === 'POST' || method === 'GET')) {
-        const body = method === 'POST' ? await readJsonBody<Record<string, unknown>>(req) : {};
-        const nested = (body.data && typeof body.data === 'object' ? body.data : {}) as Record<string, unknown>;
-        const ref = String(body.ref || nested.ref || url.searchParams.get('ref') || '').trim();
-        if (!ref) return jsonResponse(req, env, { ok: false, error: 'Missing ref.' }, 400);
-
-        const order = await env.DB.prepare(`SELECT * FROM orders WHERE id = ? OR provider_ref = ? LIMIT 1`)
-          .bind(ref, ref)
-          .first<OrderRow>();
-        if (!order) return jsonResponse(req, env, { ok: true, ignored: true });
-
-        if (order.status !== 'approved') {
-          const cfg = await resolveGosentePayConfig(req, env);
-          const token = await requestGosentePayToken(cfg).catch(() => '');
-          if (token) {
-            const st = await checkGosentePayStatus(cfg, token, order.id);
-            if (st.completed) {
-              await approveOrderAndActivateUser(env, order, 'gosentepay', st.transactionId || order.provider_ref, body);
-            } else if (st.failed) {
-              await env.DB.prepare(`UPDATE orders SET status = 'failed', updated_at = datetime('now') WHERE id = ?`)
-                .bind(order.id)
-                .run();
-            }
-          }
-        }
-        return jsonResponse(req, env, { ok: true });
       }
 
       const isIntesaWebhookPath =
@@ -2344,18 +2334,6 @@ export default {
             } else if (st.failed) {
               await env.DB.prepare(`UPDATE orders SET status = 'failed', updated_at = datetime('now') WHERE id = ?`).bind(order.id).run();
               order = { ...order, status: 'failed' };
-            }
-          } else if (order.provider === 'gosentepay') {
-            const cfg = await resolveGosentePayConfig(req, env);
-            const tok = await requestGosentePayToken(cfg).catch(() => '');
-            if (tok) {
-              const st = await checkGosentePayStatus(cfg, tok, order.id);
-              if (st.completed) {
-                order = await approveOrderAndActivateUser(env, order, 'gosentepay', st.transactionId, st);
-              } else if (st.failed) {
-                await env.DB.prepare(`UPDATE orders SET status = 'failed', updated_at = datetime('now') WHERE id = ?`).bind(order.id).run();
-                order = { ...order, status: 'failed' };
-              }
             }
           }
         }

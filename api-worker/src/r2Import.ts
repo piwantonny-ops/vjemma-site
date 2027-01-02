@@ -514,7 +514,7 @@ async function executeD1GroupResilient(
  *   - vjemma_db_media_v1.json         → D1 banners, live_tv, media
  *   - vjemma_db_notifications_v1.json → D1 notifications
  *   - vjemma_db_payments_v1.json      → D1 orders + payments + payment plans (app_meta & site_settings_v1)
- *   - vjemma_db_integrations_v1.json  → KV integrations_v1 (R2 + IntesaPay + GosentePay)
+ *   - vjemma_db_integrations_v1.json  → KV integrations_v1 (R2 + IntesaPay)
  *   - vjemma_db_admin_auth_v1.json    → KV admin_auth_v1 + D1 users admin row
  *   - vjemma_db_users_v1.json         → D1 users (non-destructive)
  *   - vjemma_db_settings/social/requests/stats_v1.json → KV/D1
@@ -982,14 +982,13 @@ export async function importLegacyR2CatalogIntoD1(env: Env): Promise<ImportR2Res
       }
       if (!parsedInt) {
         warnings.push(
-          'vjemma_db_integrations_v1.json is encrypted; set ADMIN_SESSION_SECRET / R2_STORE_SECRET matching your old server to import IntesaPay/GosentePay keys.'
+          'vjemma_db_integrations_v1.json is encrypted; set ADMIN_SESSION_SECRET / R2_STORE_SECRET matching your old server to import IntesaPay keys.'
         );
       }
     } else if (
       'r2' in rawInt ||
       'instapay' in rawInt ||
-      'intesapay' in rawInt ||
-      'gosentepay' in rawInt
+      'intesapay' in rawInt
     ) {
       parsedInt = rawInt;
     }
@@ -1000,12 +999,10 @@ export async function importLegacyR2CatalogIntoD1(env: Env): Promise<ImportR2Res
       const existingKv = (await decryptJsonFromKv<Record<string, unknown>>(existingRaw, kvSecret)) || {};
       const exR2 = (existingKv.r2 && typeof existingKv.r2 === 'object' ? existingKv.r2 : {}) as Record<string, unknown>;
       const exIp = (existingKv.instapay && typeof existingKv.instapay === 'object' ? existingKv.instapay : {}) as Record<string, unknown>;
-      const exGs = (existingKv.gosentepay && typeof existingKv.gosentepay === 'object' ? existingKv.gosentepay : {}) as Record<string, unknown>;
 
       const inR2 = (parsedInt.r2 && typeof parsedInt.r2 === 'object' ? parsedInt.r2 : {}) as Record<string, unknown>;
       const inIpRaw = parsedInt.instapay ?? parsedInt.intesapay;
       const inIp = (inIpRaw && typeof inIpRaw === 'object' ? inIpRaw : {}) as Record<string, unknown>;
-      const inGs = (parsedInt.gosentepay && typeof parsedInt.gosentepay === 'object' ? parsedInt.gosentepay : {}) as Record<string, unknown>;
 
       const mergedIntegrations = {
         r2: {
@@ -1020,13 +1017,6 @@ export async function importLegacyR2CatalogIntoD1(env: Env): Promise<ImportR2Res
           baseUrl: String(exIp.baseUrl || inIp.baseUrl || '').trim(),
           mode: String(exIp.mode || inIp.mode || 'test').toLowerCase() === 'live' ? 'live' : 'test',
         },
-        gosentepay: {
-          apiKey: String(exGs.apiKey || inGs.apiKey || '').trim(),
-          secretKey: String(exGs.secretKey || inGs.secretKey || '').trim(),
-          callbackUrl: String(exGs.callbackUrl || inGs.callbackUrl || '').trim(),
-          baseUrl: String(exGs.baseUrl || inGs.baseUrl || '').trim(),
-          mode: String(exGs.mode || inGs.mode || 'test').toLowerCase() === 'live' ? 'live' : 'test',
-        },
         updatedAt: new Date().toISOString(),
       };
 
@@ -1039,9 +1029,6 @@ export async function importLegacyR2CatalogIntoD1(env: Env): Promise<ImportR2Res
           JSON.stringify({
             bucketName: DEFAULT_R2_BUCKET_NAME,
             hasIntesaPay: Boolean(mergedIntegrations.instapay.apiKey),
-            hasGosentePay: Boolean(
-              mergedIntegrations.gosentepay.apiKey && mergedIntegrations.gosentepay.secretKey
-            ),
             hasR2PublicUrl: Boolean(mergedIntegrations.r2.publicUrl),
             importedAt: Date.now(),
           })
