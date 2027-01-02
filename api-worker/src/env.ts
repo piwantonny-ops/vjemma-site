@@ -72,14 +72,21 @@ export interface KVNamespace {
   delete(key: string): Promise<void>;
 }
 
+export interface ExecutionContext {
+  waitUntil(promise: Promise<unknown>): void;
+  passThroughOnException(): void;
+}
+
 export interface Env {
   DB: D1Database;
   MEDIA_BUCKET: R2Bucket;
+  LEGACY_R2_BUCKET?: R2Bucket;
   SETTINGS_KV: KVNamespace;
 
   APP_URL?: string;
   ALLOWED_ORIGINS?: string;
   R2_PUBLIC_URL?: string;
+  LEGACY_R2_WORKER_URL?: string;
   ADMIN_EMAIL?: string;
   ADMIN_PHONE?: string;
   ADMIN_PASSWORD?: string;

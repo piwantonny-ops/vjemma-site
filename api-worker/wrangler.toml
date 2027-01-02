@@ -34,6 +34,8 @@ id = "796d919282b54de79fb97352308db4a1"
 APP_URL = "https://vjemma.site"
 ALLOWED_ORIGINS = "https://vjemma.site,https://www.vjemma.site,https://vjemma-site2.piwantonny.workers.dev,http://localhost:3000,http://localhost:5173"
 R2_PUBLIC_URL = ""
+# Existing R2 JSON catalog source (vjemma-movies/vjemma_db_movies_v1.json, series, media, banners, settings)
+LEGACY_R2_WORKER_URL = "https://vjemma-upload.piwantonny.workers.dev"
 ADMIN_EMAIL = "piwantonny@gmail.com"
 ADMIN_PHONE = "+256776043203"
 GOSENTEPAY_MODE = "test"
@@ -41,3 +43,8 @@ GOSENTEPAY_BASE_URL = "https://api.gosentepay.com"
 INTESAPAY_MODE = "test"
 INTESAPAY_BASE_URL = "https://api-test.intesapay.io"
 INTESAPAY_MERCHANT_ID = ""
+
+# Optional: bind the existing vjemma-movies bucket directly for zero-HTTP catalog reads/imports:
+# [[r2_buckets]]
+# binding = "LEGACY_R2_BUCKET"
+# bucket_name = "vjemma-movies"

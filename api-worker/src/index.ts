@@ -1,4 +1,4 @@
-import type { Env } from './env';
+import type { Env, ExecutionContext } from './env';
 import {
   decryptJsonFromKv,
   encryptJsonForKv,
@@ -25,6 +25,11 @@ import {
   validateIntesaPayUrl,
   verifyIntesaPayWebhookSignature,
 } from './payments';
+import {
+  importLegacyR2CatalogIntoD1,
+  loadFullCatalogFromR2,
+  normalizeMovieFromR2,
+} from './r2Import';
 
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const CHUNK_SIZE_BYTES = 5 * 1024 * 1024;
@@ -563,7 +568,7 @@ function getUserKey(session: SessionUser | null): string {
 }
 
 export default {
-  async fetch(req: Request, env: Env): Promise<Response> {
+  async fetch(req: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     if (req.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: buildCorsHeaders(req, env) });
     }
@@ -591,12 +596,14 @@ export default {
         } catch {
           schemaReady = false;
         }
+        const r2ImportRaw = await env.SETTINGS_KV.get('r2_catalog_imported_v1').catch(() => null);
         return jsonResponse(req, env, {
           ok: true,
           service: 'vjemma-site2-api',
           storage: { d1: schemaReady, r2: Boolean(env.MEDIA_BUCKET), kv: Boolean(env.SETTINGS_KV) },
           schemaReady,
           movieCount,
+          r2Imported: Boolean(r2ImportRaw),
           catalogVersion: version,
           updatedAt,
           ...(schemaReady ? {} : { hint: 'Run npm run cf:db:init to create D1 tables in vjemma-db.' }),
@@ -1247,22 +1254,86 @@ export default {
         const limit = Math.max(1, Math.min(200, Number(url.searchParams.get('limit') || 40)));
         const offset = Math.max(0, Number(url.searchParams.get('offset') || 0));
         const includeMeta = url.searchParams.get('includeMeta') !== '0' && path === '/api/catalog';
+        const forceR2 = url.searchParams.get('source') === 'r2';
 
-        const totalRow = await env.DB.prepare(`SELECT COUNT(*) as cnt FROM movies`).first<{ cnt: number }>();
-        const total = Number(totalRow?.cnt || 0);
+        const totalRow = await env.DB.prepare(`SELECT COUNT(*) as cnt FROM movies`)
+          .first<{ cnt: number }>()
+          .catch(() => ({ cnt: 0 }));
+        const d1Total = Number(totalRow?.cnt || 0);
+        const versionInfo = await getCatalogVersionInfo(env).catch(() => ({ version: 1, updatedAt: 0 }));
+
+        // If D1 only has a few rows (or source=r2 is requested), read directly from the real
+        // R2 JSON catalog files in vjemma-movies (NO sample/mock data) and trigger a one-time
+        // background import into D1 so all movies, series, media, and banners are stored permanently.
+        if (forceR2 || d1Total < 5) {
+          const r2Cat = await loadFullCatalogFromR2(env);
+          if (r2Cat.movies.length > d1Total || (forceR2 && r2Cat.movies.length > 0)) {
+            if (!forceR2 && r2Cat.movies.length > 0) {
+              const alreadyImported = await env.SETTINGS_KV.get('r2_catalog_imported_v1').catch(() => null);
+              if (!alreadyImported) {
+                const importTask = importLegacyR2CatalogIntoD1(env).catch(() => undefined);
+                if (ctx?.waitUntil) ctx.waitUntil(importTask);
+                else void importTask;
+              }
+            }
+
+            const total = r2Cat.movies.length;
+            const pageMovies = r2Cat.movies.slice(offset, offset + limit);
+            const nextOffset = offset + pageMovies.length;
+
+            if (!includeMeta) {
+              return jsonResponse(req, env, {
+                ok: true,
+                source: r2Cat.source,
+                movies: pageMovies,
+                pagination: { total, hasMore: nextOffset < total, nextOffset },
+                ...versionInfo,
+              });
+            }
+
+            const kvSettingsRaw = await env.SETTINGS_KV.get(KV_KEYS.siteSettings).catch(() => null);
+            const kvSettings = safeJsonParse<Record<string, unknown>>(kvSettingsRaw, {});
+            const mergedSettings =
+              r2Cat.settings && Object.keys(r2Cat.settings).length > 0
+                ? { ...r2Cat.settings, ...kvSettings }
+                : kvSettings;
+
+            return jsonResponse(req, env, {
+              ok: true,
+              source: r2Cat.source,
+              movies: pageMovies,
+              seasons: r2Cat.seasons,
+              episodes: r2Cat.episodes,
+              banners: r2Cat.banners,
+              liveTvChannels: r2Cat.liveTvChannels,
+              likes: r2Cat.likes,
+              comments: r2Cat.comments,
+              requests: r2Cat.requests,
+              notifications: r2Cat.notifications,
+              downloadCounts: r2Cat.downloadCounts,
+              settings: mergedSettings,
+              pagination: { total, hasMore: nextOffset < total, nextOffset },
+              ...versionInfo,
+            });
+          }
+        }
+
+        const total = d1Total;
         const movieRows = await env.DB.prepare(
           `SELECT data FROM movies ORDER BY sort_order ASC, created_at DESC LIMIT ? OFFSET ?`
         )
           .bind(limit, offset)
           .all<{ data: string }>();
-        const movies = (movieRows.results || []).map((r) => safeJsonParse<Record<string, unknown>>(r.data, {}));
+        const movies = (movieRows.results || [])
+          .map((r, i) => normalizeMovieFromR2(safeJsonParse<Record<string, unknown>>(r.data, {}), offset + i))
+          .filter((m): m is Record<string, unknown> => Boolean(m));
 
         const nextOffset = offset + movies.length;
-        const versionInfo = await getCatalogVersionInfo(env);
 
         if (!includeMeta) {
           return jsonResponse(req, env, {
             ok: true,
+            source: 'd1',
             movies,
             pagination: { total, hasMore: nextOffset < total, nextOffset },
             ...versionInfo,
@@ -1307,6 +1378,7 @@ export default {
 
         return jsonResponse(req, env, {
           ok: true,
+          source: 'd1',
           movies,
           seasons,
           episodes,
@@ -1321,6 +1393,23 @@ export default {
           pagination: { total, hasMore: nextOffset < total, nextOffset },
           ...versionInfo,
         });
+      }
+
+      if (path === '/api/admin/import-r2-catalog' && method === 'POST') {
+        const admin = await requireAdmin(req, env);
+        if (!admin) return jsonResponse(req, env, { ok: false, error: 'Admin access required.' }, 401);
+        const result = await importLegacyR2CatalogIntoD1(env);
+        return jsonResponse(
+          req,
+          env,
+          {
+            ...result,
+            message: result.ok
+              ? `Imported ${result.imported.movies} movies, ${result.imported.seasons} seasons, ${result.imported.episodes} episodes, and ${result.imported.banners} banners from R2 into D1.`
+              : 'No catalog items found in the R2 JSON files. Check LEGACY_R2_WORKER_URL or bind vjemma-movies as LEGACY_R2_BUCKET.',
+          },
+          result.ok ? 200 : 404
+        );
       }
 
       if (path === '/api/catalog/sync' && method === 'POST') {
