@@ -194,7 +194,8 @@ function buildIntesaHeaders(cfg: IntesaPayConfig, extra: Record<string, string> 
 export async function verifyIntesaPayWebhookSignature(
   rawBody: string,
   signatureHeader: string,
-  signingKey: string
+  signingKey: string,
+  timestampHeader = ''
 ): Promise<boolean> {
   const key = signingKey.trim();
   const headerVal = signatureHeader.trim();
@@ -202,20 +203,30 @@ export async function verifyIntesaPayWebhookSignature(
 
   const expectedHex = await hmacSha256Hex(key, rawBody);
   const expectedB64 = await hmacSha256Base64(key, rawBody);
-  const cleaned = headerVal.replace(/^sha256=/i, '');
+  const cleaned = headerVal.replace(/^sha256=/i, '').trim();
   if (timingSafeEqualStr(cleaned.toLowerCase(), expectedHex.toLowerCase()) || timingSafeEqualStr(cleaned, expectedB64)) {
     return true;
   }
 
+  const tsHdr = timestampHeader.trim();
+  if (tsHdr) {
+    const signedHdrPayload = `${tsHdr}.${rawBody}`;
+    const hdrHex = await hmacSha256Hex(key, signedHdrPayload);
+    const hdrB64 = await hmacSha256Base64(key, signedHdrPayload);
+    if (timingSafeEqualStr(cleaned.toLowerCase(), hdrHex.toLowerCase()) || timingSafeEqualStr(cleaned, hdrB64)) {
+      return true;
+    }
+  }
+
   const parts = headerVal.split(',').map((p) => p.trim());
   const tPart = parts.find((p) => p.startsWith('t='));
-  const v1Parts = parts.filter((p) => p.startsWith('v1='));
+  const v1Parts = parts.filter((p) => p.startsWith('v1=') || p.startsWith('s='));
   if (tPart && v1Parts.length > 0) {
     const signedPayload = `${tPart.slice(2)}.${rawBody}`;
     const tsHex = await hmacSha256Hex(key, signedPayload);
     const tsB64 = await hmacSha256Base64(key, signedPayload);
     for (const v1 of v1Parts) {
-      const sig = v1.slice(3);
+      const sig = v1.replace(/^(v1|s)=/i, '').trim();
       if (timingSafeEqualStr(sig.toLowerCase(), tsHex.toLowerCase()) || timingSafeEqualStr(sig, tsB64)) {
         return true;
       }

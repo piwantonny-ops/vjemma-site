@@ -5,6 +5,13 @@ compatibility_date = "2026-01-01"
 [observability]
 enabled = true
 
+# Route https://vjemma.site/api/* directly to this API Worker
+# (including https://vjemma.site/api/intensapay/webhooks)
+routes = [
+  { pattern = "vjemma.site/api/*", zone_name = "vjemma.site" },
+  { pattern = "www.vjemma.site/api/*", zone_name = "vjemma.site" }
+]
+
 # Permanent Database — Cloudflare D1 (users, sessions, movies, series, orders, payments, history)
 [[d1_databases]]
 binding = "DB"

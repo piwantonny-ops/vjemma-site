@@ -102,6 +102,8 @@ export interface Env {
   INTESAPAY_API_KEY?: string;
   INTESAPAY_MERCHANT_ID?: string;
   INTESAPAY_SIGNING_KEY?: string;
+  INTESAPAY_WEBHOOK_SECRET?: string;
+  INTENSAPAY_SIGNING_KEY?: string;
   INTESAPAY_BASE_URL?: string;
   INTESAPAY_MODE?: string;
 }

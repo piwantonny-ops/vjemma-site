@@ -383,12 +383,20 @@ async function resolveIntesaPayConfig(req: Request, env: Env): Promise<IntesaPay
     String(env.INTESAPAY_MODE || kv.instapay?.mode || 'test').toLowerCase() === 'live'
       ? 'live'
       : 'test';
+  // Read existing signing secret strictly read-only — never modify or overwrite it.
+  const signingKey = (
+    env.INTESAPAY_SIGNING_KEY ||
+    env.INTESAPAY_WEBHOOK_SECRET ||
+    env.INTENSAPAY_SIGNING_KEY ||
+    kv.instapay?.signingKey ||
+    ''
+  ).trim();
   return {
     apiKey: (env.INTESAPAY_API_KEY || kv.instapay?.apiKey || '').trim(),
     externalMerchantId: (env.INTESAPAY_MERCHANT_ID || kv.instapay?.externalMerchantId || '').trim(),
-    signingKey: (env.INTESAPAY_SIGNING_KEY || kv.instapay?.signingKey || '').trim(),
+    signingKey,
     baseUrl: validateIntesaPayUrl(env.INTESAPAY_BASE_URL || kv.instapay?.baseUrl, mode),
-    callbackUrl: kv.instapay?.callbackUrl || `${getApiOrigin(req)}/api/intesapay/callback`,
+    callbackUrl: kv.instapay?.callbackUrl || `${getApiOrigin(req)}/api/intensapay/webhooks`,
     mode,
   };
 }
@@ -406,7 +414,13 @@ function buildIntegrationsView(req: Request, env: Env, kv: StoredIntegrations) {
       ? 'live'
       : 'test';
   const ipApiKey = (env.INTESAPAY_API_KEY || kv.instapay?.apiKey || '').trim();
-  const ipSignKey = (env.INTESAPAY_SIGNING_KEY || kv.instapay?.signingKey || '').trim();
+  const ipSignKey = (
+    env.INTESAPAY_SIGNING_KEY ||
+    env.INTESAPAY_WEBHOOK_SECRET ||
+    env.INTENSAPAY_SIGNING_KEY ||
+    kv.instapay?.signingKey ||
+    ''
+  ).trim();
   const ipMerchant = (env.INTESAPAY_MERCHANT_ID || kv.instapay?.externalMerchantId || '').trim();
 
   const r2Pub = (kv.r2?.publicUrl || env.R2_PUBLIC_URL || '').trim();
@@ -425,7 +439,7 @@ function buildIntegrationsView(req: Request, env: Env, kv: StoredIntegrations) {
       externalMerchantId: ipMerchant,
       signingKeyMasked: maskSecret(ipSignKey),
       hasSigningKey: Boolean(ipSignKey),
-      callbackUrl: kv.instapay?.callbackUrl || `${getApiOrigin(req)}/api/intesapay/callback`,
+      callbackUrl: kv.instapay?.callbackUrl || `${getApiOrigin(req)}/api/intensapay/webhooks`,
       baseUrl: validateIntesaPayUrl(env.INTESAPAY_BASE_URL || kv.instapay?.baseUrl, ipMode),
       mode: ipMode,
       configured: Boolean(ipApiKey),
@@ -2037,55 +2051,247 @@ export default {
         return jsonResponse(req, env, { ok: true });
       }
 
-      if ((path === '/api/intesapay/callback' || path === '/api/instapay/callback') && (method === 'POST' || method === 'GET')) {
-        const rawBody = method === 'POST' ? await req.text() : '';
+      const isIntesaWebhookPath =
+        path === '/api/intensapay/webhooks' ||
+        path === '/api/intensapay/webhook' ||
+        path === '/api/intesapay/webhooks' ||
+        path === '/api/intesapay/webhook';
+      const isIntesaCallbackPath =
+        path === '/api/intesapay/callback' || path === '/api/instapay/callback';
+
+      if ((isIntesaWebhookPath || isIntesaCallbackPath) && (method === 'POST' || method === 'GET')) {
         const cfg = await resolveIntesaPayConfig(req, env);
 
-        if (method === 'POST' && cfg.signingKey) {
-          const sigHeader =
+        if (method === 'GET' && isIntesaWebhookPath) {
+          return jsonResponse(req, env, {
+            ok: true,
+            endpoint: path,
+            enabled: true,
+            signingKeyConfigured: Boolean(cfg.signingKey),
+          });
+        }
+
+        const rawBody = method === 'POST' ? await req.text() : '';
+        let sigVerified = false;
+
+        if (method === 'POST') {
+          const sigHeader = (
             req.headers.get('x-intesapay-signature') ||
+            req.headers.get('intesapay-signature') ||
+            req.headers.get('x-intensapay-signature') ||
+            req.headers.get('intensapay-signature') ||
             req.headers.get('x-webhook-signature') ||
+            req.headers.get('x-instapay-signature') ||
             req.headers.get('x-signature') ||
             req.headers.get('signature') ||
-            '';
-          const validSig = await verifyIntesaPayWebhookSignature(rawBody, sigHeader, cfg.signingKey);
-          if (!validSig) {
-            return jsonResponse(req, env, { ok: false, error: 'Invalid webhook signature.' }, 401);
+            ''
+          ).trim();
+          const tsHeader = (
+            req.headers.get('x-intesapay-timestamp') ||
+            req.headers.get('x-intensapay-timestamp') ||
+            req.headers.get('x-webhook-timestamp') ||
+            ''
+          ).trim();
+
+          if (isIntesaWebhookPath && !cfg.signingKey) {
+            return jsonResponse(
+              req,
+              env,
+              {
+                ok: false,
+                error: 'IntesaPay signing secret is not configured in Worker Secrets (INTESAPAY_SIGNING_KEY).',
+              },
+              503
+            );
+          }
+
+          if (cfg.signingKey) {
+            sigVerified = await verifyIntesaPayWebhookSignature(
+              rawBody,
+              sigHeader,
+              cfg.signingKey,
+              tsHeader
+            );
+            if (!sigVerified) {
+              return jsonResponse(req, env, { ok: false, error: 'Invalid webhook signature.' }, 401);
+            }
           }
         }
 
         const body = rawBody ? safeJsonParse<Record<string, unknown>>(rawBody, {}) : {};
-        const nested = (body.data && typeof body.data === 'object' ? body.data : {}) as Record<string, unknown>;
+        const nested = (
+          body.data && typeof body.data === 'object'
+            ? body.data
+            : body.payload && typeof body.payload === 'object'
+              ? body.payload
+              : {}
+        ) as Record<string, unknown>;
+
         const ref = String(
           nested.merchantReference ||
+            nested.merchant_reference ||
             body.merchantReference ||
+            body.merchant_reference ||
             nested.internalReference ||
+            nested.internal_reference ||
             body.internalReference ||
+            body.internal_reference ||
+            nested.externalReference ||
+            body.externalReference ||
             nested.reference ||
             body.reference ||
+            nested.paymentReference ||
+            body.paymentReference ||
+            nested.orderId ||
+            body.orderId ||
             url.searchParams.get('ref') ||
             ''
         ).trim();
-        if (!ref) return jsonResponse(req, env, { ok: true, ignored: true });
 
-        const order = await env.DB.prepare(`SELECT * FROM orders WHERE id = ? OR provider_ref = ? LIMIT 1`)
-          .bind(ref, ref)
-          .first<OrderRow>();
-        if (!order) return jsonResponse(req, env, { ok: true, ignored: true });
+        const txId = String(
+          nested.reference ||
+            nested.paymentReference ||
+            nested.transactionId ||
+            nested.transaction_id ||
+            body.reference ||
+            body.paymentReference ||
+            body.transactionId ||
+            body.transaction_id ||
+            nested.id ||
+            body.id ||
+            ref
+        ).trim();
 
-        const statusRaw = String(nested.status || body.status || body.event || '').toLowerCase();
-        const isSuccess = ['successful', 'completed', 'success', 'paid', 'payment.succeeded', 'collection.succeeded'].some((k) =>
-          statusRaw.includes(k)
-        );
-        const isFail = ['failed', 'cancelled', 'canceled', 'expired', 'payment.failed'].some((k) =>
-          statusRaw.includes(k)
-        );
+        const payloadAmount = Number(nested.amount ?? body.amount ?? 0);
+        const payloadCurrency = String(nested.currency || body.currency || 'UGX').trim().toUpperCase();
+        const eventStr = String(body.event || body.type || '').toLowerCase();
+        const statusStr = String(
+          nested.status || nested.paymentStatus || body.status || body.paymentStatus || ''
+        ).toLowerCase();
+        const combinedStatus = `${eventStr} ${statusStr}`.trim();
+
+        const isSuccess = [
+          'successful',
+          'completed',
+          'success',
+          'paid',
+          'payment.succeeded',
+          'payment.successful',
+          'payment.completed',
+          'collection.succeeded',
+          'collection.completed',
+        ].some((k) => combinedStatus.includes(k));
+        const isFail = [
+          'failed',
+          'cancelled',
+          'canceled',
+          'expired',
+          'rejected',
+          'payment.failed',
+          'collection.failed',
+        ].some((k) => combinedStatus.includes(k));
+        const mappedStatus = isSuccess ? 'completed' : isFail ? 'failed' : 'pending';
+
+        const order = ref
+          ? await env.DB.prepare(
+              `SELECT * FROM orders WHERE id = ? OR provider_ref = ? OR (? != '' AND provider_ref = ?) LIMIT 1`
+            )
+              .bind(ref, ref, txId, txId)
+              .first<OrderRow>()
+          : null;
+
+        if (!order) {
+          // Record verified unmatched webhook events (e.g. dashboard test pings or external collections) in D1
+          if (method === 'POST' && (sigVerified || !isIntesaWebhookPath)) {
+            const bodyHash = (await sha256Hex(rawBody || String(Date.now()))).slice(0, 16);
+            const payId = `wh_${(txId || bodyHash).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64)}`;
+            await env.DB.prepare(
+              `INSERT OR REPLACE INTO payments
+                 (id, order_id, provider, external_ref, merchant_ref, amount, currency, status, raw_event, updated_at)
+               VALUES (?, ?, 'intesapay', ?, ?, ?, ?, ?, ?, datetime('now'))`
+            )
+              .bind(
+                payId,
+                ref || 'webhook_event',
+                txId || bodyHash,
+                ref || '',
+                Number.isFinite(payloadAmount) ? payloadAmount : 0,
+                payloadCurrency || 'UGX',
+                mappedStatus,
+                rawBody || JSON.stringify(body)
+              )
+              .run();
+            return jsonResponse(req, env, {
+              ok: true,
+              received: true,
+              verified: sigVerified,
+              matchedOrder: false,
+              paymentId: payId,
+              status: mappedStatus,
+            });
+          }
+          return jsonResponse(req, env, { ok: true, ignored: true });
+        }
 
         if (order.status !== 'approved') {
-          if (isSuccess && cfg.signingKey) {
-            await approveOrderAndActivateUser(env, order, 'intesapay', String(nested.reference || body.reference || order.provider_ref), body);
+          if (isSuccess && sigVerified) {
+            if (
+              Number.isFinite(payloadAmount) &&
+              payloadAmount > 0 &&
+              payloadAmount + 1 < Number(order.amount || 0)
+            ) {
+              return jsonResponse(
+                req,
+                env,
+                { ok: false, error: 'Paid amount is less than the order amount.' },
+                400
+              );
+            }
+            await approveOrderAndActivateUser(
+              env,
+              order,
+              'intesapay',
+              txId || order.provider_ref || order.id,
+              body
+            );
+          } else if (isFail && sigVerified) {
+            await env.DB.batch([
+              env.DB.prepare(
+                `UPDATE orders SET status = 'failed', provider_ref = COALESCE(NULLIF(?, ''), provider_ref), updated_at = datetime('now') WHERE id = ?`
+              ).bind(txId, order.id),
+              env.DB.prepare(
+                `INSERT OR REPLACE INTO payments
+                   (id, order_id, provider, external_ref, merchant_ref, amount, currency, status, raw_event, updated_at)
+                 VALUES (?, ?, 'intesapay', ?, ?, ?, ?, 'failed', ?, datetime('now'))`
+              ).bind(
+                `pay_${order.id}`,
+                order.id,
+                txId || order.provider_ref || order.id,
+                order.id,
+                Number.isFinite(payloadAmount) && payloadAmount > 0 ? payloadAmount : order.amount,
+                payloadCurrency || 'UGX',
+                rawBody || JSON.stringify(body)
+              ),
+            ]);
+          } else if (sigVerified) {
+            // Record intermediate/pending verified webhook event in D1
+            await env.DB.prepare(
+              `INSERT OR REPLACE INTO payments
+                 (id, order_id, provider, external_ref, merchant_ref, amount, currency, status, raw_event, updated_at)
+               VALUES (?, ?, 'intesapay', ?, ?, ?, ?, 'pending', ?, datetime('now'))`
+            )
+              .bind(
+                `pay_${order.id}`,
+                order.id,
+                txId || order.provider_ref || order.id,
+                order.id,
+                Number.isFinite(payloadAmount) && payloadAmount > 0 ? payloadAmount : order.amount,
+                payloadCurrency || 'UGX',
+                rawBody || JSON.stringify(body)
+              )
+              .run();
           } else {
-            // Confirm directly with IntesaPay status endpoint when webhook signing isn't enforced
+            // Legacy callback fallback without signing secret: confirm directly with IntesaPay status API
             let st = await checkIntesaPayStatus(cfg, order.provider_ref || order.id);
             if (!st.verified && order.provider_ref && order.provider_ref !== order.id) {
               st = await checkIntesaPayStatus(cfg, order.id);
@@ -2093,13 +2299,22 @@ export default {
             if (st.completed) {
               await approveOrderAndActivateUser(env, order, 'intesapay', st.transactionId, body);
             } else if (st.failed || isFail) {
-              await env.DB.prepare(`UPDATE orders SET status = 'failed', updated_at = datetime('now') WHERE id = ?`)
+              await env.DB.prepare(
+                `UPDATE orders SET status = 'failed', updated_at = datetime('now') WHERE id = ?`
+              )
                 .bind(order.id)
                 .run();
             }
           }
         }
-        return jsonResponse(req, env, { ok: true });
+        return jsonResponse(req, env, {
+          ok: true,
+          received: true,
+          verified: sigVerified,
+          matchedOrder: true,
+          orderId: order.id,
+          status: order.status === 'approved' ? 'completed' : mappedStatus,
+        });
       }
 
       if (path === '/api/payment-requests/status' && method === 'GET') {
