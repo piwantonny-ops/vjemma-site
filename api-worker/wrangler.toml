@@ -19,7 +19,7 @@ bucket_name = "vjemma-media"
 # Permanent Settings Storage — Cloudflare KV (site config, non-secret gateway preferences)
 [[kv_namespaces]]
 binding = "SETTINGS_KV"
-id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
+id = "796d919282b54de79fb97352308db4a1"
 
 # Non-secret environment variables.
 # Set all API keys and secrets via Cloudflare Dashboard -> Settings -> Variables and Secrets
