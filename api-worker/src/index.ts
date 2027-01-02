@@ -102,10 +102,13 @@ function getAllowedOrigins(env: Env): string[] {
     env.ALLOWED_ORIGINS ||
       'https://vjemma.site,https://www.vjemma.site,http://localhost:3000,http://localhost:5173'
   );
-  return raw
+  const list = raw
     .split(',')
     .map((s) => s.trim().replace(/\/+$/, ''))
     .filter(Boolean);
+  const appUrl = (env.APP_URL || '').trim().replace(/\/+$/, '');
+  if (appUrl && !list.includes(appUrl)) list.push(appUrl);
+  return list;
 }
 
 function buildCorsHeaders(req: Request, env: Env): Headers {
@@ -171,20 +174,55 @@ function getApiOrigin(req: Request): string {
   return u.origin;
 }
 
+function encodeKeyPath(key: string): string {
+  return key
+    .replace(/^\/+/, '')
+    .split('/')
+    .filter(Boolean)
+    .map((seg) => encodeURIComponent(seg))
+    .join('/');
+}
+
 function getPublicUrlForKey(req: Request, env: Env, key: string, kvPublicUrl?: string): string {
-  const cleanKey = key.replace(/^\/+/, '');
+  const encoded = encodeKeyPath(key);
   const base = (kvPublicUrl || env.R2_PUBLIC_URL || '').trim().replace(/\/+$/, '');
   if (base) {
-    const encoded = cleanKey
-      .split('/')
-      .map((seg) => encodeURIComponent(seg))
-      .join('/');
     return `${base}/${encoded}`;
   }
-  return `${getApiOrigin(req)}/api/media/${cleanKey
-    .split('/')
-    .map((seg) => encodeURIComponent(seg))
-    .join('/')}`;
+  return `${getApiOrigin(req)}/api/media/${encoded}`;
+}
+
+function isAllowedDownloadHost(hostname: string, env: Env, kvPublicUrl?: string): boolean {
+  const host = hostname.trim().toLowerCase();
+  if (
+    !host ||
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    /^\d{1,3}(\.\d{1,3}){3}$/.test(host) ||
+    host.includes(':')
+  ) {
+    return false;
+  }
+  if (
+    host === 'vjemma.site' ||
+    host.endsWith('.vjemma.site') ||
+    host.endsWith('.r2.dev') ||
+    host.endsWith('.r2.cloudflarestorage.com') ||
+    host === 'vjemma-upload.piwantonny.workers.dev'
+  ) {
+    return true;
+  }
+  const pub = (kvPublicUrl || env.R2_PUBLIC_URL || '').trim();
+  if (pub) {
+    try {
+      if (new URL(pub).hostname.toLowerCase() === host) return true;
+    } catch {
+      // Ignore
+    }
+  }
+  return false;
 }
 
 function sanitizeKey(rawFolder: string, rawFileName: string): string {
@@ -446,7 +484,9 @@ async function approveOrderAndActivateUser(
     .bind(order.user_id, order.user_id, cleanPhone, cleanPhone, order.email, order.email)
     .first<{ id: string; expiry: number }>();
 
+  let resolvedUserId = order.user_id || '';
   if (existingUser) {
+    resolvedUserId = existingUser.id;
     const newExpiry = Math.max(Number(existingUser.expiry || 0), expiry);
     await env.DB.prepare(
       `UPDATE users SET subscribed = 1, status = 'approved', plan = ?, expiry = ?, updated_at = datetime('now') WHERE id = ?`
@@ -454,16 +494,27 @@ async function approveOrderAndActivateUser(
       .bind(order.plan, newExpiry, existingUser.id)
       .run();
   } else {
-    const newUserId = `usr_${randomToken(8)}`;
+    resolvedUserId = `usr_${randomToken(8)}`;
     await env.DB.prepare(
       `INSERT INTO users (id, role, name, email, phone, password_hash, status, subscribed, plan, expiry)
        VALUES (?, 'customer', ?, ?, ?, '', 'approved', 1, ?, ?)`
     )
-      .bind(newUserId, order.client_name || 'Subscriber', order.email || '', cleanPhone || order.client_phone, order.plan, expiry)
+      .bind(resolvedUserId, order.client_name || 'Subscriber', order.email || '', cleanPhone || order.client_phone, order.plan, expiry)
       .run();
   }
 
-  return { ...order, status: 'approved', expiry, provider, provider_ref: externalRef || order.provider_ref };
+  if (resolvedUserId && resolvedUserId !== order.user_id) {
+    await env.DB.prepare(`UPDATE orders SET user_id = ? WHERE id = ?`).bind(resolvedUserId, order.id).run();
+  }
+
+  return {
+    ...order,
+    user_id: resolvedUserId,
+    status: 'approved',
+    expiry,
+    provider,
+    provider_ref: externalRef || order.provider_ref,
+  };
 }
 
 async function bumpCatalogVersion(env: Env): Promise<{ version: number; updatedAt: number }> {
@@ -526,16 +577,29 @@ export default {
       // HEALTH & VERSION
       // ------------------------------------------------------------------
       if (path === '/' || path === '/api/health') {
-        const { version, updatedAt } = await getCatalogVersionInfo(env).catch(() => ({
-          version: 0,
-          updatedAt: 0,
-        }));
+        let schemaReady = false;
+        let version = 0;
+        let updatedAt = 0;
+        let movieCount = 0;
+        try {
+          const info = await getCatalogVersionInfo(env);
+          const cnt = await env.DB.prepare(`SELECT COUNT(*) as cnt FROM movies`).first<{ cnt: number }>();
+          version = info.version;
+          updatedAt = info.updatedAt;
+          movieCount = Number(cnt?.cnt || 0);
+          schemaReady = true;
+        } catch {
+          schemaReady = false;
+        }
         return jsonResponse(req, env, {
           ok: true,
           service: 'vjemma-site2-api',
-          storage: { d1: true, r2: true, kv: true },
+          storage: { d1: schemaReady, r2: Boolean(env.MEDIA_BUCKET), kv: Boolean(env.SETTINGS_KV) },
+          schemaReady,
+          movieCount,
           catalogVersion: version,
           updatedAt,
+          ...(schemaReady ? {} : { hint: 'Run npm run cf:db:init to create D1 tables in vjemma-db.' }),
         });
       }
 
@@ -824,7 +888,7 @@ export default {
         const hmacSecret = await getUploadTicketSecret(env);
         const sig = await hmacSha256Hex(hmacSecret, `single|${key}|${exp}`);
         const kv = await readIntegrationsFromKv(env);
-        const uploadUrl = `${getApiOrigin(req)}/api/upload/direct/${key}?exp=${exp}&sig=${sig}`;
+        const uploadUrl = `${getApiOrigin(req)}/api/upload/direct/${encodeKeyPath(key)}?exp=${exp}&sig=${sig}`;
         const publicUrl = getPublicUrlForKey(req, env, key, kv.r2?.publicUrl);
         return jsonResponse(req, env, {
           ok: true,
@@ -837,16 +901,22 @@ export default {
 
       if (path.startsWith('/api/upload/direct/') && method === 'PUT') {
         const key = decodeURIComponent(path.slice('/api/upload/direct/'.length));
+        if (!key || key.includes('..')) {
+          return jsonResponse(req, env, { ok: false, error: 'Invalid upload key.' }, 400);
+        }
         const exp = Number(url.searchParams.get('exp') || 0);
         const sig = (url.searchParams.get('sig') || '').trim();
         const hmacSecret = await getUploadTicketSecret(env);
         const expected = await hmacSha256Hex(hmacSecret, `single|${key}|${exp}`);
-        if (!key || !exp || Date.now() > exp || !timingSafeEqualStr(sig, expected)) {
+        if (!exp || Date.now() > exp || !timingSafeEqualStr(sig, expected)) {
           return jsonResponse(req, env, { ok: false, error: 'Invalid or expired upload URL.' }, 403);
         }
         if (!req.body) return jsonResponse(req, env, { ok: false, error: 'Empty upload body.' }, 400);
         const contentType = req.headers.get('content-type') || 'application/octet-stream';
-        const saved = await env.MEDIA_BUCKET.put(key, req.body, {
+        const contentLen = Number(req.headers.get('content-length') || 0);
+        const bodyData: ArrayBuffer | ReadableStream<Uint8Array> =
+          contentLen > 0 && contentLen <= 25 * 1024 * 1024 ? await req.arrayBuffer() : req.body;
+        const saved = await env.MEDIA_BUCKET.put(key, bodyData, {
           httpMetadata: {
             contentType,
             cacheControl: 'public, max-age=31536000, immutable',
@@ -901,7 +971,7 @@ export default {
           const sig = await hmacSha256Hex(hmacSecret, `part|${key}|${uploadId}|${partNumber}|${exp}`);
           return jsonResponse(req, env, {
             ok: true,
-            url: `${getApiOrigin(req)}/api/upload/part/${key}?uploadId=${encodeURIComponent(uploadId)}&partNumber=${partNumber}&exp=${exp}&sig=${sig}`,
+            url: `${getApiOrigin(req)}/api/upload/part/${encodeKeyPath(key)}?uploadId=${encodeURIComponent(uploadId)}&partNumber=${partNumber}&exp=${exp}&sig=${sig}`,
           });
         }
         const nums = Array.isArray(body.partNumbers) ? body.partNumbers : [];
@@ -909,25 +979,29 @@ export default {
         for (const n of nums) {
           const pn = Math.max(1, Number(n));
           const sig = await hmacSha256Hex(hmacSecret, `part|${key}|${uploadId}|${pn}|${exp}`);
-          urls[String(pn)] = `${getApiOrigin(req)}/api/upload/part/${key}?uploadId=${encodeURIComponent(uploadId)}&partNumber=${pn}&exp=${exp}&sig=${sig}`;
+          urls[String(pn)] = `${getApiOrigin(req)}/api/upload/part/${encodeKeyPath(key)}?uploadId=${encodeURIComponent(uploadId)}&partNumber=${pn}&exp=${exp}&sig=${sig}`;
         }
         return jsonResponse(req, env, { ok: true, urls });
       }
 
       if (path.startsWith('/api/upload/part/') && method === 'PUT') {
         const key = decodeURIComponent(path.slice('/api/upload/part/'.length));
+        if (!key || key.includes('..')) {
+          return jsonResponse(req, env, { ok: false, error: 'Invalid part key.' }, 400);
+        }
         const uploadId = url.searchParams.get('uploadId') || '';
         const partNumber = Number(url.searchParams.get('partNumber') || 0);
         const exp = Number(url.searchParams.get('exp') || 0);
         const sig = url.searchParams.get('sig') || '';
         const hmacSecret = await getUploadTicketSecret(env);
         const expected = await hmacSha256Hex(hmacSecret, `part|${key}|${uploadId}|${partNumber}|${exp}`);
-        if (!key || !uploadId || !partNumber || !exp || Date.now() > exp || !timingSafeEqualStr(sig, expected)) {
+        if (!uploadId || !partNumber || !exp || Date.now() > exp || !timingSafeEqualStr(sig, expected)) {
           return jsonResponse(req, env, { ok: false, error: 'Invalid or expired part upload URL.' }, 403);
         }
-        if (!req.body) return jsonResponse(req, env, { ok: false, error: 'Empty part body.' }, 400);
+        const partBuffer = await req.arrayBuffer();
+        if (!partBuffer.byteLength) return jsonResponse(req, env, { ok: false, error: 'Empty part body.' }, 400);
         const mpu = env.MEDIA_BUCKET.resumeMultipartUpload(key, uploadId);
-        const uploaded = await mpu.uploadPart(partNumber, req.body);
+        const uploaded = await mpu.uploadPart(partNumber, partBuffer);
         const headers = buildCorsHeaders(req, env);
         headers.set('ETag', uploaded.etag);
         headers.set('Content-Type', 'application/json');
@@ -967,8 +1041,8 @@ export default {
           .map((p) => ({ partNumber: Number(p.PartNumber), etag: String(p.ETag || '') }))
           .filter((p) => p.partNumber > 0 && p.etag)
           .sort((a, b) => a.partNumber - b.partNumber);
-        if (!key || !uploadId || parts.length === 0) {
-          return jsonResponse(req, env, { ok: false, error: 'Missing multipart completion details.' }, 400);
+        if (!key || key.includes('..') || !uploadId || parts.length === 0) {
+          return jsonResponse(req, env, { ok: false, error: 'Missing or invalid multipart completion details.' }, 400);
         }
         const mpu = env.MEDIA_BUCKET.resumeMultipartUpload(key, uploadId);
         await mpu.complete(parts);
@@ -1064,16 +1138,28 @@ export default {
         const rangeHeader = req.headers.get('range');
         if (rangeHeader) {
           const head = await env.MEDIA_BUCKET.head(key);
-          if (!head) return new Response('Not found', { status: 404 });
-          const match = rangeHeader.match(/bytes=(\d+)-(\d*)/);
+          if (!head) return new Response('Not found', { status: 404, headers: buildCorsHeaders(req, env) });
+          const match = rangeHeader.match(/bytes=(\d*)-(\d*)/);
           if (match) {
-            const start = Number(match[1]);
-            const end = match[2] ? Math.min(Number(match[2]), head.size - 1) : head.size - 1;
+            let start = match[1] ? Number(match[1]) : 0;
+            let end = match[2] ? Math.min(Number(match[2]), head.size - 1) : head.size - 1;
+            if (!match[1] && match[2]) {
+              // Suffix byte range: bytes=-500
+              const suffixLen = Math.min(Number(match[2]), head.size);
+              start = Math.max(0, head.size - suffixLen);
+              end = head.size - 1;
+            }
+            if (start >= head.size || end < start) {
+              const h = buildCorsHeaders(req, env);
+              h.set('Content-Range', `bytes */${head.size}`);
+              return new Response(null, { status: 416, headers: h });
+            }
             const length = Math.max(0, end - start + 1);
             const obj = await env.MEDIA_BUCKET.get(key, { range: { offset: start, length } });
-            if (!obj) return new Response('Not found', { status: 404 });
+            if (!obj) return new Response('Not found', { status: 404, headers: buildCorsHeaders(req, env) });
             const headers = buildCorsHeaders(req, env);
             obj.writeHttpMetadata(headers);
+            if (!headers.get('content-type')) headers.set('Content-Type', 'application/octet-stream');
             headers.set('Accept-Ranges', 'bytes');
             headers.set('Content-Range', `bytes ${start}-${end}/${head.size}`);
             headers.set('Content-Length', String(length));
@@ -1083,9 +1169,10 @@ export default {
         }
 
         const obj = await env.MEDIA_BUCKET.get(key);
-        if (!obj) return new Response('Not found', { status: 404 });
+        if (!obj) return new Response('Not found', { status: 404, headers: buildCorsHeaders(req, env) });
         const headers = buildCorsHeaders(req, env);
         obj.writeHttpMetadata(headers);
+        if (!headers.get('content-type')) headers.set('Content-Type', 'application/octet-stream');
         headers.set('Accept-Ranges', 'bytes');
         headers.set('Content-Length', String(obj.size));
         headers.set('Cache-Control', 'public, max-age=31536000, immutable');
@@ -1093,10 +1180,58 @@ export default {
         return new Response(method === 'HEAD' ? null : obj.body, { status: 200, headers });
       }
 
+      if (path === '/api/download' && method === 'GET') {
+        const rawUrl = (url.searchParams.get('url') || '').trim();
+        const fileName = (url.searchParams.get('filename') || 'vj-emma-video.mp4')
+          .replace(/[^a-zA-Z0-9._\s-]/g, '_')
+          .slice(0, 140) || 'vj-emma-video.mp4';
+        if (!rawUrl) return jsonResponse(req, env, { ok: false, error: 'Missing url.' }, 400);
+        let parsed: URL;
+        try {
+          parsed = new URL(rawUrl);
+        } catch {
+          return jsonResponse(req, env, { ok: false, error: 'Invalid url.' }, 400);
+        }
+        const kv = await readIntegrationsFromKv(env);
+        if (parsed.protocol !== 'https:' || !isAllowedDownloadHost(parsed.hostname, env, kv.r2?.publicUrl)) {
+          return jsonResponse(req, env, { ok: false, error: 'Download host not allowed.' }, 403);
+        }
+        // Serve directly from R2 binding if URL points at our /api/media/ route
+        const mediaPrefix = '/api/media/';
+        if (parsed.pathname.startsWith(mediaPrefix)) {
+          const r2Key = decodeURIComponent(parsed.pathname.slice(mediaPrefix.length));
+          if (r2Key && !r2Key.includes('..')) {
+            const obj = await env.MEDIA_BUCKET.get(r2Key);
+            if (obj) {
+              const h = buildCorsHeaders(req, env);
+              obj.writeHttpMetadata(h);
+              h.set('Content-Disposition', `attachment; filename="${fileName}"`);
+              h.set('Content-Length', String(obj.size));
+              return new Response(obj.body, { status: 200, headers: h });
+            }
+          }
+        }
+        const upstream = await fetch(parsed.toString());
+        if (!upstream.ok || !upstream.body) {
+          return jsonResponse(req, env, { ok: false, error: `Upstream HTTP ${upstream.status}` }, 502);
+        }
+        const h = buildCorsHeaders(req, env);
+        h.set('Content-Type', upstream.headers.get('content-type') || 'application/octet-stream');
+        const cl = upstream.headers.get('content-length');
+        if (cl) h.set('Content-Length', cl);
+        h.set('Content-Disposition', `attachment; filename="${fileName}"`);
+        return new Response(upstream.body, { status: 200, headers: h });
+      }
+
       if (path === '/api/download-url' && method === 'GET') {
         const rawUrl = (url.searchParams.get('url') || '').trim();
         if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) {
           return jsonResponse(req, env, { ok: false, error: 'Invalid URL.' }, 400);
+        }
+        const kv = await readIntegrationsFromKv(env);
+        const parsed = new URL(rawUrl);
+        if (!isAllowedDownloadHost(parsed.hostname, env, kv.r2?.publicUrl)) {
+          return jsonResponse(req, env, { ok: false, error: 'Download host not allowed.' }, 403);
         }
         return jsonResponse(req, env, { ok: true, url: rawUrl });
       }
@@ -1189,21 +1324,65 @@ export default {
       }
 
       if (path === '/api/catalog/sync' && method === 'POST') {
-        const admin = await requireAdmin(req, env);
-        if (!admin) return jsonResponse(req, env, { ok: false, error: 'Admin access required.' }, 401);
         const body = await readJsonBody<{
           movies?: Array<Record<string, unknown>>;
+          changedMovies?: Array<Record<string, unknown>>;
+          deletedMovieIds?: string[];
           seasons?: Array<Record<string, unknown>>;
+          changedSeasons?: Array<Record<string, unknown>>;
+          deletedSeasonIds?: string[];
           episodes?: Array<Record<string, unknown>>;
+          changedEpisodes?: Array<Record<string, unknown>>;
+          deletedEpisodeIds?: string[];
           banners?: Array<Record<string, unknown>>;
           liveTvChannels?: Array<Record<string, unknown>>;
           settings?: Record<string, unknown>;
+          settingsPatch?: Record<string, unknown>;
           likes?: Record<string, unknown>;
-          commentsPatch?: Record<string, unknown[]>;
+          likesPatch?: Record<string, unknown>;
+          commentsPatch?: Record<string, Array<Record<string, unknown>>>;
         }>(req);
 
+        const hasAdminMutations =
+          Array.isArray(body.movies) ||
+          (Array.isArray(body.changedMovies) && body.changedMovies.length > 0) ||
+          (Array.isArray(body.deletedMovieIds) && body.deletedMovieIds.length > 0) ||
+          Array.isArray(body.seasons) ||
+          (Array.isArray(body.changedSeasons) && body.changedSeasons.length > 0) ||
+          (Array.isArray(body.deletedSeasonIds) && body.deletedSeasonIds.length > 0) ||
+          Array.isArray(body.episodes) ||
+          (Array.isArray(body.changedEpisodes) && body.changedEpisodes.length > 0) ||
+          (Array.isArray(body.deletedEpisodeIds) && body.deletedEpisodeIds.length > 0) ||
+          Array.isArray(body.banners) ||
+          Array.isArray(body.liveTvChannels) ||
+          Boolean(body.settings) ||
+          Boolean(body.settingsPatch && Object.keys(body.settingsPatch).length > 0);
+
+        if (hasAdminMutations) {
+          const admin = await requireAdmin(req, env);
+          if (!admin) return jsonResponse(req, env, { ok: false, error: 'Admin access required.' }, 401);
+        }
+
         const stmts: ReturnType<Env['DB']['prepare']>[] = [];
-        if (Array.isArray(body.movies)) {
+
+        // Movies: support safe diff upsert/delete AND full-array sync
+        if (Array.isArray(body.changedMovies)) {
+          body.changedMovies.forEach((m, i) => {
+            const id = String(m.id || '').trim();
+            if (!id) return;
+            stmts.push(
+              env.DB.prepare(
+                `INSERT INTO movies (id, category, genre, data, sort_order, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+                 ON CONFLICT(id) DO UPDATE SET
+                   category = excluded.category,
+                   genre = excluded.genre,
+                   data = excluded.data,
+                   updated_at = datetime('now')`
+              ).bind(id, String(m.category || ''), String(m.genre || ''), JSON.stringify(m), i)
+            );
+          });
+        } else if (Array.isArray(body.movies)) {
           stmts.push(env.DB.prepare(`DELETE FROM movies`));
           body.movies.forEach((m, i) => {
             const id = String(m.id || `mov_${i}_${Date.now()}`);
@@ -1215,32 +1394,77 @@ export default {
             );
           });
         }
-        if (Array.isArray(body.seasons) || Array.isArray(body.episodes)) {
-          if (Array.isArray(body.seasons)) {
-            stmts.push(env.DB.prepare(`DELETE FROM series WHERE kind = 'season'`));
-            body.seasons.forEach((s, i) => {
-              const id = String(s.id || `sea_${i}_${Date.now()}`);
-              stmts.push(
-                env.DB.prepare(
-                  `INSERT OR REPLACE INTO series (id, kind, parent_id, data, sort_order, updated_at)
-                   VALUES (?, 'season', '', ?, ?, datetime('now'))`
-                ).bind(id, JSON.stringify(s), i)
-              );
-            });
-          }
-          if (Array.isArray(body.episodes)) {
-            stmts.push(env.DB.prepare(`DELETE FROM series WHERE kind = 'episode'`));
-            body.episodes.forEach((e, i) => {
-              const id = String(e.id || `ep_${i}_${Date.now()}`);
-              stmts.push(
-                env.DB.prepare(
-                  `INSERT OR REPLACE INTO series (id, kind, parent_id, data, sort_order, updated_at)
-                   VALUES (?, 'episode', ?, ?, ?, datetime('now'))`
-                ).bind(id, String(e.seasonId || ''), JSON.stringify(e), i)
-              );
-            });
+        if (Array.isArray(body.deletedMovieIds)) {
+          for (const delId of body.deletedMovieIds) {
+            const clean = String(delId || '').trim();
+            if (clean) stmts.push(env.DB.prepare(`DELETE FROM movies WHERE id = ?`).bind(clean));
           }
         }
+
+        // Seasons: safe diff upsert/delete AND full-array sync
+        if (Array.isArray(body.changedSeasons)) {
+          body.changedSeasons.forEach((s, i) => {
+            const id = String(s.id || '').trim();
+            if (!id) return;
+            stmts.push(
+              env.DB.prepare(
+                `INSERT INTO series (id, kind, parent_id, data, sort_order, created_at, updated_at)
+                 VALUES (?, 'season', '', ?, ?, datetime('now'), datetime('now'))
+                 ON CONFLICT(id) DO UPDATE SET data = excluded.data, updated_at = datetime('now')`
+              ).bind(id, JSON.stringify(s), i)
+            );
+          });
+        } else if (Array.isArray(body.seasons)) {
+          stmts.push(env.DB.prepare(`DELETE FROM series WHERE kind = 'season'`));
+          body.seasons.forEach((s, i) => {
+            const id = String(s.id || `sea_${i}_${Date.now()}`);
+            stmts.push(
+              env.DB.prepare(
+                `INSERT OR REPLACE INTO series (id, kind, parent_id, data, sort_order, updated_at)
+                 VALUES (?, 'season', '', ?, ?, datetime('now'))`
+              ).bind(id, JSON.stringify(s), i)
+            );
+          });
+        }
+        if (Array.isArray(body.deletedSeasonIds)) {
+          for (const delId of body.deletedSeasonIds) {
+            const clean = String(delId || '').trim();
+            if (clean) stmts.push(env.DB.prepare(`DELETE FROM series WHERE id = ? AND kind = 'season'`).bind(clean));
+          }
+        }
+
+        // Episodes: safe diff upsert/delete AND full-array sync
+        if (Array.isArray(body.changedEpisodes)) {
+          body.changedEpisodes.forEach((e, i) => {
+            const id = String(e.id || '').trim();
+            if (!id) return;
+            stmts.push(
+              env.DB.prepare(
+                `INSERT INTO series (id, kind, parent_id, data, sort_order, created_at, updated_at)
+                 VALUES (?, 'episode', ?, ?, ?, datetime('now'), datetime('now'))
+                 ON CONFLICT(id) DO UPDATE SET parent_id = excluded.parent_id, data = excluded.data, updated_at = datetime('now')`
+              ).bind(id, String(e.seasonId || ''), JSON.stringify(e), i)
+            );
+          });
+        } else if (Array.isArray(body.episodes)) {
+          stmts.push(env.DB.prepare(`DELETE FROM series WHERE kind = 'episode'`));
+          body.episodes.forEach((e, i) => {
+            const id = String(e.id || `ep_${i}_${Date.now()}`);
+            stmts.push(
+              env.DB.prepare(
+                `INSERT OR REPLACE INTO series (id, kind, parent_id, data, sort_order, updated_at)
+                 VALUES (?, 'episode', ?, ?, ?, datetime('now'))`
+              ).bind(id, String(e.seasonId || ''), JSON.stringify(e), i)
+            );
+          });
+        }
+        if (Array.isArray(body.deletedEpisodeIds)) {
+          for (const delId of body.deletedEpisodeIds) {
+            const clean = String(delId || '').trim();
+            if (clean) stmts.push(env.DB.prepare(`DELETE FROM series WHERE id = ? AND kind = 'episode'`).bind(clean));
+          }
+        }
+
         if (Array.isArray(body.banners)) {
           stmts.push(env.DB.prepare(`DELETE FROM banners`));
           body.banners.forEach((b, i) => {
@@ -1261,23 +1485,48 @@ export default {
             );
           });
         }
-        if (body.likes && typeof body.likes === 'object') {
-          for (const [id, val] of Object.entries(body.likes)) {
+
+        const likesUpdate = body.likesPatch || body.likes;
+        if (likesUpdate && typeof likesUpdate === 'object') {
+          for (const [id, val] of Object.entries(likesUpdate)) {
             stmts.push(
-              env.DB.prepare(`INSERT OR REPLACE INTO social_likes (item_id, data) VALUES (?, ?)`)
+              env.DB.prepare(`INSERT OR REPLACE INTO social_likes (item_id, data, updated_at) VALUES (?, ?, datetime('now'))`)
                 .bind(id, JSON.stringify(val))
             );
           }
         }
+
+        if (body.commentsPatch && typeof body.commentsPatch === 'object') {
+          for (const [itemId, list] of Object.entries(body.commentsPatch)) {
+            if (!Array.isArray(list)) continue;
+            stmts.push(env.DB.prepare(`DELETE FROM comments WHERE item_id = ?`).bind(itemId));
+            for (const c of list.slice(0, 200)) {
+              const cid = String((c as Record<string, unknown>)?.id || `cmt_${Date.now()}_${randomToken(3)}`);
+              stmts.push(
+                env.DB.prepare(`INSERT OR REPLACE INTO comments (id, item_id, user_id, data) VALUES (?, ?, '', ?)`)
+                  .bind(cid, itemId, JSON.stringify(c))
+              );
+            }
+          }
+        }
+
         if (stmts.length > 0) {
-          // D1 batch executes cleanly in chunks
           for (let i = 0; i < stmts.length; i += 50) {
             await env.DB.batch(stmts.slice(i, i + 50));
           }
         }
-        if (body.settings && typeof body.settings === 'object') {
+
+        if (body.settingsPatch && typeof body.settingsPatch === 'object') {
+          const existingRaw = await env.SETTINGS_KV.get(KV_KEYS.siteSettings);
+          const existingSettings = safeJsonParse<Record<string, unknown>>(existingRaw, {});
+          await env.SETTINGS_KV.put(
+            KV_KEYS.siteSettings,
+            JSON.stringify({ ...existingSettings, ...body.settingsPatch })
+          );
+        } else if (body.settings && typeof body.settings === 'object') {
           await env.SETTINGS_KV.put(KV_KEYS.siteSettings, JSON.stringify(body.settings));
         }
+
         const info = await bumpCatalogVersion(env);
         return jsonResponse(req, env, { ok: true, ...info });
       }
@@ -1296,9 +1545,13 @@ export default {
         const admin = await requireAdmin(req, env);
         if (!admin) return jsonResponse(req, env, { ok: false, error: 'Admin access required.' }, 401);
         const body = await readJsonBody<{ publicUrl?: string; bucketName?: string }>(req);
+        const nextPub = String(body.publicUrl || '').trim().replace(/\/+$/, '');
+        if (nextPub && !/^https?:\/\//i.test(nextPub)) {
+          return jsonResponse(req, env, { ok: false, error: 'R2 Public URL must start with https:// or http://.' }, 400);
+        }
         const kv = await readIntegrationsFromKv(env);
         kv.r2 = {
-          publicUrl: String(body.publicUrl || kv.r2?.publicUrl || '').trim().replace(/\/+$/, ''),
+          publicUrl: nextPub || kv.r2?.publicUrl || '',
           bucketName: String(body.bucketName || 'vjemma-media').trim() || 'vjemma-media',
         };
         await writeIntegrationsToKv(env, kv);
@@ -1307,6 +1560,15 @@ export default {
           message: 'R2 public URL saved permanently in Cloudflare KV.',
           ...buildIntegrationsView(req, env, kv),
         });
+      }
+
+      if (path === '/api/media-list' && method === 'GET') {
+        const admin = await requireAdmin(req, env);
+        if (!admin) return jsonResponse(req, env, { ok: false, error: 'Admin access required.' }, 401);
+        const rows = await env.DB.prepare(
+          `SELECT key, folder, file_name as fileName, content_type as contentType, size, public_url as publicUrl, created_at as createdAt FROM media ORDER BY created_at DESC LIMIT 200`
+        ).all();
+        return jsonResponse(req, env, { ok: true, items: rows.results || [] });
       }
 
       if (path === '/api/admin/r2-test' && method === 'POST') {
@@ -1643,7 +1905,10 @@ export default {
             await approveOrderAndActivateUser(env, order, 'intesapay', String(nested.reference || body.reference || order.provider_ref), body);
           } else {
             // Confirm directly with IntesaPay status endpoint when webhook signing isn't enforced
-            const st = await checkIntesaPayStatus(cfg, order.provider_ref || order.id);
+            let st = await checkIntesaPayStatus(cfg, order.provider_ref || order.id);
+            if (!st.verified && order.provider_ref && order.provider_ref !== order.id) {
+              st = await checkIntesaPayStatus(cfg, order.id);
+            }
             if (st.completed) {
               await approveOrderAndActivateUser(env, order, 'intesapay', st.transactionId, body);
             } else if (st.failed || isFail) {
@@ -1674,7 +1939,10 @@ export default {
         if (order.status === 'pending') {
           if (order.provider === 'intesapay') {
             const cfg = await resolveIntesaPayConfig(req, env);
-            const st = await checkIntesaPayStatus(cfg, order.provider_ref || order.id);
+            let st = await checkIntesaPayStatus(cfg, order.provider_ref || order.id);
+            if (!st.verified && order.provider_ref && order.provider_ref !== order.id) {
+              st = await checkIntesaPayStatus(cfg, order.id);
+            }
             if (st.completed) {
               order = await approveOrderAndActivateUser(env, order, 'intesapay', st.transactionId, st);
             } else if (st.failed) {
