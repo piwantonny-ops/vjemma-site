@@ -1,4 +1,14 @@
+import {
+  decryptJsonFromKv,
+  decryptLegacyAesGcmEnvelope,
+  encryptJsonForKv,
+  fromHex,
+  isEncryptedR2Envelope,
+  utf8Bytes,
+} from './crypto';
 import type { Env } from './env';
+
+export const DEFAULT_R2_BUCKET_NAME = 'vjemma-movies';
 
 export const LEGACY_R2_KEYS = {
   movies: 'vjemma_db_movies_v1.json',
@@ -9,6 +19,11 @@ export const LEGACY_R2_KEYS = {
   requests: 'vjemma_db_requests_v1.json',
   notifications: 'vjemma_db_notifications_v1.json',
   stats: 'vjemma_db_stats_v1.json',
+  payments: 'vjemma_db_payments_v1.json',
+  integrations: 'vjemma_db_integrations_v1.json',
+  adminAuth: 'vjemma_db_admin_auth_v1.json',
+  users: 'vjemma_db_users_v1.json',
+  sessionKey: 'vjemma_db_session_key_v1.json',
 } as const;
 
 const DEFAULT_LEGACY_R2_WORKER_URL = 'https://vjemma-upload.piwantonny.workers.dev';
@@ -20,6 +35,7 @@ export interface LoadedR2Catalog {
   episodes: Array<Record<string, unknown>>;
   banners: Array<Record<string, unknown>>;
   liveTvChannels: Array<Record<string, unknown>>;
+  mediaItems: Array<Record<string, unknown>>;
   settings: Record<string, unknown> | null;
   likes: Record<string, unknown>;
   comments: Record<string, Array<Record<string, unknown>>>;
@@ -30,6 +46,7 @@ export interface LoadedR2Catalog {
 
 export interface ImportR2Result {
   ok: boolean;
+  bucket: string;
   source: string;
   imported: {
     movies: number;
@@ -37,13 +54,21 @@ export interface ImportR2Result {
     episodes: number;
     banners: number;
     liveTvChannels: number;
+    media: number;
     likes: number;
     comments: number;
     requests: number;
     notifications: number;
     downloadCounts: number;
+    orders: number;
+    payments: number;
+    paymentPlans: number;
+    users: number;
     settingsSaved: boolean;
+    integrationsImported: boolean;
+    adminAuthImported: boolean;
   };
+  warnings: string[];
 }
 
 function getLegacyWorkerBase(env: Env): string {
@@ -51,6 +76,19 @@ function getLegacyWorkerBase(env: Env): string {
     .trim()
     .replace(/\/upload\/?$/i, '')
     .replace(/\/+$/, '');
+}
+
+function getKvEncryptionSecret(env: Env): string {
+  return (env.SESSION_SECRET || env.ADMIN_SESSION_SECRET || env.R2_STORE_SECRET || '').trim();
+}
+
+function getLegacySecretCandidates(env: Env): string[] {
+  const candidates = [
+    (env.R2_STORE_SECRET || '').trim(),
+    (env.ADMIN_SESSION_SECRET || '').trim(),
+    (env.SESSION_SECRET || '').trim(),
+  ].filter((s) => s.length >= 16);
+  return Array.from(new Set(candidates));
 }
 
 function normalizeTagArray(primary: unknown, fallback: unknown): string[] {
@@ -74,6 +112,26 @@ function normalizeTagArray(primary: unknown, fallback: unknown): string[] {
     out.push(clean);
   }
   return out;
+}
+
+function normalizeUgandaPhoneSimple(raw: string): string {
+  const digits = String(raw || '').replace(/[^0-9]/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('256') && digits.length >= 12) return `+${digits.slice(0, 12)}`;
+  if (digits.startsWith('0') && digits.length >= 10) return `+256${digits.slice(1, 10)}`;
+  if (digits.length === 9 && digits.startsWith('7')) return `+256${digits}`;
+  return String(raw || '').trim();
+}
+
+function inferDaysSimple(planName: string, fallbackDays = 1): number {
+  const low = String(planName || '').toLowerCase();
+  if (low.includes('year') || low.includes('365')) return 365;
+  if (low.includes('month') || low.includes('30')) return 30;
+  if (low.includes('2 week') || low.includes('14')) return 14;
+  if (low.includes('week') || low.includes('7')) return 7;
+  if (low.includes('3 day')) return 3;
+  if (low.includes('1 day') || low.includes('daily')) return 1;
+  return Math.max(1, Math.min(3650, Math.round(fallbackDays || 1)));
 }
 
 /**
@@ -164,17 +222,20 @@ async function readJsonFromWorkerHttp(env: Env, key: string): Promise<unknown | 
 export async function readLegacyR2Doc<T = Record<string, unknown>>(
   env: Env,
   key: string
-): Promise<{ data: T | null; source: 'legacy-r2-binding' | 'media-bucket' | 'r2-worker-http' | null }> {
-  const fromLegacy = await readJsonFromBucket(env.LEGACY_R2_BUCKET, key);
-  if (fromLegacy && typeof fromLegacy === 'object') {
-    return { data: fromLegacy as T, source: 'legacy-r2-binding' };
-  }
-
+): Promise<{ data: T | null; source: 'media-bucket' | 'legacy-r2-binding' | 'r2-worker-http' | null }> {
+  // Primary: MEDIA_BUCKET (now directly bound to vjemma-movies)
   const fromMedia = await readJsonFromBucket(env.MEDIA_BUCKET, key);
   if (fromMedia && typeof fromMedia === 'object') {
     return { data: fromMedia as T, source: 'media-bucket' };
   }
 
+  // Secondary: optional LEGACY_R2_BUCKET binding
+  const fromLegacy = await readJsonFromBucket(env.LEGACY_R2_BUCKET, key);
+  if (fromLegacy && typeof fromLegacy === 'object') {
+    return { data: fromLegacy as T, source: 'legacy-r2-binding' };
+  }
+
+  // Tertiary: public R2 Worker HTTP fallback
   const fromHttp = await readJsonFromWorkerHttp(env, key);
   if (fromHttp && typeof fromHttp === 'object') {
     return { data: fromHttp as T, source: 'r2-worker-http' };
@@ -184,8 +245,55 @@ export async function readLegacyR2Doc<T = Record<string, unknown>>(
 }
 
 /**
- * Loads the complete real catalog from the R2 JSON files in `vjemma-movies`
- * (NO sample/mock data).
+ * Unwraps a private R2 JSON doc saved by server/r2JsonStore.ts.
+ * Supports plain JSON as well as `{ v: 1, enc: 'aes-256-gcm', iv, tag, data }`.
+ */
+async function unwrapPrivateR2Doc<T>(
+  rawObj: unknown,
+  env: Env,
+  label: string,
+  warnings: string[]
+): Promise<{ data: T | null; encryptedLocked: boolean }> {
+  if (!rawObj || typeof rawObj !== 'object') {
+    return { data: null, encryptedLocked: false };
+  }
+  if (!isEncryptedR2Envelope(rawObj)) {
+    return { data: rawObj as T, encryptedLocked: false };
+  }
+  const secrets = getLegacySecretCandidates(env);
+  for (const s of secrets) {
+    const dec = await decryptLegacyAesGcmEnvelope<T>(rawObj, utf8Bytes(s), 'vjemma_store:');
+    if (dec && typeof dec === 'object') {
+      return { data: dec, encryptedLocked: false };
+    }
+  }
+  if (rawObj.storeEnc !== true) {
+    // Inner envelope (e.g. integrations_v1 encrypted with vjemma-int:)
+    return { data: rawObj as T, encryptedLocked: false };
+  }
+  warnings.push(
+    `${label} is encrypted with AES-256-GCM; set R2_STORE_SECRET or ADMIN_SESSION_SECRET in Worker Secrets to import it.`
+  );
+  return { data: null, encryptedLocked: true };
+}
+
+async function readPrivateLegacyR2Doc<T = Record<string, unknown>>(
+  env: Env,
+  key: string,
+  label: string,
+  warnings: string[]
+): Promise<{ data: T | null; source: 'media-bucket' | 'legacy-r2-binding' | 'r2-worker-http' | null; encryptedLocked: boolean }> {
+  const res = await readLegacyR2Doc<unknown>(env, key);
+  if (!res.data) {
+    return { data: null, source: null, encryptedLocked: false };
+  }
+  const unwrapped = await unwrapPrivateR2Doc<T>(res.data, env, label, warnings);
+  return { data: unwrapped.data, source: res.source, encryptedLocked: unwrapped.encryptedLocked };
+}
+
+/**
+ * Loads the complete public catalog from the R2 JSON files in `vjemma-movies`
+ * (NO sample/mock data, NO secrets or private rows).
  */
 export async function loadFullCatalogFromR2(env: Env): Promise<LoadedR2Catalog> {
   const [moviesDoc, seriesDoc, mediaDoc, settingsDoc, socialDoc, requestsDoc, notifDoc, statsDoc] =
@@ -201,7 +309,13 @@ export async function loadFullCatalogFromR2(env: Env): Promise<LoadedR2Catalog> 
     ]);
 
   const usedSources = new Set(
-    [moviesDoc.source, seriesDoc.source, mediaDoc.source, settingsDoc.source].filter(Boolean)
+    [
+      moviesDoc.source,
+      seriesDoc.source,
+      mediaDoc.source,
+      settingsDoc.source,
+      notifDoc.source,
+    ].filter(Boolean)
   );
   const source: LoadedR2Catalog['source'] =
     usedSources.size === 0
@@ -214,7 +328,9 @@ export async function loadFullCatalogFromR2(env: Env): Promise<LoadedR2Catalog> 
     ? (moviesDoc.data?.items as unknown[])
     : Array.isArray(moviesDoc.data?.movies)
       ? (moviesDoc.data?.movies as unknown[])
-      : [];
+      : Array.isArray(moviesDoc.data)
+        ? (moviesDoc.data as unknown[])
+        : [];
   const deletedMovieIds = new Set(
     Array.isArray(moviesDoc.data?.deletedIds)
       ? (moviesDoc.data?.deletedIds as unknown[]).map((x) => String(x || '').trim()).filter(Boolean)
@@ -239,6 +355,15 @@ export async function loadFullCatalogFromR2(env: Env): Promise<LoadedR2Catalog> 
   const liveTvChannels = (
     Array.isArray(mediaDoc.data?.liveTvChannels) ? mediaDoc.data?.liveTvChannels : []
   ).filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'));
+  const mediaItems = (
+    Array.isArray(mediaDoc.data?.media)
+      ? mediaDoc.data?.media
+      : Array.isArray(mediaDoc.data?.items)
+        ? mediaDoc.data?.items
+        : Array.isArray(mediaDoc.data?.files)
+          ? mediaDoc.data?.files
+          : []
+  ).filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'));
 
   const rawSettings = settingsDoc.data;
   const settings =
@@ -267,7 +392,13 @@ export async function loadFullCatalogFromR2(env: Env): Promise<LoadedR2Catalog> 
     Array.isArray(requestsDoc.data?.requests) ? requestsDoc.data?.requests : []
   ).filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object'));
   const notifications = (
-    Array.isArray(notifDoc.data?.notifications) ? notifDoc.data?.notifications : []
+    Array.isArray(notifDoc.data?.notifications)
+      ? notifDoc.data?.notifications
+      : Array.isArray(notifDoc.data?.items)
+        ? notifDoc.data?.items
+        : Array.isArray(notifDoc.data)
+          ? (notifDoc.data as unknown[])
+          : []
   ).filter((n): n is Record<string, unknown> => Boolean(n && typeof n === 'object'));
 
   const rawTotals =
@@ -287,6 +418,7 @@ export async function loadFullCatalogFromR2(env: Env): Promise<LoadedR2Catalog> 
     episodes,
     banners,
     liveTvChannels,
+    mediaItems,
     settings,
     likes,
     comments,
@@ -297,14 +429,65 @@ export async function loadFullCatalogFromR2(env: Env): Promise<LoadedR2Catalog> 
 }
 
 /**
- * One-time (or repeatable safe upsert) import from the R2 JSON files into D1 + KV.
- * Preserves every existing field and never inserts sample/mock data.
+ * Checks whether the Worker should run an automatic full R2 → D1 import on GET /api/catalog.
+ * Runs without admin login when D1 is empty or has not yet completed the full import.
+ */
+export async function shouldAutoImportFromR2(env: Env, d1MovieCount: number): Promise<boolean> {
+  if (d1MovieCount === 0) return true;
+  const marker = await env.DB.prepare(
+    `SELECT value FROM app_meta WHERE key = 'r2_full_import_v1' LIMIT 1`
+  )
+    .first<{ value: string }>()
+    .catch(() => null);
+  return !marker?.value;
+}
+
+/**
+ * Full (idempotent, non-destructive) import of ALL R2 backups in `vjemma-movies` into D1 + KV:
+ *   - vjemma_db_movies_v1.json        → D1 movies + media
+ *   - vjemma_db_series_v1.json        → D1 series (season/episode) + media
+ *   - vjemma_db_media_v1.json         → D1 banners, live_tv, media
+ *   - vjemma_db_notifications_v1.json → D1 notifications
+ *   - vjemma_db_payments_v1.json      → D1 orders + payments + payment plans (app_meta & site_settings_v1)
+ *   - vjemma_db_integrations_v1.json  → KV integrations_v1 (R2 + IntesaPay + GosentePay)
+ *   - vjemma_db_admin_auth_v1.json    → KV admin_auth_v1 + D1 users admin row
+ *   - vjemma_db_users_v1.json         → D1 users (non-destructive)
+ *   - vjemma_db_settings/social/requests/stats_v1.json → KV/D1
  */
 export async function importLegacyR2CatalogIntoD1(env: Env): Promise<ImportR2Result> {
-  const catalog = await loadFullCatalogFromR2(env);
+  const warnings: string[] = [];
+
+  const [catalog, paymentsDoc, integrationsDoc, adminAuthDoc, usersDoc] = await Promise.all([
+    loadFullCatalogFromR2(env),
+    readPrivateLegacyR2Doc<Record<string, unknown>>(
+      env,
+      LEGACY_R2_KEYS.payments,
+      'vjemma_db_payments_v1.json',
+      warnings
+    ),
+    readPrivateLegacyR2Doc<Record<string, unknown>>(
+      env,
+      LEGACY_R2_KEYS.integrations,
+      'vjemma_db_integrations_v1.json',
+      warnings
+    ),
+    readPrivateLegacyR2Doc<Record<string, unknown>>(
+      env,
+      LEGACY_R2_KEYS.adminAuth,
+      'vjemma_db_admin_auth_v1.json',
+      warnings
+    ),
+    readPrivateLegacyR2Doc<Record<string, unknown>>(
+      env,
+      LEGACY_R2_KEYS.users,
+      'vjemma_db_users_v1.json',
+      warnings
+    ),
+  ]);
+
   const stmts: ReturnType<Env['DB']['prepare']>[] = [];
 
-  // Import movies (ordered newest first)
+  // 1. Movies
   catalog.movies.forEach((m, i) => {
     const id = String(m.id || '').trim();
     if (!id) return;
@@ -322,7 +505,7 @@ export async function importLegacyR2CatalogIntoD1(env: Env): Promise<ImportR2Res
     );
   });
 
-  // Import seasons
+  // 2. Series (seasons + episodes)
   catalog.seasons.forEach((s, i) => {
     const id = String(s.id || `season_${i}`).trim();
     if (!id) return;
@@ -333,8 +516,6 @@ export async function importLegacyR2CatalogIntoD1(env: Env): Promise<ImportR2Res
       ).bind(id, JSON.stringify(s), i)
     );
   });
-
-  // Import episodes
   catalog.episodes.forEach((ep, i) => {
     const id = String(ep.id || `ep_${i}`).trim();
     if (!id) return;
@@ -346,7 +527,7 @@ export async function importLegacyR2CatalogIntoD1(env: Env): Promise<ImportR2Res
     );
   });
 
-  // Import banners + live TV
+  // 3. Banners, Live TV, and Media table
   catalog.banners.forEach((b, i) => {
     const id = String(b.id || `ban_${i}`).trim();
     stmts.push(
@@ -366,25 +547,35 @@ export async function importLegacyR2CatalogIntoD1(env: Env): Promise<ImportR2Res
     );
   });
 
-  // Index R2 poster/video URLs into media table for quick admin lookup
   const seenMedia = new Set<string>();
-  const addMediaRow = (urlStr: string, folder: string, titleHint: string) => {
+  let mediaCount = 0;
+  const addMediaRow = (
+    urlStr: string,
+    folder: string,
+    titleHint: string,
+    explicitKey?: string,
+    contentType?: string,
+    size = 0
+  ) => {
     const clean = urlStr.trim();
     if (!clean || !/^https?:\/\//i.test(clean) || seenMedia.has(clean)) return;
     seenMedia.add(clean);
     const fileName = decodeURIComponent(clean.split('?')[0].split('/').pop() || titleHint || folder);
+    const mediaKey = (explicitKey && explicitKey.trim()) || `r2_import/${folder}/${fileName}`.slice(0, 220);
     stmts.push(
       env.DB.prepare(
         `INSERT OR IGNORE INTO media (key, folder, file_name, content_type, size, public_url, uploaded_by)
-         VALUES (?, ?, ?, ?, 0, ?, 'r2-import')`
+         VALUES (?, ?, ?, ?, ?, ?, 'r2-import')`
       ).bind(
-        `r2_import/${folder}/${fileName}`.slice(0, 220),
+        mediaKey,
         folder,
         fileName.slice(0, 140),
-        folder === 'posters' || folder === 'banners' ? 'image/webp' : 'video/mp4',
+        contentType || (folder === 'posters' || folder === 'banners' ? 'image/webp' : 'video/mp4'),
+        Number.isFinite(size) && size > 0 ? Math.round(size) : 0,
         clean
       )
     );
+    mediaCount++;
   };
   for (const m of catalog.movies) {
     addMediaRow(String(m.poster || m.posterUrl || ''), 'posters', String(m.title || 'poster'));
@@ -396,8 +587,20 @@ export async function importLegacyR2CatalogIntoD1(env: Env): Promise<ImportR2Res
   for (const b of catalog.banners) {
     addMediaRow(String(b.image || b.imageUrl || ''), 'banners', String(b.title || 'banner'));
   }
+  for (const item of catalog.mediaItems) {
+    const u = String(item.publicUrl || item.url || '').trim();
+    const folder = String(item.folder || 'media').trim() || 'media';
+    addMediaRow(
+      u,
+      folder,
+      String(item.fileName || item.name || item.title || folder),
+      String(item.key || ''),
+      String(item.contentType || item.type || ''),
+      Number(item.size || 0)
+    );
+  }
 
-  // Import likes, comments, requests, notifications, download stats
+  // 4. Likes, comments, requests, notifications, download stats
   for (const [id, val] of Object.entries(catalog.likes)) {
     stmts.push(
       env.DB.prepare(
@@ -430,9 +633,10 @@ export async function importLegacyR2CatalogIntoD1(env: Env): Promise<ImportR2Res
     const id = String(n.id || '').trim();
     if (!id) continue;
     stmts.push(
-      env.DB.prepare(
-        `INSERT OR REPLACE INTO notifications (id, data) VALUES (?, ?)`
-      ).bind(id, JSON.stringify(n))
+      env.DB.prepare(`INSERT OR REPLACE INTO notifications (id, data) VALUES (?, ?)`).bind(
+        id,
+        JSON.stringify(n)
+      )
     );
   }
   for (const [itemId, count] of Object.entries(catalog.downloadCounts)) {
@@ -443,13 +647,197 @@ export async function importLegacyR2CatalogIntoD1(env: Env): Promise<ImportR2Res
     );
   }
 
-  // Batch execute safely in chunks of 40 statements
+  // 5. Payments backup (vjemma_db_payments_v1.json) → orders + payments + payment plans
+  let ordersCount = 0;
+  let paymentsCount = 0;
+  let importedPlans: unknown = null;
+  if (paymentsDoc.data && typeof paymentsDoc.data === 'object') {
+    const pData = paymentsDoc.data;
+    const rawRows = Array.isArray(pData.rows)
+      ? (pData.rows as unknown[])
+      : Array.isArray(pData.orders)
+        ? (pData.orders as unknown[])
+        : Array.isArray(pData.payments)
+          ? (pData.payments as unknown[])
+          : Array.isArray(pData)
+            ? (pData as unknown[])
+            : [];
+
+    for (let i = 0; i < rawRows.length; i++) {
+      const row = rawRows[i];
+      if (!row || typeof row !== 'object') continue;
+      const r = row as Record<string, unknown>;
+      const id = String(r.id || `r2_ord_${i}`).trim();
+      if (!id) continue;
+      const plan = String(r.plan || 'Subscription').trim();
+      const days = Math.max(1, Number(r.days || inferDaysSimple(plan)));
+      const rawStatus = String(r.status || 'pending').toLowerCase();
+      const status =
+        rawStatus === 'approved' || rawStatus === 'completed' || rawStatus === 'paid'
+          ? 'approved'
+          : rawStatus === 'blocked' || rawStatus === 'failed' || rawStatus === 'rejected'
+            ? 'blocked'
+            : 'pending';
+      const method = String(r.method || r.payment_method || 'momo_pay').trim();
+      const provider = String(
+        r.provider ||
+          (r.instaPayRef || r.instapay_ref || method.includes('inta') || method.includes('intesa')
+            ? 'intesapay'
+            : r.gosentePayRef || method.includes('gosente')
+              ? 'gosentepay'
+              : 'legacy-r2')
+      ).trim();
+      const providerRef = String(
+        r.provider_ref || r.instaPayRef || r.gosentePayRef || r.ref || id
+      ).trim();
+      const amount = Number(r.amount || 0);
+      const clientPhone = normalizeUgandaPhoneSimple(String(r.client_phone ?? r.phone ?? ''));
+      const clientName = String(r.client_name ?? r.name ?? '').trim() || null;
+      const email = String(r.email || '').trim().toLowerCase();
+      const expiry = Number(r.expiry || 0);
+      const createdAtRaw = r.created_at ?? r.createdAt;
+      const createdAtIso =
+        typeof createdAtRaw === 'number' && Number.isFinite(createdAtRaw)
+          ? new Date(createdAtRaw > 1e12 ? createdAtRaw : createdAtRaw * 1000).toISOString()
+          : typeof createdAtRaw === 'string' && createdAtRaw.trim()
+            ? createdAtRaw.trim()
+            : new Date().toISOString();
+
+      stmts.push(
+        env.DB.prepare(
+          `INSERT OR IGNORE INTO orders
+             (id, user_id, client_name, client_phone, email, plan, amount, days, method, provider, provider_ref, status, expiry, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`
+        ).bind(
+          id,
+          String(r.user_id || r.userId || ''),
+          clientName,
+          clientPhone || String(r.client_phone ?? r.phone ?? '').trim(),
+          email,
+          plan,
+          Number.isFinite(amount) ? amount : 0,
+          days,
+          method,
+          provider,
+          providerRef,
+          status,
+          Number.isFinite(expiry) ? expiry : 0,
+          createdAtIso
+        )
+      );
+      ordersCount++;
+
+      if (status === 'approved' || status === 'blocked') {
+        stmts.push(
+          env.DB.prepare(
+            `INSERT OR IGNORE INTO payments
+               (id, order_id, provider, external_ref, merchant_ref, amount, currency, status, raw_event, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`
+          ).bind(
+            `pay_${id}`,
+            id,
+            provider,
+            providerRef,
+            String(r.ref || id),
+            Number.isFinite(amount) ? amount : 0,
+            String(r.currency || 'UGX'),
+            status === 'approved' ? 'completed' : 'failed',
+            JSON.stringify({ source: 'r2-import', ref: r.ref || id, method }),
+            createdAtIso
+          )
+        );
+        paymentsCount++;
+      }
+    }
+
+    // Preserve any payment plans defined inside vjemma_db_payments_v1.json
+    if (Array.isArray(pData.plans) && pData.plans.length > 0) {
+      importedPlans = pData.plans;
+    } else if (Array.isArray(pData.paymentPlans) && pData.paymentPlans.length > 0) {
+      importedPlans = pData.paymentPlans;
+    } else if (pData.plans && typeof pData.plans === 'object') {
+      importedPlans = pData.plans;
+    }
+  }
+
+  // Fallback: payment plans stored inside vjemma_db_settings_v1.json
+  if (!importedPlans && catalog.settings) {
+    if (Array.isArray(catalog.settings.paymentPlans) && catalog.settings.paymentPlans.length > 0) {
+      importedPlans = catalog.settings.paymentPlans;
+    } else if (Array.isArray(catalog.settings.plans) && catalog.settings.plans.length > 0) {
+      importedPlans = catalog.settings.plans;
+    }
+  }
+
+  const paymentPlansCount = Array.isArray(importedPlans)
+    ? importedPlans.length
+    : importedPlans && typeof importedPlans === 'object'
+      ? Object.keys(importedPlans as Record<string, unknown>).length
+      : 0;
+
+  if (importedPlans) {
+    stmts.push(
+      env.DB.prepare(
+        `INSERT OR REPLACE INTO app_meta (key, value, updated_at) VALUES ('payment_plans_v1', ?, datetime('now'))`
+      ).bind(JSON.stringify(importedPlans))
+    );
+  }
+
+  // 6. Bonus: Users backup (vjemma_db_users_v1.json) → D1 users (non-destructive)
+  let usersCount = 0;
+  let adminFromUsersHash = '';
+  let adminFromUsersEmail = '';
+  let adminFromUsersPhone = '';
+  if (usersDoc.data && typeof usersDoc.data === 'object') {
+    const rawUsers = Array.isArray(usersDoc.data.users) ? (usersDoc.data.users as unknown[]) : [];
+    for (let i = 0; i < rawUsers.length; i++) {
+      const u = rawUsers[i];
+      if (!u || typeof u !== 'object') continue;
+      const r = u as Record<string, unknown>;
+      const id = String(r.id || `r2_usr_${i}`).trim();
+      const role = String(r.role || 'customer').toLowerCase() === 'admin' ? 'admin' : 'customer';
+      const email = String(r.email || '').trim().toLowerCase();
+      const phone = normalizeUgandaPhoneSimple(String(r.phone || ''));
+      const pwHash = String(r.passwordHash || r.password_hash || '').trim();
+      if (role === 'admin') {
+        if (pwHash && !adminFromUsersHash) adminFromUsersHash = pwHash;
+        if (email && !adminFromUsersEmail) adminFromUsersEmail = email;
+        if (phone && !adminFromUsersPhone) adminFromUsersPhone = phone;
+      }
+      stmts.push(
+        env.DB.prepare(
+          `INSERT OR IGNORE INTO users
+             (id, role, name, email, phone, password_hash, status, subscribed, plan, expiry, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`
+        ).bind(
+          id,
+          role,
+          String(r.name || (role === 'admin' ? 'VJ Emma Admin' : 'Member')).trim(),
+          email,
+          phone || String(r.phone || '').trim(),
+          pwHash,
+          String(r.status || 'approved'),
+          r.subscribed || role === 'admin' ? 1 : 0,
+          r.plan ? String(r.plan) : null,
+          Number(r.expiry || 0) || 0,
+          typeof r.createdAt === 'string' && r.createdAt.trim() ? r.createdAt : new Date().toISOString()
+        )
+      );
+      usersCount++;
+    }
+  }
+
+  // Batch execute all D1 writes in chunks of 40 statements
   for (let i = 0; i < stmts.length; i += 40) {
     await env.DB.batch(stmts.slice(i, i + 40));
   }
 
+  // Merge site_settings_v1 + paymentPlans into KV (never overwrite newer KV keys)
   let settingsSaved = false;
-  if (catalog.settings && Object.keys(catalog.settings).length > 0) {
+  if (
+    (catalog.settings && Object.keys(catalog.settings).length > 0) ||
+    importedPlans !== null
+  ) {
     const existingRaw = await env.SETTINGS_KV.get('site_settings_v1');
     let existing: Record<string, unknown> = {};
     try {
@@ -457,27 +845,226 @@ export async function importLegacyR2CatalogIntoD1(env: Env): Promise<ImportR2Res
     } catch {
       existing = {};
     }
-    await env.SETTINGS_KV.put('site_settings_v1', JSON.stringify({ ...catalog.settings, ...existing }));
+    const mergedSettings: Record<string, unknown> = {
+      ...(catalog.settings || {}),
+      ...existing,
+    };
+    if (importedPlans && !existing.paymentPlans) {
+      mergedSettings.paymentPlans = importedPlans;
+    }
+    await env.SETTINGS_KV.put('site_settings_v1', JSON.stringify(mergedSettings));
     settingsSaved = true;
   }
 
-  // Bump version + record import completion marker
+  // 7. Integrations backup (vjemma_db_integrations_v1.json) → KV integrations_v1 (non-destructive)
+  let integrationsImported = false;
+  if (integrationsDoc.data && typeof integrationsDoc.data === 'object') {
+    let parsedInt: Record<string, unknown> | null = null;
+    const rawInt = integrationsDoc.data;
+
+    if (isEncryptedR2Envelope(rawInt)) {
+      const secrets = getLegacySecretCandidates(env);
+      for (const s of secrets) {
+        const dec = await decryptLegacyAesGcmEnvelope<Record<string, unknown>>(
+          rawInt,
+          utf8Bytes(s),
+          'vjemma-int:'
+        );
+        if (dec && typeof dec === 'object') {
+          parsedInt = dec;
+          break;
+        }
+      }
+      // Fallback: check legacy session_key_v1.json if present
+      if (!parsedInt) {
+        const skRes = await readPrivateLegacyR2Doc<{ secret?: string }>(
+          env,
+          LEGACY_R2_KEYS.sessionKey,
+          'vjemma_db_session_key_v1.json',
+          warnings
+        );
+        const hexSecret = String(skRes.data?.secret || '').trim();
+        const hexBytes = /^[0-9a-f]{64}$/i.test(hexSecret) ? fromHex(hexSecret) : null;
+        if (hexBytes) {
+          parsedInt = await decryptLegacyAesGcmEnvelope<Record<string, unknown>>(
+            rawInt,
+            hexBytes,
+            'vjemma-int:'
+          );
+        }
+      }
+      if (!parsedInt) {
+        warnings.push(
+          'vjemma_db_integrations_v1.json is encrypted; set ADMIN_SESSION_SECRET / R2_STORE_SECRET matching your old server to import IntesaPay/GosentePay keys.'
+        );
+      }
+    } else if (
+      'r2' in rawInt ||
+      'instapay' in rawInt ||
+      'intesapay' in rawInt ||
+      'gosentepay' in rawInt
+    ) {
+      parsedInt = rawInt;
+    }
+
+    if (parsedInt) {
+      const kvSecret = getKvEncryptionSecret(env);
+      const existingRaw = await env.SETTINGS_KV.get('integrations_v1');
+      const existingKv = (await decryptJsonFromKv<Record<string, unknown>>(existingRaw, kvSecret)) || {};
+      const exR2 = (existingKv.r2 && typeof existingKv.r2 === 'object' ? existingKv.r2 : {}) as Record<string, unknown>;
+      const exIp = (existingKv.instapay && typeof existingKv.instapay === 'object' ? existingKv.instapay : {}) as Record<string, unknown>;
+      const exGs = (existingKv.gosentepay && typeof existingKv.gosentepay === 'object' ? existingKv.gosentepay : {}) as Record<string, unknown>;
+
+      const inR2 = (parsedInt.r2 && typeof parsedInt.r2 === 'object' ? parsedInt.r2 : {}) as Record<string, unknown>;
+      const inIpRaw = parsedInt.instapay ?? parsedInt.intesapay;
+      const inIp = (inIpRaw && typeof inIpRaw === 'object' ? inIpRaw : {}) as Record<string, unknown>;
+      const inGs = (parsedInt.gosentepay && typeof parsedInt.gosentepay === 'object' ? parsedInt.gosentepay : {}) as Record<string, unknown>;
+
+      const mergedIntegrations = {
+        r2: {
+          publicUrl: String(exR2.publicUrl || inR2.publicUrl || env.R2_PUBLIC_URL || '').trim().replace(/\/+$/, ''),
+          bucketName: DEFAULT_R2_BUCKET_NAME,
+        },
+        instapay: {
+          apiKey: String(exIp.apiKey || inIp.apiKey || '').trim(),
+          externalMerchantId: String(exIp.externalMerchantId || inIp.externalMerchantId || '').trim(),
+          signingKey: String(exIp.signingKey || inIp.signingKey || '').trim(),
+          callbackUrl: String(exIp.callbackUrl || inIp.callbackUrl || '').trim(),
+          baseUrl: String(exIp.baseUrl || inIp.baseUrl || '').trim(),
+          mode: String(exIp.mode || inIp.mode || 'test').toLowerCase() === 'live' ? 'live' : 'test',
+        },
+        gosentepay: {
+          apiKey: String(exGs.apiKey || inGs.apiKey || '').trim(),
+          secretKey: String(exGs.secretKey || inGs.secretKey || '').trim(),
+          callbackUrl: String(exGs.callbackUrl || inGs.callbackUrl || '').trim(),
+          baseUrl: String(exGs.baseUrl || inGs.baseUrl || '').trim(),
+          mode: String(exGs.mode || inGs.mode || 'test').toLowerCase() === 'live' ? 'live' : 'test',
+        },
+        updatedAt: new Date().toISOString(),
+      };
+
+      const encoded = await encryptJsonForKv(mergedIntegrations, kvSecret);
+      await env.SETTINGS_KV.put('integrations_v1', encoded);
+      await env.DB.prepare(
+        `INSERT OR REPLACE INTO app_meta (key, value, updated_at) VALUES ('integrations_status_v1', ?, datetime('now'))`
+      )
+        .bind(
+          JSON.stringify({
+            bucketName: DEFAULT_R2_BUCKET_NAME,
+            hasIntesaPay: Boolean(mergedIntegrations.instapay.apiKey),
+            hasGosentePay: Boolean(
+              mergedIntegrations.gosentepay.apiKey && mergedIntegrations.gosentepay.secretKey
+            ),
+            hasR2PublicUrl: Boolean(mergedIntegrations.r2.publicUrl),
+            importedAt: Date.now(),
+          })
+        )
+        .run();
+      integrationsImported = true;
+    }
+  }
+
+  // 8. Admin Auth backup (vjemma_db_admin_auth_v1.json) → KV admin_auth_v1 (only if not yet configured!)
+  let adminAuthImported = false;
+  const candidateAdminHash = String(
+    adminAuthDoc.data?.hash || adminAuthDoc.data?.passwordHash || adminFromUsersHash || ''
+  ).trim();
+  const candidateAdminEmail = String(
+    adminAuthDoc.data?.email || adminFromUsersEmail || env.ADMIN_EMAIL || 'piwantonny@gmail.com'
+  )
+    .trim()
+    .toLowerCase();
+
+  if (candidateAdminHash) {
+    // Store non-destructive admin row in D1 users table
+    await env.DB.prepare(
+      `INSERT OR IGNORE INTO users
+         (id, role, name, email, phone, password_hash, status, subscribed, plan, expiry, updated_at)
+       VALUES ('admin_primary', 'admin', 'VJ Emma Admin', ?, ?, ?, 'approved', 1, 'Admin', 0, datetime('now'))`
+    )
+      .bind(
+        candidateAdminEmail,
+        adminFromUsersPhone || String(env.ADMIN_PHONE || '+256776043203').trim(),
+        candidateAdminHash
+      )
+      .run();
+
+    // Only write KV admin_auth_v1 if no password is already set (and ADMIN_PASSWORD env isn't overriding)
+    const existingAuthRaw = await env.SETTINGS_KV.get('admin_auth_v1');
+    let existingHash = '';
+    try {
+      const parsed = existingAuthRaw ? (JSON.parse(existingAuthRaw) as Record<string, unknown>) : {};
+      existingHash = String(parsed.passwordHash || parsed.hash || '').trim();
+    } catch {
+      existingHash = '';
+    }
+    if (!existingHash && !(env.ADMIN_PASSWORD || '').trim()) {
+      await env.SETTINGS_KV.put(
+        'admin_auth_v1',
+        JSON.stringify({
+          passwordHash: candidateAdminHash,
+          email: candidateAdminEmail,
+          importedFromR2: true,
+          updatedAt: Date.now(),
+        })
+      );
+      adminAuthImported = true;
+    }
+  }
+
+  // Record import completion marker in D1 app_meta + KV
   const importedAt = Date.now();
-  await env.DB.batch([
-    env.DB.prepare(
-      `INSERT OR REPLACE INTO app_meta (key, value, updated_at) VALUES ('catalog_updated_at', ?, datetime('now'))`
-    ).bind(String(importedAt)),
-    env.DB.prepare(
-      `INSERT OR REPLACE INTO app_meta (key, value, updated_at) VALUES ('r2_catalog_imported_at', ?, datetime('now'))`
-    ).bind(String(importedAt)),
-  ]);
-  await env.SETTINGS_KV.put(
-    'r2_catalog_imported_v1',
-    JSON.stringify({ at: importedAt, movies: catalog.movies.length, source: catalog.source })
-  );
+  const hasAnyCatalogData =
+    catalog.movies.length > 0 ||
+    catalog.seasons.length > 0 ||
+    catalog.banners.length > 0 ||
+    catalog.notifications.length > 0 ||
+    ordersCount > 0 ||
+    integrationsImported ||
+    adminAuthImported;
+
+  if (hasAnyCatalogData) {
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT OR REPLACE INTO app_meta (key, value, updated_at) VALUES ('catalog_updated_at', ?, datetime('now'))`
+      ).bind(String(importedAt)),
+      env.DB.prepare(
+        `INSERT OR REPLACE INTO app_meta (key, value, updated_at) VALUES ('r2_catalog_imported_at', ?, datetime('now'))`
+      ).bind(String(importedAt)),
+      env.DB.prepare(
+        `INSERT OR REPLACE INTO app_meta (key, value, updated_at) VALUES ('r2_full_import_v1', ?, datetime('now'))`
+      ).bind(
+        JSON.stringify({
+          at: importedAt,
+          bucket: DEFAULT_R2_BUCKET_NAME,
+          source: catalog.source,
+          movies: catalog.movies.length,
+          seasons: catalog.seasons.length,
+          episodes: catalog.episodes.length,
+          banners: catalog.banners.length,
+          media: mediaCount,
+          notifications: catalog.notifications.length,
+          orders: ordersCount,
+          paymentPlans: paymentPlansCount,
+          integrationsImported,
+          adminAuthImported,
+        })
+      ),
+    ]);
+    await env.SETTINGS_KV.put(
+      'r2_catalog_imported_v1',
+      JSON.stringify({
+        at: importedAt,
+        bucket: DEFAULT_R2_BUCKET_NAME,
+        movies: catalog.movies.length,
+        source: catalog.source,
+      })
+    );
+  }
 
   return {
-    ok: catalog.movies.length > 0 || catalog.seasons.length > 0 || catalog.banners.length > 0,
+    ok: hasAnyCatalogData,
+    bucket: DEFAULT_R2_BUCKET_NAME,
     source: catalog.source,
     imported: {
       movies: catalog.movies.length,
@@ -485,12 +1072,20 @@ export async function importLegacyR2CatalogIntoD1(env: Env): Promise<ImportR2Res
       episodes: catalog.episodes.length,
       banners: catalog.banners.length,
       liveTvChannels: catalog.liveTvChannels.length,
+      media: mediaCount,
       likes: Object.keys(catalog.likes).length,
       comments: commentCount,
       requests: catalog.requests.length,
       notifications: catalog.notifications.length,
       downloadCounts: Object.keys(catalog.downloadCounts).length,
+      orders: ordersCount,
+      payments: paymentsCount,
+      paymentPlans: paymentPlansCount,
+      users: usersCount,
       settingsSaved,
+      integrationsImported,
+      adminAuthImported,
     },
+    warnings,
   };
 }

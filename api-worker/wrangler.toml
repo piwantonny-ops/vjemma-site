@@ -11,10 +11,10 @@ binding = "DB"
 database_name = "vjemmadb"
 database_id = "84039ed6-76fa-44ee-8c5d-76479acc20d2"
 
-# Permanent Media Storage — Cloudflare R2 (movies, videos, posters, banners, audio)
+# Permanent Media Storage — Cloudflare R2 (movies, videos, posters, banners, audio + JSON backups)
 [[r2_buckets]]
 binding = "MEDIA_BUCKET"
-bucket_name = "vjemma-media"
+bucket_name = "vjemma-movies"
 
 # Permanent Settings Storage — Cloudflare KV (site config, non-secret gateway preferences)
 [[kv_namespaces]]

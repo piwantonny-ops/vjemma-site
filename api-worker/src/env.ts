@@ -91,6 +91,8 @@ export interface Env {
   ADMIN_PHONE?: string;
   ADMIN_PASSWORD?: string;
   SESSION_SECRET?: string;
+  R2_STORE_SECRET?: string;
+  ADMIN_SESSION_SECRET?: string;
 
   GOSENTEPAY_API_KEY?: string;
   GOSENTEPAY_SECRET_KEY?: string;

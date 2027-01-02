@@ -26,10 +26,23 @@ import {
   verifyIntesaPayWebhookSignature,
 } from './payments';
 import {
+  DEFAULT_R2_BUCKET_NAME,
   importLegacyR2CatalogIntoD1,
   loadFullCatalogFromR2,
   normalizeMovieFromR2,
+  shouldAutoImportFromR2,
 } from './r2Import';
+
+// Single-flight guard prevents duplicate concurrent auto-imports on cold start
+let activeAutoImport: Promise<unknown> | null = null;
+function runAutoImportOnce(env: Env): Promise<unknown> {
+  if (!activeAutoImport) {
+    activeAutoImport = importLegacyR2CatalogIntoD1(env).finally(() => {
+      activeAutoImport = null;
+    });
+  }
+  return activeAutoImport;
+}
 
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const CHUNK_SIZE_BYTES = 5 * 1024 * 1024;
@@ -400,7 +413,7 @@ function buildIntegrationsView(req: Request, env: Env, kv: StoredIntegrations) {
       accountId: '',
       accessKeyIdMasked: 'Native R2 Binding',
       hasSecret: true,
-      bucketName: kv.r2?.bucketName || 'vjemma-media',
+      bucketName: kv.r2?.bucketName || DEFAULT_R2_BUCKET_NAME,
       publicUrl: r2Pub || `${getApiOrigin(req)}/api/media`,
       configured: true,
     },
@@ -557,8 +570,16 @@ async function getAdminAuthStatus(env: Env): Promise<{ envLocked: boolean; confi
     return { envLocked: true, configured: true, storedHash: '' };
   }
   const kvRaw = await env.SETTINGS_KV.get(KV_KEYS.adminAuth);
-  const parsed = safeJsonParse<{ passwordHash?: string }>(kvRaw, {});
-  const hash = (parsed.passwordHash || '').trim();
+  const parsed = safeJsonParse<{ passwordHash?: string; hash?: string }>(kvRaw, {});
+  let hash = (parsed.passwordHash || parsed.hash || '').trim();
+  if (!hash) {
+    const adminRow = await env.DB.prepare(
+      `SELECT password_hash FROM users WHERE role = 'admin' AND password_hash != '' LIMIT 1`
+    )
+      .first<{ password_hash: string }>()
+      .catch(() => null);
+    hash = (adminRow?.password_hash || '').trim();
+  }
   return { envLocked: false, configured: Boolean(hash), storedHash: hash };
 }
 
@@ -586,27 +607,48 @@ export default {
         let version = 0;
         let updatedAt = 0;
         let movieCount = 0;
+        let seriesCount = 0;
+        let mediaCount = 0;
+        let notificationCount = 0;
+        let orderCount = 0;
+        let fullR2Imported = false;
         try {
           const info = await getCatalogVersionInfo(env);
-          const cnt = await env.DB.prepare(`SELECT COUNT(*) as cnt FROM movies`).first<{ cnt: number }>();
+          const [mCnt, sCnt, medCnt, nCnt, oCnt, impMeta] = await Promise.all([
+            env.DB.prepare(`SELECT COUNT(*) as cnt FROM movies`).first<{ cnt: number }>(),
+            env.DB.prepare(`SELECT COUNT(*) as cnt FROM series`).first<{ cnt: number }>(),
+            env.DB.prepare(`SELECT COUNT(*) as cnt FROM media`).first<{ cnt: number }>(),
+            env.DB.prepare(`SELECT COUNT(*) as cnt FROM notifications`).first<{ cnt: number }>(),
+            env.DB.prepare(`SELECT COUNT(*) as cnt FROM orders`).first<{ cnt: number }>(),
+            env.DB.prepare(`SELECT value FROM app_meta WHERE key = 'r2_full_import_v1' LIMIT 1`).first<{ value: string }>(),
+          ]);
           version = info.version;
           updatedAt = info.updatedAt;
-          movieCount = Number(cnt?.cnt || 0);
+          movieCount = Number(mCnt?.cnt || 0);
+          seriesCount = Number(sCnt?.cnt || 0);
+          mediaCount = Number(medCnt?.cnt || 0);
+          notificationCount = Number(nCnt?.cnt || 0);
+          orderCount = Number(oCnt?.cnt || 0);
+          fullR2Imported = Boolean(impMeta?.value);
           schemaReady = true;
         } catch {
           schemaReady = false;
         }
-        const r2ImportRaw = await env.SETTINGS_KV.get('r2_catalog_imported_v1').catch(() => null);
         return jsonResponse(req, env, {
           ok: true,
           service: 'vjemma-site2-api',
+          bucket: DEFAULT_R2_BUCKET_NAME,
           storage: { d1: schemaReady, r2: Boolean(env.MEDIA_BUCKET), kv: Boolean(env.SETTINGS_KV) },
           schemaReady,
           movieCount,
-          r2Imported: Boolean(r2ImportRaw),
+          seriesCount,
+          mediaCount,
+          notificationCount,
+          orderCount,
+          r2Imported: fullR2Imported,
           catalogVersion: version,
           updatedAt,
-          ...(schemaReady ? {} : { hint: 'Run npm run cf:db:init to create D1 tables in vjemma-db.' }),
+          ...(schemaReady ? {} : { hint: 'Run npm run cf:db:init to create D1 tables in vjemmadb.' }),
         });
       }
 
@@ -880,7 +922,7 @@ export default {
       }
 
       // ------------------------------------------------------------------
-      // NATIVE CLOUDFLARE R2 MEDIA STORAGE (vjemma-media)
+      // NATIVE CLOUDFLARE R2 MEDIA STORAGE (vjemma-movies)
       // ------------------------------------------------------------------
       if (path === '/api/r2/upload-mode' && method === 'GET') {
         return jsonResponse(req, env, { ok: true, mode: 's3', chunkSize: CHUNK_SIZE_BYTES });
@@ -1256,27 +1298,34 @@ export default {
         const includeMeta = url.searchParams.get('includeMeta') !== '0' && path === '/api/catalog';
         const forceR2 = url.searchParams.get('source') === 'r2';
 
-        const totalRow = await env.DB.prepare(`SELECT COUNT(*) as cnt FROM movies`)
+        let totalRow = await env.DB.prepare(`SELECT COUNT(*) as cnt FROM movies`)
           .first<{ cnt: number }>()
           .catch(() => ({ cnt: 0 }));
-        const d1Total = Number(totalRow?.cnt || 0);
+        let d1Total = Number(totalRow?.cnt || 0);
+
+        // Auto-import ALL R2 backups (movies, series, media, notifications, payments/plans,
+        // integrations, admin auth, users) into D1 + KV automatically when D1 is empty —
+        // NO admin login required. Private rows/secrets are never returned publicly.
+        const needsAutoImport = !forceR2 && (await shouldAutoImportFromR2(env, d1Total));
+        if (needsAutoImport) {
+          try {
+            await runAutoImportOnce(env);
+            totalRow = await env.DB.prepare(`SELECT COUNT(*) as cnt FROM movies`)
+              .first<{ cnt: number }>()
+              .catch(() => ({ cnt: 0 }));
+            d1Total = Number(totalRow?.cnt || 0);
+          } catch {
+            // Fall through to direct public R2 read below so users still get the real catalog
+          }
+        }
+
         const versionInfo = await getCatalogVersionInfo(env).catch(() => ({ version: 1, updatedAt: 0 }));
 
-        // If D1 only has a few rows (or source=r2 is requested), read directly from the real
-        // R2 JSON catalog files in vjemma-movies (NO sample/mock data) and trigger a one-time
-        // background import into D1 so all movies, series, media, and banners are stored permanently.
-        if (forceR2 || d1Total < 5) {
+        // If D1 is still empty (or source=r2 is explicitly requested), read public catalog
+        // directly from the real R2 JSON files in vjemma-movies (NO sample/mock data).
+        if (forceR2 || d1Total === 0) {
           const r2Cat = await loadFullCatalogFromR2(env);
-          if (r2Cat.movies.length > d1Total || (forceR2 && r2Cat.movies.length > 0)) {
-            if (!forceR2 && r2Cat.movies.length > 0) {
-              const alreadyImported = await env.SETTINGS_KV.get('r2_catalog_imported_v1').catch(() => null);
-              if (!alreadyImported) {
-                const importTask = importLegacyR2CatalogIntoD1(env).catch(() => undefined);
-                if (ctx?.waitUntil) ctx.waitUntil(importTask);
-                else void importTask;
-              }
-            }
-
+          if (r2Cat.movies.length > 0 || (forceR2 && (r2Cat.seasons.length > 0 || r2Cat.banners.length > 0))) {
             const total = r2Cat.movies.length;
             const pageMovies = r2Cat.movies.slice(offset, offset + limit);
             const nextOffset = offset + pageMovies.length;
@@ -1405,8 +1454,8 @@ export default {
           {
             ...result,
             message: result.ok
-              ? `Imported ${result.imported.movies} movies, ${result.imported.seasons} seasons, ${result.imported.episodes} episodes, and ${result.imported.banners} banners from R2 into D1.`
-              : 'No catalog items found in the R2 JSON files. Check LEGACY_R2_WORKER_URL or bind vjemma-movies as LEGACY_R2_BUCKET.',
+              ? `Imported from ${result.bucket}: ${result.imported.movies} movies, ${result.imported.seasons} seasons, ${result.imported.episodes} episodes, ${result.imported.media} media, ${result.imported.notifications} notifications, ${result.imported.orders} orders, ${result.imported.paymentPlans} payment plans (integrations: ${result.imported.integrationsImported ? 'yes' : 'skipped'}, admin auth: ${result.imported.adminAuthImported ? 'yes' : 'kept existing'}).`
+              : `No backup items found in ${result.bucket}. Check R2 bucket binding or LEGACY_R2_WORKER_URL.`,
           },
           result.ok ? 200 : 404
         );
@@ -1641,7 +1690,7 @@ export default {
         const kv = await readIntegrationsFromKv(env);
         kv.r2 = {
           publicUrl: nextPub || kv.r2?.publicUrl || '',
-          bucketName: String(body.bucketName || 'vjemma-media').trim() || 'vjemma-media',
+          bucketName: String(body.bucketName || DEFAULT_R2_BUCKET_NAME).trim() || DEFAULT_R2_BUCKET_NAME,
         };
         await writeIntegrationsToKv(env, kv);
         return jsonResponse(req, env, {
@@ -1666,7 +1715,7 @@ export default {
         const testKey = `_healthcheck/${Date.now()}.txt`;
         await env.MEDIA_BUCKET.put(testKey, 'ok', { httpMetadata: { contentType: 'text/plain' } });
         await env.MEDIA_BUCKET.delete(testKey);
-        return jsonResponse(req, env, { ok: true, message: 'Connected to Cloudflare R2 bucket vjemma-media!' });
+        return jsonResponse(req, env, { ok: true, message: `Connected to Cloudflare R2 bucket ${DEFAULT_R2_BUCKET_NAME}!` });
       }
 
       if (path === '/api/admin/instapay-settings' && method === 'POST') {

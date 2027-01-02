@@ -100,10 +100,22 @@ export async function hashPassword(password: string): Promise<string> {
 export async function verifyPassword(password: string, stored: string): Promise<boolean> {
   if (!password || !stored) return false;
   const parts = stored.split('$');
-  if (parts.length !== 4 || parts[0] !== 'pbkdf2') return false;
-  const iterations = Number(parts[1]);
-  const salt = fromHex(parts[2]);
-  const expectedHex = parts[3];
+  let iterations = 100000;
+  let saltHex = '';
+  let expectedHex = '';
+  if (parts.length === 4 && parts[0] === 'pbkdf2') {
+    iterations = Number(parts[1]);
+    saltHex = parts[2];
+    expectedHex = parts[3];
+  } else if (parts.length === 3 && parts[0] === 'pbkdf2') {
+    // Legacy server/apiApp.ts format: pbkdf2$<saltHex>$<derivedHex> (100,000 iterations)
+    iterations = 100000;
+    saltHex = parts[1];
+    expectedHex = parts[2];
+  } else {
+    return false;
+  }
+  const salt = fromHex(saltHex);
   if (!Number.isFinite(iterations) || iterations < 10000 || !salt || !expectedHex) return false;
   const keyMat = await crypto.subtle.importKey('raw', encoder.encode(password), 'PBKDF2', false, [
     'deriveBits',
@@ -160,6 +172,71 @@ export async function decryptJsonFromKv<T>(raw: string | null, secret?: string):
   } catch {
     return null;
   }
+}
+
+export function isEncryptedR2Envelope(rawObj: unknown): rawObj is {
+  v: 1;
+  enc: 'aes-256-gcm';
+  storeEnc?: boolean;
+  iv: string;
+  tag: string;
+  data: string;
+} {
+  if (!rawObj || typeof rawObj !== 'object') return false;
+  const o = rawObj as Record<string, unknown>;
+  return (
+    o.v === 1 &&
+    o.enc === 'aes-256-gcm' &&
+    typeof o.iv === 'string' &&
+    typeof o.tag === 'string' &&
+    typeof o.data === 'string'
+  );
+}
+
+/**
+ * Decrypts legacy Node AES-256-GCM envelopes `{ v: 1, enc: 'aes-256-gcm', iv, tag, data }`
+ * using Web Crypto (which requires the 16-byte auth tag appended to the ciphertext).
+ */
+export async function decryptLegacyAesGcmEnvelope<T>(
+  rawObj: unknown,
+  keyMaterial: Uint8Array<ArrayBuffer>,
+  prefix: string
+): Promise<T | null> {
+  if (!isEncryptedR2Envelope(rawObj)) return null;
+  try {
+    const prefixBytes = encoder.encode(prefix);
+    const combinedKeyInput = new Uint8Array(new ArrayBuffer(prefixBytes.length + keyMaterial.length));
+    combinedKeyInput.set(prefixBytes, 0);
+    combinedKeyInput.set(keyMaterial, prefixBytes.length);
+
+    const keyHash = await crypto.subtle.digest('SHA-256', combinedKeyInput);
+    const cryptoKey = await crypto.subtle.importKey('raw', keyHash, { name: 'AES-GCM' }, false, [
+      'decrypt',
+    ]);
+
+    const iv = fromBase64(rawObj.iv);
+    const cipherBytes = fromBase64(rawObj.data);
+    const tagBytes = fromBase64(rawObj.tag);
+    const cipherWithTag = new Uint8Array(new ArrayBuffer(cipherBytes.length + tagBytes.length));
+    cipherWithTag.set(cipherBytes, 0);
+    cipherWithTag.set(tagBytes, cipherBytes.length);
+
+    const plainBuf = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv },
+      cryptoKey,
+      cipherWithTag
+    );
+    return JSON.parse(decoder.decode(plainBuf)) as T;
+  } catch {
+    return null;
+  }
+}
+
+export function utf8Bytes(str: string): Uint8Array<ArrayBuffer> {
+  const encoded = encoder.encode(str);
+  const copy = new Uint8Array(new ArrayBuffer(encoded.length));
+  copy.set(encoded);
+  return copy;
 }
 
 export function maskSecret(value?: string): string {
