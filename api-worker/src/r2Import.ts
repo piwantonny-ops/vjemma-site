@@ -291,6 +291,41 @@ async function readPrivateLegacyR2Doc<T = Record<string, unknown>>(
   return { data: unwrapped.data, source: res.source, encryptedLocked: unwrapped.encryptedLocked };
 }
 
+function extractMoviesFromDoc(rawDoc: unknown): Array<Record<string, unknown>> {
+  const docObj = rawDoc && typeof rawDoc === 'object' && !Array.isArray(rawDoc)
+    ? (rawDoc as Record<string, unknown>)
+    : null;
+  const rawMovies = Array.isArray(docObj?.items)
+    ? (docObj.items as unknown[])
+    : Array.isArray(docObj?.movies)
+      ? (docObj.movies as unknown[])
+      : Array.isArray(docObj?.data)
+        ? (docObj.data as unknown[])
+        : Array.isArray(rawDoc)
+          ? (rawDoc as unknown[])
+          : [];
+  const deletedMovieIds = new Set(
+    Array.isArray(docObj?.deletedIds)
+      ? (docObj.deletedIds as unknown[]).map((x) => String(x || '').trim()).filter(Boolean)
+      : []
+  );
+
+  return rawMovies
+    .map((m, i) => normalizeMovieFromR2(m, i))
+    .filter((m): m is Record<string, unknown> => Boolean(m && !deletedMovieIds.has(String(m.id))))
+    .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+}
+
+/**
+ * Lightweight read of ONLY vjemma_db_movies_v1.json to compare the real R2 movie count
+ * against D1 so partial D1 imports (e.g. 3 rows in D1 vs full R2 catalog) are always healed.
+ */
+export async function getR2MovieCount(env: Env): Promise<{ count: number; source: string | null }> {
+  const moviesDoc = await readLegacyR2Doc<unknown>(env, LEGACY_R2_KEYS.movies);
+  if (!moviesDoc.data) return { count: 0, source: null };
+  return { count: extractMoviesFromDoc(moviesDoc.data).length, source: moviesDoc.source };
+}
+
 /**
  * Loads the complete public catalog from the R2 JSON files in `vjemma-movies`
  * (NO sample/mock data, NO secrets or private rows).
@@ -324,23 +359,7 @@ export async function loadFullCatalogFromR2(env: Env): Promise<LoadedR2Catalog> 
         ? 'mixed'
         : (Array.from(usedSources)[0] as LoadedR2Catalog['source']);
 
-  const rawMovies = Array.isArray(moviesDoc.data?.items)
-    ? (moviesDoc.data?.items as unknown[])
-    : Array.isArray(moviesDoc.data?.movies)
-      ? (moviesDoc.data?.movies as unknown[])
-      : Array.isArray(moviesDoc.data)
-        ? (moviesDoc.data as unknown[])
-        : [];
-  const deletedMovieIds = new Set(
-    Array.isArray(moviesDoc.data?.deletedIds)
-      ? (moviesDoc.data?.deletedIds as unknown[]).map((x) => String(x || '').trim()).filter(Boolean)
-      : []
-  );
-
-  const movies = rawMovies
-    .map((m, i) => normalizeMovieFromR2(m, i))
-    .filter((m): m is Record<string, unknown> => Boolean(m && !deletedMovieIds.has(String(m.id))))
-    .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+  const movies = extractMoviesFromDoc(moviesDoc.data);
 
   const seasons = (Array.isArray(seriesDoc.data?.seasons) ? seriesDoc.data?.seasons : []).filter(
     (s): s is Record<string, unknown> => Boolean(s && typeof s === 'object')
@@ -430,16 +449,62 @@ export async function loadFullCatalogFromR2(env: Env): Promise<LoadedR2Catalog> 
 
 /**
  * Checks whether the Worker should run an automatic full R2 → D1 import on GET /api/catalog.
- * Runs without admin login when D1 is empty or has not yet completed the full import.
+ * Runs without admin login whenever:
+ *   1. D1 is empty (0 movies), OR
+ *   2. D1 movie count is LESS than R2 vjemma_db_movies_v1.json count (never skips just because D1 has 3 rows!), OR
+ *   3. The full import marker is missing in D1 app_meta.
  */
-export async function shouldAutoImportFromR2(env: Env, d1MovieCount: number): Promise<boolean> {
+export async function shouldAutoImportFromR2(
+  env: Env,
+  d1MovieCount: number,
+  r2MovieCount = 0
+): Promise<boolean> {
   if (d1MovieCount === 0) return true;
+  if (r2MovieCount > d1MovieCount) return true;
   const marker = await env.DB.prepare(
     `SELECT value FROM app_meta WHERE key = 'r2_full_import_v1' LIMIT 1`
   )
     .first<{ value: string }>()
     .catch(() => null);
   return !marker?.value;
+}
+
+/**
+ * Executes D1 statements per table group in chunks of 25 with row-level fallback on error
+ * so a single bad row in one table never blocks movies or any other backup from importing.
+ */
+async function executeD1GroupResilient(
+  env: Env,
+  groupName: string,
+  stmts: ReturnType<Env['DB']['prepare']>[],
+  warnings: string[]
+): Promise<number> {
+  if (stmts.length === 0) return 0;
+  let succeeded = 0;
+  let failed = 0;
+  let firstError = '';
+  for (let i = 0; i < stmts.length; i += 25) {
+    const chunk = stmts.slice(i, i + 25);
+    try {
+      await env.DB.batch(chunk);
+      succeeded += chunk.length;
+    } catch (batchErr) {
+      if (!firstError) firstError = batchErr instanceof Error ? batchErr.message : String(batchErr);
+      for (const stmt of chunk) {
+        try {
+          await stmt.run();
+          succeeded++;
+        } catch (rowErr) {
+          failed++;
+          if (!firstError) firstError = rowErr instanceof Error ? rowErr.message : String(rowErr);
+        }
+      }
+    }
+  }
+  if (failed > 0) {
+    warnings.push(`${groupName}: ${failed} row(s) skipped (${firstError.slice(0, 120)})`);
+  }
+  return succeeded;
 }
 
 /**
@@ -485,13 +550,25 @@ export async function importLegacyR2CatalogIntoD1(env: Env): Promise<ImportR2Res
     ),
   ]);
 
-  const stmts: ReturnType<Env['DB']['prepare']>[] = [];
+  const movieStmts: ReturnType<Env['DB']['prepare']>[] = [];
+  const seriesStmts: ReturnType<Env['DB']['prepare']>[] = [];
+  const bannerStmts: ReturnType<Env['DB']['prepare']>[] = [];
+  const liveTvStmts: ReturnType<Env['DB']['prepare']>[] = [];
+  const mediaStmts: ReturnType<Env['DB']['prepare']>[] = [];
+  const socialStmts: ReturnType<Env['DB']['prepare']>[] = [];
+  const requestStmts: ReturnType<Env['DB']['prepare']>[] = [];
+  const notifStmts: ReturnType<Env['DB']['prepare']>[] = [];
+  const statsStmts: ReturnType<Env['DB']['prepare']>[] = [];
+  const orderStmts: ReturnType<Env['DB']['prepare']>[] = [];
+  const paymentStmts: ReturnType<Env['DB']['prepare']>[] = [];
+  const userStmts: ReturnType<Env['DB']['prepare']>[] = [];
+  const metaStmts: ReturnType<Env['DB']['prepare']>[] = [];
 
   // 1. Movies
   catalog.movies.forEach((m, i) => {
     const id = String(m.id || '').trim();
     if (!id) return;
-    stmts.push(
+    movieStmts.push(
       env.DB.prepare(
         `INSERT INTO movies (id, category, genre, data, sort_order, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, datetime('now'), datetime('now'))
@@ -509,7 +586,7 @@ export async function importLegacyR2CatalogIntoD1(env: Env): Promise<ImportR2Res
   catalog.seasons.forEach((s, i) => {
     const id = String(s.id || `season_${i}`).trim();
     if (!id) return;
-    stmts.push(
+    seriesStmts.push(
       env.DB.prepare(
         `INSERT OR REPLACE INTO series (id, kind, parent_id, data, sort_order, updated_at)
          VALUES (?, 'season', '', ?, ?, datetime('now'))`
@@ -519,7 +596,7 @@ export async function importLegacyR2CatalogIntoD1(env: Env): Promise<ImportR2Res
   catalog.episodes.forEach((ep, i) => {
     const id = String(ep.id || `ep_${i}`).trim();
     if (!id) return;
-    stmts.push(
+    seriesStmts.push(
       env.DB.prepare(
         `INSERT OR REPLACE INTO series (id, kind, parent_id, data, sort_order, updated_at)
          VALUES (?, 'episode', ?, ?, ?, datetime('now'))`
@@ -530,7 +607,7 @@ export async function importLegacyR2CatalogIntoD1(env: Env): Promise<ImportR2Res
   // 3. Banners, Live TV, and Media table
   catalog.banners.forEach((b, i) => {
     const id = String(b.id || `ban_${i}`).trim();
-    stmts.push(
+    bannerStmts.push(
       env.DB.prepare(
         `INSERT OR REPLACE INTO banners (id, data, sort_order, updated_at)
          VALUES (?, ?, ?, datetime('now'))`
@@ -539,7 +616,7 @@ export async function importLegacyR2CatalogIntoD1(env: Env): Promise<ImportR2Res
   });
   catalog.liveTvChannels.forEach((c, i) => {
     const id = String(c.id || `tv_${i}`).trim();
-    stmts.push(
+    liveTvStmts.push(
       env.DB.prepare(
         `INSERT OR REPLACE INTO live_tv (id, data, sort_order, updated_at)
          VALUES (?, ?, ?, datetime('now'))`
@@ -562,7 +639,7 @@ export async function importLegacyR2CatalogIntoD1(env: Env): Promise<ImportR2Res
     seenMedia.add(clean);
     const fileName = decodeURIComponent(clean.split('?')[0].split('/').pop() || titleHint || folder);
     const mediaKey = (explicitKey && explicitKey.trim()) || `r2_import/${folder}/${fileName}`.slice(0, 220);
-    stmts.push(
+    mediaStmts.push(
       env.DB.prepare(
         `INSERT OR IGNORE INTO media (key, folder, file_name, content_type, size, public_url, uploaded_by)
          VALUES (?, ?, ?, ?, ?, ?, 'r2-import')`
@@ -602,7 +679,7 @@ export async function importLegacyR2CatalogIntoD1(env: Env): Promise<ImportR2Res
 
   // 4. Likes, comments, requests, notifications, download stats
   for (const [id, val] of Object.entries(catalog.likes)) {
-    stmts.push(
+    socialStmts.push(
       env.DB.prepare(
         `INSERT OR REPLACE INTO social_likes (item_id, data, updated_at) VALUES (?, ?, datetime('now'))`
       ).bind(id, JSON.stringify(val))
@@ -612,7 +689,7 @@ export async function importLegacyR2CatalogIntoD1(env: Env): Promise<ImportR2Res
   for (const [itemId, list] of Object.entries(catalog.comments)) {
     for (const c of list) {
       const cid = String(c.id || `cmt_${itemId}_${commentCount}`);
-      stmts.push(
+      socialStmts.push(
         env.DB.prepare(
           `INSERT OR REPLACE INTO comments (id, item_id, user_id, data) VALUES (?, ?, '', ?)`
         ).bind(cid, itemId, JSON.stringify(c))
@@ -623,7 +700,7 @@ export async function importLegacyR2CatalogIntoD1(env: Env): Promise<ImportR2Res
   for (const r of catalog.requests) {
     const id = String(r.id || '').trim();
     if (!id) continue;
-    stmts.push(
+    requestStmts.push(
       env.DB.prepare(
         `INSERT OR REPLACE INTO movie_requests (id, data, updated_at) VALUES (?, ?, datetime('now'))`
       ).bind(id, JSON.stringify(r))
@@ -632,7 +709,7 @@ export async function importLegacyR2CatalogIntoD1(env: Env): Promise<ImportR2Res
   for (const n of catalog.notifications) {
     const id = String(n.id || '').trim();
     if (!id) continue;
-    stmts.push(
+    notifStmts.push(
       env.DB.prepare(`INSERT OR REPLACE INTO notifications (id, data) VALUES (?, ?)`).bind(
         id,
         JSON.stringify(n)
@@ -640,7 +717,7 @@ export async function importLegacyR2CatalogIntoD1(env: Env): Promise<ImportR2Res
     );
   }
   for (const [itemId, count] of Object.entries(catalog.downloadCounts)) {
-    stmts.push(
+    statsStmts.push(
       env.DB.prepare(
         `INSERT OR REPLACE INTO download_stats (item_id, count, updated_at) VALUES (?, ?, datetime('now'))`
       ).bind(itemId, count)
@@ -703,7 +780,7 @@ export async function importLegacyR2CatalogIntoD1(env: Env): Promise<ImportR2Res
             ? createdAtRaw.trim()
             : new Date().toISOString();
 
-      stmts.push(
+      orderStmts.push(
         env.DB.prepare(
           `INSERT OR IGNORE INTO orders
              (id, user_id, client_name, client_phone, email, plan, amount, days, method, provider, provider_ref, status, expiry, created_at, updated_at)
@@ -728,7 +805,7 @@ export async function importLegacyR2CatalogIntoD1(env: Env): Promise<ImportR2Res
       ordersCount++;
 
       if (status === 'approved' || status === 'blocked') {
-        stmts.push(
+        paymentStmts.push(
           env.DB.prepare(
             `INSERT OR IGNORE INTO payments
                (id, order_id, provider, external_ref, merchant_ref, amount, currency, status, raw_event, created_at, updated_at)
@@ -776,7 +853,7 @@ export async function importLegacyR2CatalogIntoD1(env: Env): Promise<ImportR2Res
       : 0;
 
   if (importedPlans) {
-    stmts.push(
+    metaStmts.push(
       env.DB.prepare(
         `INSERT OR REPLACE INTO app_meta (key, value, updated_at) VALUES ('payment_plans_v1', ?, datetime('now'))`
       ).bind(JSON.stringify(importedPlans))
@@ -804,7 +881,7 @@ export async function importLegacyR2CatalogIntoD1(env: Env): Promise<ImportR2Res
         if (email && !adminFromUsersEmail) adminFromUsersEmail = email;
         if (phone && !adminFromUsersPhone) adminFromUsersPhone = phone;
       }
-      stmts.push(
+      userStmts.push(
         env.DB.prepare(
           `INSERT OR IGNORE INTO users
              (id, role, name, email, phone, password_hash, status, subscribed, plan, expiry, created_at, updated_at)
@@ -827,10 +904,20 @@ export async function importLegacyR2CatalogIntoD1(env: Env): Promise<ImportR2Res
     }
   }
 
-  // Batch execute all D1 writes in chunks of 40 statements
-  for (let i = 0; i < stmts.length; i += 40) {
-    await env.DB.batch(stmts.slice(i, i + 40));
-  }
+  // Execute per table group so one bad row never blocks movies or any other backup
+  const moviesWritten = await executeD1GroupResilient(env, 'movies', movieStmts, warnings);
+  await executeD1GroupResilient(env, 'series', seriesStmts, warnings);
+  await executeD1GroupResilient(env, 'banners', bannerStmts, warnings);
+  await executeD1GroupResilient(env, 'live_tv', liveTvStmts, warnings);
+  await executeD1GroupResilient(env, 'media', mediaStmts, warnings);
+  await executeD1GroupResilient(env, 'social', socialStmts, warnings);
+  await executeD1GroupResilient(env, 'movie_requests', requestStmts, warnings);
+  await executeD1GroupResilient(env, 'notifications', notifStmts, warnings);
+  await executeD1GroupResilient(env, 'download_stats', statsStmts, warnings);
+  await executeD1GroupResilient(env, 'orders', orderStmts, warnings);
+  await executeD1GroupResilient(env, 'payments', paymentStmts, warnings);
+  await executeD1GroupResilient(env, 'users', userStmts, warnings);
+  await executeD1GroupResilient(env, 'app_meta', metaStmts, warnings);
 
   // Merge site_settings_v1 + paymentPlans into KV (never overwrite newer KV keys)
   let settingsSaved = false;
@@ -1023,7 +1110,7 @@ export async function importLegacyR2CatalogIntoD1(env: Env): Promise<ImportR2Res
     integrationsImported ||
     adminAuthImported;
 
-  if (hasAnyCatalogData) {
+  if (hasAnyCatalogData && moviesWritten >= catalog.movies.length) {
     await env.DB.batch([
       env.DB.prepare(
         `INSERT OR REPLACE INTO app_meta (key, value, updated_at) VALUES ('catalog_updated_at', ?, datetime('now'))`
@@ -1038,7 +1125,8 @@ export async function importLegacyR2CatalogIntoD1(env: Env): Promise<ImportR2Res
           at: importedAt,
           bucket: DEFAULT_R2_BUCKET_NAME,
           source: catalog.source,
-          movies: catalog.movies.length,
+          movies: moviesWritten,
+          r2Movies: catalog.movies.length,
           seasons: catalog.seasons.length,
           episodes: catalog.episodes.length,
           banners: catalog.banners.length,
@@ -1056,7 +1144,7 @@ export async function importLegacyR2CatalogIntoD1(env: Env): Promise<ImportR2Res
       JSON.stringify({
         at: importedAt,
         bucket: DEFAULT_R2_BUCKET_NAME,
-        movies: catalog.movies.length,
+        movies: moviesWritten,
         source: catalog.source,
       })
     );
@@ -1067,7 +1155,7 @@ export async function importLegacyR2CatalogIntoD1(env: Env): Promise<ImportR2Res
     bucket: DEFAULT_R2_BUCKET_NAME,
     source: catalog.source,
     imported: {
-      movies: catalog.movies.length,
+      movies: moviesWritten,
       seasons: catalog.seasons.length,
       episodes: catalog.episodes.length,
       banners: catalog.banners.length,

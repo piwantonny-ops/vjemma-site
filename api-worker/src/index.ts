@@ -27,6 +27,8 @@ import {
 } from './payments';
 import {
   DEFAULT_R2_BUCKET_NAME,
+  type ImportR2Result,
+  getR2MovieCount,
   importLegacyR2CatalogIntoD1,
   loadFullCatalogFromR2,
   normalizeMovieFromR2,
@@ -34,8 +36,8 @@ import {
 } from './r2Import';
 
 // Single-flight guard prevents duplicate concurrent auto-imports on cold start
-let activeAutoImport: Promise<unknown> | null = null;
-function runAutoImportOnce(env: Env): Promise<unknown> {
+let activeAutoImport: Promise<ImportR2Result> | null = null;
+function runAutoImportOnce(env: Env): Promise<ImportR2Result> {
   if (!activeAutoImport) {
     activeAutoImport = importLegacyR2CatalogIntoD1(env).finally(() => {
       activeAutoImport = null;
@@ -634,6 +636,7 @@ export default {
         } catch {
           schemaReady = false;
         }
+        const r2Info = await getR2MovieCount(env).catch(() => ({ count: 0, source: null }));
         return jsonResponse(req, env, {
           ok: true,
           service: 'vjemma-site2-api',
@@ -641,6 +644,9 @@ export default {
           storage: { d1: schemaReady, r2: Boolean(env.MEDIA_BUCKET), kv: Boolean(env.SETTINGS_KV) },
           schemaReady,
           movieCount,
+          r2MovieCount: r2Info.count,
+          r2Source: r2Info.source,
+          outOfSync: r2Info.count > movieCount,
           seriesCount,
           mediaCount,
           notificationCount,
@@ -1297,35 +1303,68 @@ export default {
         const offset = Math.max(0, Number(url.searchParams.get('offset') || 0));
         const includeMeta = url.searchParams.get('includeMeta') !== '0' && path === '/api/catalog';
         const forceR2 = url.searchParams.get('source') === 'r2';
+        const forceImportParam = (url.searchParams.get('force_import') || '').trim().toLowerCase();
+        const forceImport =
+          forceImportParam === '1' || forceImportParam === 'true' || forceImportParam === 'yes';
 
         let totalRow = await env.DB.prepare(`SELECT COUNT(*) as cnt FROM movies`)
           .first<{ cnt: number }>()
           .catch(() => ({ cnt: 0 }));
-        let d1Total = Number(totalRow?.cnt || 0);
+        const d1Before = Number(totalRow?.cnt || 0);
+        let d1Total = d1Before;
 
-        // Auto-import ALL R2 backups (movies, series, media, notifications, payments/plans,
-        // integrations, admin auth, users) into D1 + KV automatically when D1 is empty —
-        // NO admin login required. Private rows/secrets are never returned publicly.
-        const needsAutoImport = !forceR2 && (await shouldAutoImportFromR2(env, d1Total));
+        // Always compare D1 movie count against the live R2 vjemma_db_movies_v1.json count
+        // so partial D1 states (e.g. D1 has 3 rows while R2 has the full catalog) ALWAYS trigger
+        // a full non-destructive import/merge of ALL R2 backups without requiring admin login.
+        const r2CountInfo = await getR2MovieCount(env).catch(() => ({ count: 0, source: null }));
+        const needsAutoImport =
+          forceImport ||
+          (!forceR2 && (await shouldAutoImportFromR2(env, d1Total, r2CountInfo.count)));
+
+        let importReport: Record<string, unknown> | undefined;
         if (needsAutoImport) {
           try {
-            await runAutoImportOnce(env);
+            const importRes = await runAutoImportOnce(env);
             totalRow = await env.DB.prepare(`SELECT COUNT(*) as cnt FROM movies`)
               .first<{ cnt: number }>()
               .catch(() => ({ cnt: 0 }));
             d1Total = Number(totalRow?.cnt || 0);
-          } catch {
+            if (forceImport) {
+              importReport = {
+                ran: true,
+                ok: importRes.ok,
+                bucket: importRes.bucket,
+                source: importRes.source,
+                d1MovieCountBefore: d1Before,
+                r2MovieCount: r2CountInfo.count,
+                d1MovieCountAfter: d1Total,
+                imported: importRes.imported,
+                warnings: importRes.warnings,
+              };
+            }
+          } catch (err) {
+            if (forceImport) {
+              importReport = {
+                ran: true,
+                ok: false,
+                bucket: DEFAULT_R2_BUCKET_NAME,
+                d1MovieCountBefore: d1Before,
+                r2MovieCount: r2CountInfo.count,
+                d1MovieCountAfter: d1Total,
+                error: err instanceof Error ? err.message : String(err),
+              };
+            }
             // Fall through to direct public R2 read below so users still get the real catalog
           }
         }
 
         const versionInfo = await getCatalogVersionInfo(env).catch(() => ({ version: 1, updatedAt: 0 }));
 
-        // If D1 is still empty (or source=r2 is explicitly requested), read public catalog
-        // directly from the real R2 JSON files in vjemma-movies (NO sample/mock data).
-        if (forceR2 || d1Total === 0) {
+        // If D1 is still behind R2 (or empty, or source=r2 is explicitly requested), read public
+        // catalog directly from the real R2 JSON files in vjemma-movies (NO sample/mock data).
+        if (forceR2 || d1Total === 0 || r2CountInfo.count > d1Total) {
           const r2Cat = await loadFullCatalogFromR2(env);
-          if (r2Cat.movies.length > 0 || (forceR2 && (r2Cat.seasons.length > 0 || r2Cat.banners.length > 0))) {
+          if (r2Cat.movies.length > d1Total || (forceR2 && (r2Cat.seasons.length > 0 || r2Cat.banners.length > 0))) {
             const total = r2Cat.movies.length;
             const pageMovies = r2Cat.movies.slice(offset, offset + limit);
             const nextOffset = offset + pageMovies.length;
@@ -1336,6 +1375,7 @@ export default {
                 source: r2Cat.source,
                 movies: pageMovies,
                 pagination: { total, hasMore: nextOffset < total, nextOffset },
+                ...(importReport ? { importReport } : {}),
                 ...versionInfo,
               });
             }
@@ -1362,6 +1402,7 @@ export default {
               downloadCounts: r2Cat.downloadCounts,
               settings: mergedSettings,
               pagination: { total, hasMore: nextOffset < total, nextOffset },
+              ...(importReport ? { importReport } : {}),
               ...versionInfo,
             });
           }
@@ -1385,6 +1426,7 @@ export default {
             source: 'd1',
             movies,
             pagination: { total, hasMore: nextOffset < total, nextOffset },
+            ...(importReport ? { importReport } : {}),
             ...versionInfo,
           });
         }
@@ -1440,6 +1482,7 @@ export default {
           downloadCounts,
           settings: safeJsonParse(settingsRaw, {}),
           pagination: { total, hasMore: nextOffset < total, nextOffset },
+          ...(importReport ? { importReport } : {}),
           ...versionInfo,
         });
       }
