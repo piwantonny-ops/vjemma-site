@@ -8,7 +8,7 @@ enabled = true
 # Permanent Database — Cloudflare D1 (users, sessions, movies, series, orders, payments, history)
 [[d1_databases]]
 binding = "DB"
-database_name = "vjemma-db"
+database_name = "vjemmadb"
 database_id = "84039ed6-76fa-44ee-8c5d-76479acc20d2"
 
 # Permanent Media Storage — Cloudflare R2 (movies, videos, posters, banners, audio)
