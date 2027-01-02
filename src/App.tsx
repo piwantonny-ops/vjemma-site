@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Film, Home, Radio, Search, Tv, User } from 'lucide-react';
+import { apiUrl } from './apiBase';
 import { AdminPanel } from './components/AdminPanel';
 import { FloatingCommunityPill } from './components/CommunityHub';
 import {
@@ -630,7 +631,7 @@ export default function App() {
     const connectSse = () => {
       if (closed || typeof EventSource === 'undefined') return;
       try {
-        es = new EventSource('/api/live');
+        es = new EventSource(apiUrl('/api/live'));
         const handleSsePayload = (raw: string, fallbackType?: 'CONNECTED' | 'DATA_UPDATED') => {
           try {
             const payload = JSON.parse(raw || '{}') as {

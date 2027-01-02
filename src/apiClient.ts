@@ -1,3 +1,4 @@
+import { apiUrl } from './apiBase';
 import { setR2UploadAuthToken } from './r2Upload';
 import {
   BRAND_LOGO_URL,
@@ -61,7 +62,7 @@ export function logoutAuthSession(): void {
   setR2UploadAuthToken(null);
   clearStoredAuth();
   if (typeof fetch === 'function') {
-    fetch('/api/logout', {
+    fetch(apiUrl('/api/logout'), {
       method: 'POST',
       credentials: 'include',
       cache: 'no-store',
@@ -133,7 +134,7 @@ export async function apiFetch(
   if (tok && !headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${tok}`);
   }
-  const res = await fetch(input, {
+  const res = await fetch(apiUrl(input), {
     ...init,
     credentials: 'include',
     cache: 'no-store',
@@ -177,7 +178,7 @@ export async function fetchCurrentMe(): Promise<{
 }> {
   const tok = getActiveBearerToken();
   try {
-    const res = await apiFetch('/api/me', { method: 'GET' }, { skipUnauthorizedRedirect: true });
+    const res = await apiFetch(apiUrl('/api/me'), { method: 'GET' }, { skipUnauthorizedRedirect: true });
     const data = (await res.json().catch(() => ({}))) as {
       ok?: boolean;
       token?: string;
@@ -256,7 +257,7 @@ export async function checkAdminServerStatus(): Promise<{
   authenticated: boolean;
 }> {
   try {
-    const res = await fetch('/api/admin/status', {
+    const res = await fetch(apiUrl('/api/admin/status'), {
       method: 'GET',
       credentials: 'include',
       cache: 'no-store',
@@ -334,7 +335,7 @@ export async function loginAdmin(
 
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const res = await fetch('/api/admin-login', {
+      const res = await fetch(apiUrl('/api/admin-login'), {
         method: 'POST',
         credentials: 'include',
         headers: {
@@ -445,7 +446,7 @@ export async function loginCustomer(
 
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const res = await fetch('/api/customer-login', {
+      const res = await fetch(apiUrl('/api/customer-login'), {
         method: 'POST',
         credentials: 'include',
         headers: {
@@ -533,7 +534,7 @@ export async function updateAdminPassword(
   newPassword: string
 ): Promise<{ ok: boolean; error?: string }> {
   try {
-    const res = await fetch('/api/admin/password', {
+    const res = await fetch(apiUrl('/api/admin/password'), {
       method: 'POST',
       credentials: 'include',
       headers: authHeaders(),
@@ -676,7 +677,7 @@ export async function fetchAppVersion(): Promise<{
   buildId?: string;
 }> {
   try {
-    const res = await fetch(`/api/version?t=${Date.now()}`, {
+    const res = await fetch(apiUrl(`/api/version?t=${Date.now()}`), {
       method: 'GET',
       cache: 'no-store',
       headers: { 'Cache-Control': 'no-cache, no-store' },
@@ -720,7 +721,7 @@ export async function requestPresignedDownloadUrl(
     if (!/^https?:\/\//i.test(videoUrlOrKey)) {
       params.set('key', videoUrlOrKey);
     }
-    const res = await apiFetch(`/api/download-url?${params.toString()}`, {
+    const res = await apiFetch(apiUrl(`/api/download-url?${params.toString()}`), {
       method: 'GET',
     });
     const data = (await res.json().catch(() => ({}))) as {
@@ -861,7 +862,7 @@ async function fetchCatalogFromApiFallback(url: string): Promise<{
 
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const res = await fetch(url, {
+      const res = await fetch(apiUrl(url), {
         method: 'GET',
         credentials: 'include',
         cache: 'no-store',
@@ -942,7 +943,7 @@ export async function fetchPublicCatalog(
   });
   if (options.version) params.set('v', String(options.version));
 
-  const apiRes = await fetchCatalogFromApiFallback(`/api/catalog?${params.toString()}`);
+  const apiRes = await fetchCatalogFromApiFallback(apiUrl(`/api/catalog?${params.toString()}`));
   if (apiRes.ok && apiRes.data) {
     data = apiRes.data;
   } else {
@@ -1042,7 +1043,7 @@ export async function fetchMoreMovies(
     includeMeta: '0',
     t: String(Date.now()),
   });
-  const result = await fetchCatalogFromApiFallback(`/api/catalog?${params.toString()}`);
+  const result = await fetchCatalogFromApiFallback(apiUrl(`/api/catalog?${params.toString()}`));
   if (!result.ok || !result.data) {
     return {
       ok: false,
@@ -1208,7 +1209,7 @@ export async function syncStateChangesToServer(
 
   catalogSyncQueue = catalogSyncQueue.then(async () => {
     try {
-      const res = await apiFetch('/api/catalog/sync', {
+      const res = await apiFetch(apiUrl('/api/catalog/sync'), {
         method: 'POST',
         headers: authHeaders(),
         body: JSON.stringify(payload),
@@ -1291,7 +1292,7 @@ async function fetchPaymentApi<T>(
 
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const res = await fetch(url, {
+      const res = await fetch(apiUrl(url), {
         ...init,
         credentials: 'include',
         cache: 'no-store',
@@ -1372,8 +1373,7 @@ export async function fetchPaymentRequests(lookup?: {
   }
 
   const params = new URLSearchParams({ t: String(Date.now()) });
-  const res = await fetchPaymentApi<{ rows?: PaymentRequestRecord[] }>(
-    `/api/payment-requests?${params.toString()}`,
+  const res = await fetchPaymentApi<{ rows?: PaymentRequestRecord[] }>(apiUrl(`/api/payment-requests?${params.toString()}`),
     {
       method: 'GET',
       headers: tok ? { Authorization: `Bearer ${tok}` } : {},
@@ -1438,8 +1438,7 @@ export async function insertPaymentRequest(input: {
   const res = await fetchPaymentApi<{
     ref?: string;
     row?: PaymentRequestRecord;
-  }>(
-    '/api/payment-requests',
+  }>(apiUrl('/api/payment-requests'),
     {
       method: 'POST',
       headers: authHeaders(),
@@ -1515,8 +1514,7 @@ export async function checkPaymentStatusByPhoneAndRef(
     };
     payment?: PaymentRequestRecord;
     error?: string;
-  }>(
-    `/api/payment-requests/status?${params.toString()}`,
+  }>(apiUrl(`/api/payment-requests/status?${params.toString()}`),
     { method: 'GET' },
     'Could not check payment status'
   );
@@ -1595,8 +1593,7 @@ export async function updatePaymentRequest(
     method: string;
   }>
 ): Promise<{ ok: boolean; status?: number; user?: UserAccount; error?: string }> {
-  const res = await fetchPaymentApi<{ row?: PaymentRequestRecord }>(
-    `/api/payment-requests/${encodeURIComponent(id)}`,
+  const res = await fetchPaymentApi<{ row?: PaymentRequestRecord }>(apiUrl(`/api/payment-requests/${encodeURIComponent(id)}`),
     {
       method: 'PATCH',
       headers: authHeaders(),
@@ -1618,8 +1615,7 @@ export async function updatePaymentRequest(
 export async function deletePaymentRequest(
   id: string
 ): Promise<{ ok: boolean; status?: number; error?: string }> {
-  const res = await fetchPaymentApi<{ ok?: boolean }>(
-    `/api/payment-requests/${encodeURIComponent(id)}`,
+  const res = await fetchPaymentApi<{ ok?: boolean }>(apiUrl(`/api/payment-requests/${encodeURIComponent(id)}`),
     {
       method: 'DELETE',
       headers: authHeaders(),
@@ -1698,7 +1694,7 @@ export async function fetchAdminIntegrations(): Promise<{
   error?: string;
 }> {
   try {
-    const res = await apiFetch('/api/admin/integrations', {
+    const res = await apiFetch(apiUrl('/api/admin/integrations'), {
       method: 'GET',
       headers: authHeaders(),
     });
@@ -1734,7 +1730,7 @@ export async function saveR2S3Settings(input: {
   publicUrl: string;
 }): Promise<{ ok: boolean; message?: string; data?: AdminIntegrationsView; error?: string }> {
   try {
-    const res = await fetch('/api/admin/r2-settings', {
+    const res = await fetch(apiUrl('/api/admin/r2-settings'), {
       method: 'POST',
       credentials: 'include',
       headers: authHeaders(),
@@ -1783,7 +1779,7 @@ export async function testR2S3Settings(input: {
   error?: string;
 }> {
   try {
-    const res = await fetch('/api/admin/r2-test', {
+    const res = await fetch(apiUrl('/api/admin/r2-test'), {
       method: 'POST',
       credentials: 'include',
       headers: authHeaders(),
@@ -1829,7 +1825,7 @@ export async function saveInstaPaySettings(input: {
   mode: 'test' | 'live';
 }): Promise<{ ok: boolean; message?: string; data?: AdminIntegrationsView; error?: string }> {
   try {
-    const res = await fetch('/api/admin/instapay-settings', {
+    const res = await fetch(apiUrl('/api/admin/instapay-settings'), {
       method: 'POST',
       credentials: 'include',
       headers: authHeaders(),
@@ -1882,7 +1878,7 @@ export async function testInstaPaySettings(input: {
   error?: string;
 }> {
   try {
-    const res = await fetch('/api/admin/instapay-test', {
+    const res = await fetch(apiUrl('/api/admin/instapay-test'), {
       method: 'POST',
       credentials: 'include',
       headers: authHeaders(),
@@ -1931,7 +1927,7 @@ export async function saveGosentePaySettings(input: {
   mode: 'test' | 'live';
 }): Promise<{ ok: boolean; message?: string; data?: AdminIntegrationsView; error?: string }> {
   try {
-    const res = await fetch('/api/admin/gosentepay-settings', {
+    const res = await fetch(apiUrl('/api/admin/gosentepay-settings'), {
       method: 'POST',
       credentials: 'include',
       headers: authHeaders(),
@@ -1982,7 +1978,7 @@ export async function testGosentePaySettings(input: {
   error?: string;
 }> {
   try {
-    const res = await fetch('/api/admin/gosentepay-test', {
+    const res = await fetch(apiUrl('/api/admin/gosentepay-test'), {
       method: 'POST',
       credentials: 'include',
       headers: authHeaders(),
@@ -2038,7 +2034,7 @@ export async function initiateGosentePayDeposit(input: {
   error?: string;
 }> {
   try {
-    const res = await fetch('/api/gosentepay/deposit', {
+    const res = await fetch(apiUrl('/api/gosentepay/deposit'), {
       method: 'POST',
       credentials: 'include',
       headers: {
@@ -2099,7 +2095,7 @@ export async function initiateInstaPayPayment(input: {
   error?: string;
 }> {
   try {
-    const res = await fetch('/api/instapay/initiate', {
+    const res = await fetch(apiUrl('/api/instapay/initiate'), {
       method: 'POST',
       credentials: 'include',
       headers: {
@@ -2147,7 +2143,7 @@ export async function initiateInstaPayPayment(input: {
 export async function fetchWatchProgress(mediaKey: string): Promise<number> {
   if (!mediaKey) return 0;
   try {
-    const res = await fetch(`/api/watch-progress?mediaKey=${encodeURIComponent(mediaKey)}`, {
+    const res = await fetch(apiUrl(`/api/watch-progress?mediaKey=${encodeURIComponent(mediaKey)}`), {
       method: 'GET',
       credentials: 'include',
       cache: 'no-store',
@@ -2162,7 +2158,7 @@ export async function fetchWatchProgress(mediaKey: string): Promise<number> {
 
 export async function fetchWatchProgressList(): Promise<WatchProgressEntry[]> {
   try {
-    const res = await fetch('/api/watch-progress/list', {
+    const res = await fetch(apiUrl('/api/watch-progress/list'), {
       method: 'GET',
       credentials: 'include',
       cache: 'no-store',
@@ -2191,7 +2187,7 @@ export async function saveWatchProgress(
 ): Promise<void> {
   if (!mediaKey || !Number.isFinite(timeSec) || timeSec < 0) return;
   try {
-    await fetch('/api/watch-progress', {
+    await fetch(apiUrl('/api/watch-progress'), {
       method: 'POST',
       credentials: 'include',
       cache: 'no-store',
@@ -2205,7 +2201,7 @@ export async function saveWatchProgress(
 
 export async function fetchMyListApi(): Promise<string[]> {
   try {
-    const res = await fetch('/api/my-list', {
+    const res = await fetch(apiUrl('/api/my-list'), {
       method: 'GET',
       credentials: 'include',
       cache: 'no-store',
@@ -2225,7 +2221,7 @@ export async function toggleMyListApi(itemId: string): Promise<{
   error?: string;
 }> {
   try {
-    const res = await fetch('/api/my-list/toggle', {
+    const res = await fetch(apiUrl('/api/my-list/toggle'), {
       method: 'POST',
       credentials: 'include',
       cache: 'no-store',
@@ -2262,7 +2258,7 @@ export async function postCommentApi(
   error?: string;
 }> {
   try {
-    const res = await fetch('/api/comments', {
+    const res = await fetch(apiUrl('/api/comments'), {
       method: 'POST',
       credentials: 'include',
       cache: 'no-store',
@@ -2290,7 +2286,7 @@ export async function toggleCommentLikeApi(
   index?: number
 ): Promise<{ ok: boolean; comments?: CommentItem[]; error?: string }> {
   try {
-    const res = await fetch('/api/comments/like', {
+    const res = await fetch(apiUrl('/api/comments/like'), {
       method: 'POST',
       credentials: 'include',
       cache: 'no-store',
@@ -2317,7 +2313,7 @@ export async function adminDeleteCommentApi(
   index?: number
 ): Promise<{ ok: boolean; comments?: CommentItem[]; error?: string }> {
   try {
-    const res = await apiFetch('/api/comments', {
+    const res = await apiFetch(apiUrl('/api/comments'), {
       method: 'DELETE',
       headers: authHeaders(),
       body: JSON.stringify({ itemId, commentId, index }),
@@ -2338,7 +2334,7 @@ export async function adminDeleteCommentApi(
 
 export async function fetchMovieRequestsApi(): Promise<MovieRequestItem[]> {
   try {
-    const res = await fetch('/api/requests', {
+    const res = await fetch(apiUrl('/api/requests'), {
       method: 'GET',
       credentials: 'include',
       cache: 'no-store',
@@ -2357,7 +2353,7 @@ export async function createMovieRequestApi(
   requesterName: string
 ): Promise<{ ok: boolean; requests?: MovieRequestItem[]; error?: string }> {
   try {
-    const res = await fetch('/api/requests', {
+    const res = await fetch(apiUrl('/api/requests'), {
       method: 'POST',
       credentials: 'include',
       cache: 'no-store',
@@ -2382,7 +2378,7 @@ export async function toggleMovieRequestLikeApi(
   id: string
 ): Promise<{ ok: boolean; requests?: MovieRequestItem[]; error?: string }> {
   try {
-    const res = await fetch(`/api/requests/${encodeURIComponent(id)}/like`, {
+    const res = await fetch(apiUrl(`/api/requests/${encodeURIComponent(id)}/like`), {
       method: 'POST',
       credentials: 'include',
       cache: 'no-store',
@@ -2407,7 +2403,7 @@ export async function adminUpdateMovieRequestApi(
   status: MovieRequestStatus
 ): Promise<{ ok: boolean; requests?: MovieRequestItem[]; error?: string }> {
   try {
-    const res = await apiFetch(`/api/requests/${encodeURIComponent(id)}`, {
+    const res = await apiFetch(apiUrl(`/api/requests/${encodeURIComponent(id)}`), {
       method: 'PATCH',
       headers: authHeaders(),
       body: JSON.stringify({ status }),
@@ -2430,7 +2426,7 @@ export async function adminDeleteMovieRequestApi(
   id: string
 ): Promise<{ ok: boolean; requests?: MovieRequestItem[]; error?: string }> {
   try {
-    const res = await apiFetch(`/api/requests/${encodeURIComponent(id)}`, {
+    const res = await apiFetch(apiUrl(`/api/requests/${encodeURIComponent(id)}`), {
       method: 'DELETE',
       headers: authHeaders(),
     });
@@ -2453,7 +2449,7 @@ export async function fetchNotificationsApi(): Promise<{
   comingSoonAlertIds: string[];
 }> {
   try {
-    const res = await fetch('/api/notifications', {
+    const res = await fetch(apiUrl('/api/notifications'), {
       method: 'GET',
       credentials: 'include',
       cache: 'no-store',
@@ -2477,7 +2473,7 @@ export async function toggleComingSoonNotifyApi(
   title: string
 ): Promise<{ ok: boolean; subscribed?: boolean; comingSoonAlertIds?: string[]; error?: string }> {
   try {
-    const res = await fetch('/api/coming-soon/notify', {
+    const res = await fetch(apiUrl('/api/coming-soon/notify'), {
       method: 'POST',
       credentials: 'include',
       cache: 'no-store',
@@ -2512,7 +2508,7 @@ export async function recordDownloadStatApi(
   topFans?: TopFanEntry[];
 }> {
   try {
-    const res = await fetch('/api/stats/download', {
+    const res = await fetch(apiUrl('/api/stats/download'), {
       method: 'POST',
       credentials: 'include',
       cache: 'no-store',
@@ -2532,7 +2528,7 @@ export async function recordDownloadStatApi(
 
 export async function fetchUserCart(): Promise<string[]> {
   try {
-    const res = await fetch('/api/user/cart', {
+    const res = await fetch(apiUrl('/api/user/cart'), {
       method: 'GET',
       credentials: 'include',
       cache: 'no-store',
@@ -2547,7 +2543,7 @@ export async function fetchUserCart(): Promise<string[]> {
 
 export async function saveUserCart(items: string[]): Promise<void> {
   try {
-    await fetch('/api/user/cart', {
+    await fetch(apiUrl('/api/user/cart'), {
       method: 'POST',
       credentials: 'include',
       cache: 'no-store',
@@ -2569,7 +2565,7 @@ export async function triggerAdminCheckUpdates(): Promise<{
   error?: string;
 }> {
   try {
-    const res = await fetch('/api/admin/check-updates', {
+    const res = await fetch(apiUrl('/api/admin/check-updates'), {
       method: 'POST',
       credentials: 'include',
       cache: 'no-store',

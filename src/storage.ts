@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { apiUrl } from './apiBase';
 import type { AppSettings, AppState, UserAccount } from './types';
 
 export const BRAND_LOGO_URL =
@@ -817,7 +818,7 @@ export function triggerDirectFileDownload(videoUrl: string, fileName: string): v
       const parsed = new URL(trimmed, window.location.href);
       if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return;
       if (parsed.origin !== window.location.origin) {
-        href = `/api/download?url=${encodeURIComponent(parsed.toString())}&filename=${encodeURIComponent(safeName)}`;
+        href = apiUrl(`/api/download?url=${encodeURIComponent(parsed.toString())}&filename=${encodeURIComponent(safeName)}`);
       } else {
         href = parsed.toString();
       }

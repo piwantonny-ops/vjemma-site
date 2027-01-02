@@ -12,6 +12,8 @@
     "build": "vite build",
     "cf:build": "vite build",
     "cf:deploy": "npx wrangler deploy",
+    "cf:api:deploy": "npx wrangler deploy --config api-worker/wrangler.toml",
+    "cf:db:init": "npx wrangler d1 execute vjemma-db --remote --file=./api-worker/schema.sql --config api-worker/wrangler.toml",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit"

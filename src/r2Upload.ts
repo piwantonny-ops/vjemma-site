@@ -1,3 +1,4 @@
+import { apiUrl } from './apiBase';
 import { compressImageForFolder } from './imageCompress';
 
 export const R2_UPLOAD_WORKER_URL = (
@@ -235,8 +236,7 @@ function getFileFingerprint(file: File, folder: string): string {
 
 async function fetchResumeEntry(fingerprint: string, signal?: AbortSignal): Promise<ResumeEntry | null> {
   try {
-    const res = await fetch(
-      `/api/upload/resume?fingerprint=${encodeURIComponent(fingerprint)}`,
+    const res = await fetch(apiUrl(`/api/upload/resume?fingerprint=${encodeURIComponent(fingerprint)}`),
       {
         method: 'GET',
         credentials: 'include',
@@ -255,7 +255,7 @@ async function fetchResumeEntry(fingerprint: string, signal?: AbortSignal): Prom
 
 async function saveResumeEntry(entry: ResumeEntry): Promise<void> {
   try {
-    await fetch('/api/upload/resume', {
+    await fetch(apiUrl('/api/upload/resume'), {
       method: 'POST',
       credentials: 'include',
       cache: 'no-store',
@@ -270,7 +270,7 @@ async function saveResumeEntry(entry: ResumeEntry): Promise<void> {
 export async function clearResumableUpload(file: File, folder = 'movies'): Promise<void> {
   try {
     const fp = getFileFingerprint(file, folder);
-    await fetch(`/api/upload/resume?fingerprint=${encodeURIComponent(fp)}`, {
+    await fetch(apiUrl(`/api/upload/resume?fingerprint=${encodeURIComponent(fp)}`), {
       method: 'DELETE',
       credentials: 'include',
       cache: 'no-store',
@@ -359,7 +359,7 @@ async function waitForOnlineWithSignal(
 }
 
 async function apiJsonPost<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
-  const res = await fetch(path, {
+  const res = await fetch(apiUrl(path), {
     method: 'POST',
     credentials: 'include',
     headers: getUploadAuthHeaders(),
@@ -542,7 +542,7 @@ export async function uploadLargeFile(
 
   let modeInfo: { mode?: string; chunkSize?: number } = { mode: 'worker' };
   try {
-    const modeRes = await fetch('/api/r2/upload-mode', {
+    const modeRes = await fetch(apiUrl('/api/r2/upload-mode'), {
       method: 'GET',
       credentials: 'include',
       cache: 'no-store',
@@ -854,7 +854,7 @@ export async function uploadLargeFile(
     }
     if (errName === 'AbortError') {
       void clearResumableUpload(file, folder);
-      fetch('/api/upload/abort', {
+      fetch(apiUrl('/api/upload/abort'), {
         method: 'POST',
         credentials: 'include',
         headers: getUploadAuthHeaders(),

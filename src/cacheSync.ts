@@ -1,3 +1,5 @@
+import { apiUrl } from './apiBase';
+
 declare const __APP_BUILD_ID__: string | undefined;
 
 let swRegistrationRef: ServiceWorkerRegistration | undefined;
@@ -97,7 +99,7 @@ export async function fetchRemoteBuildId(): Promise<{
   }
 
   try {
-    const res = await fetch(`/api/version?t=${Date.now()}`, {
+    const res = await fetch(apiUrl(`/api/version?t=${Date.now()}`), {
       method: 'GET',
       cache: 'no-store',
       headers: { 'Cache-Control': 'no-cache, no-store' },

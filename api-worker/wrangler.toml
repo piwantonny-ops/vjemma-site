@@ -1,0 +1,43 @@
+name = "vjemma-site2-api"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+
+[observability]
+enabled = true
+
+# Permanent Database — Cloudflare D1 (users, sessions, movies, series, orders, payments, history)
+[[d1_databases]]
+binding = "DB"
+database_name = "vjemma-db"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+
+# Permanent Media Storage — Cloudflare R2 (movies, videos, posters, banners, audio)
+[[r2_buckets]]
+binding = "MEDIA_BUCKET"
+bucket_name = "vjemma-media"
+
+# Permanent Settings Storage — Cloudflare KV (site config, non-secret gateway preferences)
+[[kv_namespaces]]
+binding = "SETTINGS_KV"
+id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
+
+# Non-secret environment variables.
+# Set all API keys and secrets via Cloudflare Dashboard -> Settings -> Variables and Secrets
+# (or `npx wrangler secret put <NAME>`), NEVER hardcode them here:
+#   SESSION_SECRET
+#   ADMIN_PASSWORD
+#   GOSENTEPAY_API_KEY
+#   GOSENTEPAY_SECRET_KEY
+#   INTESAPAY_API_KEY
+#   INTESAPAY_SIGNING_KEY
+[vars]
+APP_URL = "https://vjemma.site"
+ALLOWED_ORIGINS = "https://vjemma.site,https://www.vjemma.site,https://vjemma-site2.piwantonny.workers.dev,http://localhost:3000,http://localhost:5173"
+R2_PUBLIC_URL = ""
+ADMIN_EMAIL = "piwantonny@gmail.com"
+ADMIN_PHONE = "+256776043203"
+GOSENTEPAY_MODE = "test"
+GOSENTEPAY_BASE_URL = "https://api.gosentepay.com"
+INTESAPAY_MODE = "test"
+INTESAPAY_BASE_URL = "https://api-test.intesapay.io"
+INTESAPAY_MERCHANT_ID = ""

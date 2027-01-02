@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { apiUrl } from '../apiBase';
 import Plyr from 'plyr';
 import 'plyr/dist/plyr.css';
 import Hls from 'hls.js';
@@ -2179,7 +2180,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
       try {
         inputBytes = await fetchFile(targetUrl);
       } catch {
-        const proxyUrl = `/api/download?url=${encodeURIComponent(targetUrl)}&filename=stream${extractVideoExtForConverter(targetUrl)}`;
+        const proxyUrl = apiUrl(`/api/download?url=${encodeURIComponent(targetUrl)}&filename=stream${extractVideoExtForConverter(targetUrl)}`);
         inputBytes = await fetchFile(proxyUrl);
       }
 
@@ -2312,9 +2313,9 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
           authTok = '';
         }
         const checkRes = await fetch(
-          `/api/video/stream-check?url=${encodeURIComponent(chosenBaseUrl)}&itemId=${encodeURIComponent(
+          apiUrl(`/api/video/stream-check?url=${encodeURIComponent(chosenBaseUrl)}&itemId=${encodeURIComponent(
             media.itemId || ''
-          )}`,
+          )}`),
           {
             method: 'GET',
             credentials: 'include',
