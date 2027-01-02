@@ -1,6 +1,6 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
-  "name": "vjemma-site",
+  "name": "vjemma-site2",
   "main": "worker/index.ts",
   "compatibility_date": "2026-08-04",
   "compatibility_flags": [
