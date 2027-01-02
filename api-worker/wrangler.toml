@@ -9,7 +9,7 @@ enabled = true
 [[d1_databases]]
 binding = "DB"
 database_name = "vjemma-db"
-database_id = "4039ed6-76fa-44ee-8c5d-76479acc20d2"
+database_id = "84039ed6-76fa-44ee-8c5d-76479acc20d2"
 
 # Permanent Media Storage — Cloudflare R2 (movies, videos, posters, banners, audio)
 [[r2_buckets]]
